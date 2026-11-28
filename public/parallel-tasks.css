@@ -72,6 +72,10 @@
 .task-banner-actions .primary-button, .task-banner-actions .secondary-button { height: 26px; padding: 0 10px; font-size: 12px; }
 
 .task-merge-dialog { width: min(720px, calc(100vw - 48px)); }
+.task-merge-dialog[aria-busy="true"] { cursor: progress; }
+.task-merge-loading { display: flex; align-items: center; gap: 8px; padding: 14px 12px; color: var(--muted); font-size: 12.5px; }
+.task-merge-loading::before { content: ""; flex: none; width: 13px; height: 13px; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .75s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .task-merge-loading::before { animation: none; } }
 .task-merge-files { display: grid; gap: 0; margin: 12px 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); }
 .task-merge-files:empty { display: none; }
 .task-merge-file { border-bottom: 1px solid var(--border); font-size: 12px; }

@@ -2748,7 +2748,7 @@
           state.retrySubmission.localContext = catalog.context;
         }
         await post('/api/local-models/start', { model:localChoice.model, digest:localChoice.digest, task:continuing ? 'Continue the unfinished task from the saved conversation. Inspect current files first.' : text, ...(continuing ? { continuing:true } : {}), attachments, requestId, context:state.retrySubmission.localContext }, projectId);
-      } else accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), ...(routing && !orchestrate && !automaticReview && !attachments.length && !state.taskId ? { allowSplit: true } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
+      } else accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
       state.retrySubmission = null;
       // Flow found separate parts (#107 stage 2): nothing started. The suggestion shows above the message box, holding the
       // message, or the parts are already running as tasks when you chose splitting without asking.
@@ -3132,7 +3132,7 @@
     { label: "Task limits…", run: () => window.relayLimits?.open?.() },
     { label: "Export task usage without prompts", run: () => window.relayLimits?.exportUsage?.() },
     { label: "Smart results", experimental: "smartResults", run: () => window.relaySmartResults?.open?.() },
-    { label: "New task beside this one", experimental: "tasks", workbench: true, run: () => window.relayTaskThreads?.open() },
+    { label: "New task beside this one", experimental: "tasks", noPlan: true, run: () => window.relayTaskThreads?.open() },
     { label: "Timeline: review and restore checkpoints", run: () => window.relayTimeline?.open() },
     { label: "Git activity", run: () => { if (window.relayGit?.open) window.relayGit.open(); else if ($("git-panel").hidden) $("open-git").click(); } },
     { label: "Terminal", workbench: true, run: () => window.relayTerminal?.open() },
@@ -3172,7 +3172,7 @@
     const { actionsOnly, text } = commandQuery();
     const workspaces = actionsOnly ? [] : state.projects.filter(project => project.name.toLowerCase().includes(text)).slice(0, 6).map(project => ({ group: "Workspaces", label: project.name, detail: project.id === state.projectId ? "Open" : "", run: () => { selectProject(project.id); ui.input.focus(); } }));
     const files = actionsOnly || commandFiles.query !== text ? [] : commandFiles.files.slice(0, 10).map(file => ({ group: "Files", label: file.path.split("/").pop(), detail: [state.projects.length > 1 ? file.projectName : "", file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : file.folderName].filter(Boolean).join(" · "), run: () => openFound(file) }));
-    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
+    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.noPlan || !window.relayFlow?.isPlan?.()).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
       .map(action => ({ group: "Actions", label: action.label, detail: "", run: action.run || (() => $(action.id).click()) }));
     // Companion lanes (#203): another workspace pinned beside this one, or unpinned. Listed once something is typed.
     const lanes = window.relayLanes, laneActions = !lanes || !text ? [] : state.projects.filter(project => project.id !== state.projectId && (lanes.has(project.id) || lanes.canPin(project.id)))

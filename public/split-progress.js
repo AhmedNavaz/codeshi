@@ -134,7 +134,7 @@
 
   async function stop() {
     const model = describe(api.getState().conversation);
-    if (!model || stopping || !window.confirm('Stop every part? What Flow already merged stays in your folder, and the parts go to the Plan for you to finish.')) return;
+    if (!model || stopping || !window.confirm('Stop every part? What Flow already merged stays in your folder.')) return;
     stopping = true; draw(); window.dispatchEvent(new CustomEvent('relay-state'));
     try { await api.post('/api/board/stop', { ids: [...model.run.cards, ...(model.run.reviewCardId ? [model.run.reviewCardId] : [])] }); api.announce?.('Stopped the parts.'); }
     catch (error) { api.showNotice?.(error.message); }

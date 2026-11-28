@@ -42,6 +42,9 @@ summary::-webkit-details-marker { display: none; }
 }
 .icon-button:hover:enabled { color: var(--text); background: var(--hover); }
 .refresh-button[aria-busy="true"] .icon { animation: spin .8s linear infinite; }
+button.is-busy { display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: progress; }
+button.is-busy::before { content: ""; flex: none; width: 12px; height: 12px; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .75s linear infinite; }
+@media (prefers-reduced-motion: reduce) { button.is-busy::before { animation: none; } }
 
 /* Shell */
 .app-shell {
@@ -806,11 +809,22 @@ code.activity-entry-detail { color: var(--faint); font: 11.5px/1.4 var(--mono); 
 .inspector-actions { display: flex; gap: 2px; }
 .git-toolbar { padding: 10px 12px 8px; }
 .git-toolbar select { width: 100%; height: 26px; padding: 0 8px; border: 1px solid var(--input-border); border-radius: 5px; background: var(--surface-input); font-size: 12px; }
+.git-toolbar select[hidden] { display: none; }
+.git-repo-tabs { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.git-repo-tabs[hidden] { display: none; }
+.git-repo-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 10px; border: 1px solid var(--input-border); border-radius: 7px; background: var(--surface-input); color: var(--muted); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; transition: border-color .12s, background-color .12s, color .12s; }
+.git-repo-tab:hover { border-color: var(--border-strong); color: var(--text-strong); }
+.git-repo-tab[aria-selected="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong)); background: color-mix(in srgb, var(--accent) 14%, var(--surface-input)); color: var(--text-strong); }
+.git-repo-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.git-repo-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-repo-tab-count { flex: none; padding: 0 6px; border-radius: 9px; background: var(--warning-bg); color: var(--warning); font-size: 10.5px; font-weight: 600; line-height: 16px; font-variant-numeric: tabular-nums; }
+.git-repo-tab-untracked { flex: none; padding: 0 6px; border-radius: 9px; background: var(--chip-bg); color: var(--faint); font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums; }
 #git-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 0 16px 10px; font-size: 12px; }
 #git-summary:empty { display: none; }
 .git-branch { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font: 12px var(--mono); overflow-wrap: anywhere; }
 .git-branch::before { content: ""; width: 14px; height: 14px; flex: none; background: var(--muted); -webkit-mask: var(--icon-branch) center / contain no-repeat; mask: var(--icon-branch) center / contain no-repeat; }
 .git-change-count { padding: 0 6px; border-radius: 9px; background: var(--warning-bg); color: var(--warning); font-size: 11px; line-height: 18px; }
+.git-untracked-count { padding: 0 6px; border-radius: 9px; background: var(--chip-bg); color: var(--muted); font-size: 11px; line-height: 18px; }
 #git-summary[data-clean="true"] .git-change-count { background: var(--success-bg); color: var(--success); }
 .text-link { padding: 0; border: 0; background: none; color: var(--link); font-size: 12px; }
 .text-link:hover { text-decoration: underline; }
@@ -1051,7 +1065,12 @@ button.commit-hash:hover { text-decoration: underline; }
 .diff-files-count { margin-right: auto; }
 .diff-files-head :is(.diff-added, .diff-removed) { font-size: 11px; }
 .diff-files-folder { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 8px 0 2px; padding: 0 8px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.diff-files-folder.diff-files-untracked { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .diff-files-folder-count { font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.diff-folder-view { display: grid; gap: 12px; padding: 20px; }
+.diff-folder-note { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+.diff-folder-list { display: grid; gap: 2px; }
+.diff-folder-back { justify-self: start; }
 /* One changed file: a mark for what happened to it, its name, the folder it's in, and the lines it gained and lost. */
 .change-row { display: flex; align-items: center; gap: 8px; flex: none; width: 100%; min-width: 0; min-height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: var(--font-ui-md); text-align: left; cursor: pointer; }
 .change-row:hover { background: var(--hover); color: var(--text-strong); }

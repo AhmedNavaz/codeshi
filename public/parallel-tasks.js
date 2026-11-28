@@ -48,7 +48,7 @@
   };
   const confirmRemove = task => window.confirm(`Remove “${task.title || 'this task'}” from the task list?\n\n${stays(task)} You won’t be able to open its chat again.`);
   const removeTask = (task, after) => { if (confirmRemove(task)) return attempt(async () => { await act(task, 'close'); api.announce('Task removed from the list.'); await after?.(); }); };
-  let focused = null, signature = null, planRequest = 0, review = null, reviewing = null, showAllFinished = false, finishedProject = null, liveTicker = null;
+  let focused = null, signature = null, planRequest = 0, review = null, reviewing = null, reviewSeq = 0, mergeAction = null, bannerAction = null, showAllFinished = false, finishedProject = null, liveTicker = null;
 
   const folders = () => { const state = api.getState(); return state.projects?.find(project => project.id === state.projectId)?.folders || []; };
   const isMultiFolder = level => level === 'workspace' && folders().length > 1;
@@ -391,10 +391,26 @@
     // One line: the first sentence says how it runs, and the rest is in the tooltip and read out in full.
     else if (how && !(plan && task.mode === 'direct' && !task.reason)) { const detail = node('span', 'task-banner-detail', how); detail.title = how; text.append(detail); }
     const actions = node('div', 'task-banner-actions');
-    if (canMerge(task)) actions.append(button('Review and merge', () => attempt(() => openReview(task)), 'primary-button'), button('Discard', () => attempt(() => act(task, 'discard').then(() => api.announce('The task’s copy was discarded.')))));
+    const bannerBusy = bannerAction?.id === task.id ? bannerAction.kind : null;
+    const runBanner = (kind, work) => attempt(async () => {
+      if (bannerAction) return;
+      bannerAction = { id: task.id, kind }; renderBanner();
+      try { await work(); }
+      finally { if (bannerAction?.id === task.id && bannerAction.kind === kind) { bannerAction = null; renderBanner(); } }
+    });
+    const busyMark = (btn, kind, label) => {
+      if (!bannerBusy) return btn;
+      btn.disabled = true;
+      if (bannerBusy === kind) { btn.textContent = label; btn.classList.add('is-busy'); btn.setAttribute('aria-busy', 'true'); }
+      return btn;
+    };
+    if (canMerge(task)) actions.append(
+      busyMark(button('Review and merge', () => attempt(() => openReview(task)), 'primary-button'), 'review', 'Opening…'),
+      busyMark(button('Discard', () => runBanner('discard', () => act(task, 'discard').then(() => api.announce('The task’s copy was discarded.'))), 'text-link'), 'discard', 'Discarding…')
+    );
     if (task.status === 'waiting') {
-      if (task.held) actions.append(button('Start', () => attempt(() => act(task, 'start')), 'secondary-button'));
-      actions.append(button('Cancel', () => attempt(() => act(task, 'discard'))));
+      if (task.held) actions.append(busyMark(button('Start', () => runBanner('start', () => act(task, 'start')), 'secondary-button'), 'start', 'Starting…'));
+      actions.append(busyMark(button('Cancel', () => runBanner('cancel', () => act(task, 'discard'))), 'cancel', 'Cancelling…'));
     }
     if (!['running', 'waiting'].includes(task.status) && !canMerge(task)) { const remove = button(REMOVE, () => removeTask(task, () => plan ? window.relayBoard.openChat() : selectThread(null))); remove.title = `Take this task off the list. ${stays(task)}`; actions.append(remove); }
     if (!plan && !focused) actions.append(button('Workspace chat', () => attempt(() => selectThread(null)), 'secondary-button task-banner-back'));
@@ -404,26 +420,29 @@
   function render(force = false) {
     const state = api.getState();
     // A blank task belongs to its folder, so going to the workspace or another folder puts it away. What was typed is kept.
-    if (state.taskDraft && (api.sidebarLevel?.() === 'workspace' || (api.sidebarLevel?.() === 'folder' && api.selectedFolderId?.() !== state.taskDraft.folderId))) { attempt(() => selectThread(null)); return; }
+    if (state.taskDraft && !window.relayFlow?.isOn?.() && (api.sidebarLevel?.() === 'workspace' || (api.sidebarLevel?.() === 'folder' && api.selectedFolderId?.() !== state.taskDraft.folderId))) { attempt(() => selectThread(null)); return; }
     remember(state);
-    const key = JSON.stringify([state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, focused, showAllFinished, folders().length, window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
+    const key = JSON.stringify([state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, Boolean(window.relayFlow?.isOn?.()), Boolean(state.conversation?.routing), focused, showAllFinished, folders().map(folder => [folder.id, folder.displayName || folder.name, folder.available !== false]), window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
     if (focused && !tasks().some(task => task.id === focused)) focused = null;
     if (!force && key === signature) return;
     signature = key; renderList(); renderBanner(); renderDraft(); loadTotals();
   }
 
-  // Starting a task. The folder is the one selected, so there's nothing to ask: + opens a blank task in the middle, with the
-  // real composer. The page says how it would run, what else is running and what it will know, while there's still time to change it.
+  // Starting a task. The folder is the one selected (and changeable in the draft when a workspace has several): + opens a
+  // blank task in the middle, with the real composer. The page says how it would run, what else is running and what it will know.
   const draftFolder = () => folders().find(folder => folder.id === api.getState().taskDraft?.folderId);
   const folderName = folder => folder?.displayName || folder?.name || 'this folder';
   let planKey = null, knownKey = null;
   async function openDraft(folderId) {
     if (window.relayExperimental?.enabled('tasks') === false) { api.showNotice?.('Tasks side by side is turned off. Turn it on in Settings › Experimental.'); return; }
-    if (window.relayFlow?.isOn?.() || (window.relayFlow?.view?.() && window.relayFlow.view() !== 'normal')) { api.showNotice?.('New tasks are created automatically in Flow. Switch to Normal view to start one by hand.'); return; }
+    if (window.relayFlow?.isPlan?.()) { api.showNotice?.('Switch to Flow or Normal view to start a standalone task.'); return; }
     const state = api.getState();
     if (!state.projectId) return;
-    if (api.sidebarLevel?.() === 'workspace') api.showFolderLevel?.();
-    const chosen = folders().some(folder => folder.id === folderId) ? folderId : api.selectedFolderId?.() || folders()[0]?.id;
+    const inFlow = Boolean(window.relayFlow?.isOn?.());
+    if (!inFlow && api.sidebarLevel?.() === 'workspace') api.showFolderLevel?.();
+    const available = folders().filter(folder => folder.available !== false);
+    const pool = available.length ? available : folders();
+    const chosen = pool.some(folder => folder.id === folderId) ? folderId : (pool.some(folder => folder.id === api.selectedFolderId?.()) ? api.selectedFolderId?.() : pool[0]?.id);
     if (!chosen) return;
     if (folderId && api.selectedFolderId?.() !== chosen) api.selectFolder?.(chosen);
     if (state.taskDraft?.folderId === chosen) { $('message-input').focus?.(); return; }
@@ -451,12 +470,27 @@
       host.textContent = parts.join(' ');
     } catch (error) { if (request === planRequest) { host.textContent = error.message; host.dataset.mode = 'error'; } }
   }
+  $('task-draft-folder')?.addEventListener('change', event => attempt(() => openDraft(event.target.value)));
   function renderDraft() {
     const state = api.getState(), draft = state.taskDraft, card = $('task-draft');
     card.hidden = !draft;
     if (!draft) return;
     const name = folderName(draftFolder());
     $('task-draft-title').textContent = `New task in ${name}`;
+    const lead = $('task-draft-lead');
+    if (lead) lead.textContent = window.relayFlow?.isOn?.() || state.conversation?.routing
+      ? 'Say what you need below. Flow chooses the agent and model, and it runs beside your other work with its own output, approvals and Stop.'
+      : 'Say what you need below, and choose any agent and model. It runs beside your other work, with its own output, approvals and Stop.';
+    const folderRow = $('task-draft-folder-row'), folderSelect = $('task-draft-folder');
+    if (folderRow && folderSelect) {
+      const available = folders().filter(folder => folder.available !== false);
+      const pool = available.length ? available : folders();
+      folderRow.hidden = pool.length <= 1;
+      if (pool.length > 1) {
+        folderSelect.replaceChildren(...pool.map(folder => { const option = node('option', '', folderName(folder)); option.value = folder.id; return option; }));
+        folderSelect.value = pool.some(folder => folder.id === draft.folderId) ? draft.folderId : pool[0].id;
+      }
+    }
     const list = tasks(), beside = list.filter(task => task.status === 'running').map(task => `${task.folderName}: ${task.title}`);
     if (state.status?.runningConversationId) beside.unshift('Workspace chat');
     $('task-draft-beside').textContent = beside.length ? beside.join(' · ') : 'Nothing else is running.';
@@ -489,7 +523,7 @@
   }
   // The row for a blank task titles itself as you type.
   const draftTitle = () => { const text = $('message-input').value.trim().split('\n')[0]; return text.length > 60 ? `${text.slice(0, 59)}…` : text || 'New task'; };
-  $('message-input').addEventListener('input', () => { const row = list.querySelector?.('.task-row-draft-title'); if (row && api.getState().taskDraft) row.textContent = draftTitle(); });
+  $('message-input').addEventListener('input', () => { if (!api.getState().taskDraft) return; const title = draftTitle(); for (const row of document.querySelectorAll?.('.task-row-draft-title') || []) row.textContent = title; });
   document.addEventListener?.('keydown', event => { if (event.key === 'Escape' && api.getState().taskDraft && !document.querySelector('dialog[open]') && !$('message-input').value.trim()) attempt(() => selectThread(null)); });
   const COLLAPSED = 'ai-relay:tasks-collapsed', collapse = closed => { list.hidden = closed; section.classList.toggle('collapsed', closed); $('toggle-tasks').setAttribute('aria-expanded', String(!closed)); };
   let collapsed = false; try { collapsed = localStorage.getItem(COLLAPSED) === '1'; } catch { /* A convenience only. */ }
@@ -500,10 +534,56 @@
   const WORDS = { clean: 'Ready', merged: 'Merges with changes here', same: 'Already here', conflict: 'Conflict' }, CHANGE = { add: 'New', delete: 'Deleted', update: 'Changed' };
   // The task whose conflicts an agent is resolving in its copy, so the review opens again once that's finished.
   let watching = null, refreshing = false;
+  function setMergeBusy(action) {
+    mergeAction = action;
+    const dialog = $('task-merge-dialog');
+    if (action) dialog.setAttribute('aria-busy', 'true'); else dialog.removeAttribute('aria-busy');
+    const apply = $('task-merge-apply'), keep = $('task-merge-keep'), resolveBtn = $('task-merge-resolve'), testBtn = $('task-merge-test'), closeBtn = $('task-merge-close'), acceptBox = $('task-merge-accept');
+    const paint = (btn, active, busyLabel, idleLabel) => {
+      if (!btn) return;
+      btn.classList.toggle('is-busy', active);
+      btn.textContent = active ? busyLabel : idleLabel;
+      btn.setAttribute('aria-busy', String(active));
+    };
+    paint(apply, action === 'merge', 'Merging…', 'Merge');
+    paint(keep, action === 'keep', 'Keeping as a branch…', 'Keep as a branch');
+    paint(resolveBtn, action === 'resolve', 'Starting agent…', review?.resolve?.unresolved ? 'Resolve again' : 'Resolve with an agent');
+    paint(testBtn, action === 'test', 'Running tests…', review?.check ? 'Run the tests again' : 'Run the tests');
+    const conflicts = Boolean(review?.conflicts), total = review?.files?.length || 0, failed = Boolean(review?.check && review.check.status !== 'passed');
+    apply.disabled = Boolean(action) || !review || conflicts || !total || (failed && !acceptBox.checked);
+    keep.disabled = Boolean(action) || !review;
+    resolveBtn.disabled = Boolean(action);
+    testBtn.disabled = Boolean(action);
+    acceptBox.disabled = Boolean(action && action !== 'test');
+    closeBtn.disabled = action === 'merge' || action === 'keep';
+  }
   async function openReview(task) {
-    reviewing = task; review = await api.post(`/api/tasks/${task.id}/review`);
-    renderReview();
+    const seq = ++reviewSeq;
+    reviewing = task; review = null;
+    const folder = task.folderName || 'the folder';
+    $('task-merge-title').textContent = `Merge “${task.title}”${task.folderName ? ` into ${task.folderName}` : ''}`;
+    $('task-merge-summary').textContent = `Checking changes against ${folder}…`;
+    $('task-merge-files').replaceChildren(node('li', 'task-merge-loading', 'Preparing review…'));
+    $('task-merge-check').textContent = ''; $('task-merge-check').dataset.status = '';
+    $('task-merge-output').hidden = true; $('task-merge-output').textContent = '';
+    $('task-merge-test').hidden = true; $('task-merge-resolve').hidden = true;
+    $('task-merge-accept-row').hidden = true; $('task-merge-accept').checked = false;
+    $('task-merge-error').hidden = true;
+    setMergeBusy('loading');
     if (!$('task-merge-dialog').open) $('task-merge-dialog').showModal();
+    try {
+      const next = await api.post(`/api/tasks/${task.id}/review`);
+      if (seq !== reviewSeq || !$('task-merge-dialog').open) return;
+      review = next;
+      setMergeBusy(null);
+      renderReview();
+    } catch (error) {
+      if (seq !== reviewSeq || !$('task-merge-dialog').open) return;
+      $('task-merge-files').replaceChildren();
+      $('task-merge-summary').textContent = 'Couldn’t prepare the review.';
+      setMergeBusy(null);
+      mergeError(error);
+    }
   }
   function renderReview() {
     const { files, conflicts, check, canCheck, testCommand, folder, resolve = null, testing = false } = review, total = files.length;
@@ -528,24 +608,33 @@
       : !canCheck ? 'No test command is marked in the Run panel, so the combined result can’t be checked.' : check ? (check.status === 'passed' ? `Tests passed on the combined result: ${check.command}` : `Tests ${check.status === 'timed-out' ? 'didn’t finish' : 'failed'} on the combined result: ${check.command}`) : `Run ${testCommand} on the combined result, in a temporary copy.`;
     $('task-merge-check').dataset.status = conflicts || testing ? '' : check?.status || '';
     $('task-merge-output').hidden = !failed || !check.output; $('task-merge-output').textContent = failed ? check.output : '';
-    $('task-merge-test').hidden = !canCheck || Boolean(conflicts) || testing; $('task-merge-test').textContent = check ? 'Run the tests again' : 'Run the tests';
-    $('task-merge-resolve').hidden = !can; $('task-merge-resolve').textContent = unresolved ? 'Resolve again' : 'Resolve with an agent';
+    $('task-merge-test').hidden = !canCheck || Boolean(conflicts) || testing;
+    $('task-merge-resolve').hidden = !can;
     $('task-merge-accept-row').hidden = !failed || Boolean(conflicts); if (!failed) $('task-merge-accept').checked = false;
-    $('task-merge-apply').disabled = Boolean(conflicts) || !total || (failed && !$('task-merge-accept').checked);
     $('task-merge-error').hidden = true;
+    setMergeBusy(mergeAction);
   }
   // The agent works in the task's own conversation, so that's where you watch it and answer what it asks.
   $('task-merge-resolve').addEventListener('click', async () => {
-    const control = $('task-merge-resolve'), task = reviewing, agent = AGENT[review.resolve?.provider] || 'The agent'; control.disabled = true;
+    if (mergeAction || !reviewing || !review) return;
+    const task = reviewing, agent = AGENT[review.resolve?.provider] || 'The agent';
+    $('task-merge-error').hidden = true;
+    setMergeBusy('resolve');
     try {
       const result = await act(task, 'resolve', { digest: review.digest });
       // Git combined everything by itself, so there is nothing to ask.
-      if (!result.started) { review = await api.post(`/api/tasks/${task.id}/review`); renderReview(); return; }
-      watching = task.id; $('task-merge-dialog').close();
+      if (!result.started) { review = await api.post(`/api/tasks/${task.id}/review`); setMergeBusy(null); renderReview(); return; }
+      watching = task.id; setMergeBusy(null); $('task-merge-dialog').close();
       if ((focused || api.getState().taskId) !== task.id) await selectThread(tasks().find(item => item.id === task.id) || task);
       api.announce(`${agent} is resolving ${result.files === 1 ? 'one file' : `${result.files} files`} in the ${task.board ? 'card' : 'task'}’s copy.`);
-    } catch (error) { mergeError(error); if (/moved since/.test(error.message)) { try { review = await api.post(`/api/tasks/${task.id}/review`); renderReview(); mergeError(error); } catch { /* The error shown already says what to do. */ } } }
-    finally { control.disabled = false; }
+    } catch (error) {
+      mergeError(error);
+      if (/moved since/.test(error.message)) {
+        setMergeBusy('loading');
+        try { review = await api.post(`/api/tasks/${task.id}/review`); setMergeBusy(null); renderReview(); mergeError(error); }
+        catch { /* The error shown already says what to do. */ }
+      }
+    } finally { setMergeBusy(null); }
   });
   // Once nothing it was given is marked any more, the review opens again with the combined result, if you're still on
   // its task, and otherwise a notice offers it. A run that ends with markers left asked you something, or stopped.
@@ -568,22 +657,49 @@
     api.post(`/api/tasks/${task.id}/review`).then(next => { if (reviewing?.id === task.id) { review = next; renderReview(); } }).catch(() => { /* Reviewing again shows it. */ }).finally(() => { refreshing = false; });
   }
   const mergeError = error => { $('task-merge-error').textContent = error.message; $('task-merge-error').hidden = false; };
-  $('task-merge-accept').addEventListener('change', () => { $('task-merge-apply').disabled = Boolean(review?.conflicts) || !$('task-merge-accept').checked; });
+  $('task-merge-accept').addEventListener('change', () => { $('task-merge-apply').disabled = Boolean(mergeAction) || !review || Boolean(review.conflicts) || !$('task-merge-accept').checked; });
   $('task-merge-test').addEventListener('click', async () => {
-    const control = $('task-merge-test'); control.disabled = true; $('task-merge-check').textContent = 'Running the tests…';
-    try { review.check = await act(reviewing, 'check', { digest: review.digest }); renderReview(); }
+    if (mergeAction || !reviewing || !review) return;
+    $('task-merge-error').hidden = true;
+    setMergeBusy('test'); $('task-merge-check').textContent = 'Running the tests…';
+    try { review.check = await act(reviewing, 'check', { digest: review.digest }); setMergeBusy(null); renderReview(); }
     catch (error) { mergeError(error); }
-    finally { control.disabled = false; }
+    finally { setMergeBusy(null); }
   });
   $('task-merge-apply').addEventListener('click', async () => {
-    try { const result = await act(reviewing, 'merge', { digest: review.digest, acceptFailedCheck: $('task-merge-accept').checked }); $('task-merge-dialog').close(); api.announce(`Merged ${result.merged} file${result.merged === 1 ? '' : 's'}.`); }
-    catch (error) { mergeError(error); if (/moved since/.test(error.message)) { try { review = await api.post(`/api/tasks/${reviewing.id}/review`); renderReview(); mergeError(error); } catch { /* The error shown already says what to do. */ } } }
+    if (mergeAction || !reviewing || !review) return;
+    const task = reviewing;
+    $('task-merge-error').hidden = true;
+    setMergeBusy('merge');
+    try {
+      const result = await act(task, 'merge', { digest: review.digest, acceptFailedCheck: $('task-merge-accept').checked });
+      if (task.board && window.relayBoard?.isOpen?.()) await window.relayBoard.reload?.();
+      setMergeBusy(null); $('task-merge-dialog').close();
+      api.announce(`Merged ${result.merged} file${result.merged === 1 ? '' : 's'}.`);
+    } catch (error) {
+      mergeError(error);
+      if (/moved since/.test(error.message)) {
+        setMergeBusy('loading');
+        try { review = await api.post(`/api/tasks/${task.id}/review`); setMergeBusy(null); renderReview(); mergeError(error); }
+        catch { /* The error shown already says what to do. */ }
+      }
+    } finally { setMergeBusy(null); }
   });
   $('task-merge-keep').addEventListener('click', async () => {
-    try { const result = await act(reviewing, 'keep'); $('task-merge-dialog').close(); api.announce(`Kept as the branch ${result.branch}.`); }
-    catch (error) { mergeError(error); }
+    if (mergeAction || !reviewing || !review) return;
+    const task = reviewing;
+    $('task-merge-error').hidden = true;
+    setMergeBusy('keep');
+    try {
+      const result = await act(task, 'keep');
+      if (task.board && window.relayBoard?.isOpen?.()) await window.relayBoard.reload?.();
+      setMergeBusy(null); $('task-merge-dialog').close();
+      api.announce(`Kept as the branch ${result.branch}.`);
+    } catch (error) { mergeError(error); }
+    finally { setMergeBusy(null); }
   });
-  $('task-merge-close').addEventListener('click', () => $('task-merge-dialog').close());
+  $('task-merge-close').addEventListener('click', () => { if (mergeAction !== 'merge' && mergeAction !== 'keep') $('task-merge-dialog').close(); });
+  $('task-merge-dialog').addEventListener('close', () => { ++reviewSeq; if (mergeAction) { mergeAction = null; $('task-merge-dialog').removeAttribute('aria-busy'); } });
   window.addEventListener('relay-state', () => { render(); followResolve(); followTests(); });
   window.relayExperimental?.onChange(() => { if (window.relayExperimental.enabled('tasks') === false) { const state = api.getState(), current = state.taskId ? tasks().find(item => item.id === state.taskId) : null; if (state.taskDraft || (current && !current.board && current.purpose !== 'plan-chat' && current.purpose !== 'project-review')) attempt(() => selectThread(null)); } render(true); });
   // describe() gives another list of these tasks, such as Flow's, the same state, words and order as the sidebar's.

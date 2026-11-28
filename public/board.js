@@ -99,7 +99,7 @@
   // written, per card, kept when the drawer is drawn again.
   // A split's parts Flow is finishing by itself aren't the Plan's until they need you: they show above the message box.
   const own = view => view && Array.isArray(view.cards) && view.cards.some(card => card.managed) ? { ...view, cards: view.cards.filter(card => !card.managed) } : view;
-  let seen = null, board = null, selected = null, draft = null, sdraft = null, picked = new Set(), failure = '', busy = false, loading = 0, drawn = null, dragging = null;
+  let seen = null, board = null, selected = null, draft = null, sdraft = null, picked = new Set(), failure = '', busy = false, busyAction = null, loading = 0, drawn = null, dragging = null;
   // Flow's Run Ready (#132): the limit the cards you run together share, as typed. Filled from the task limits when it opens.
   let shared = null;
   let filter = '', threads = new Map(), asked = new Map(), said = new Map(), replies = new Map(), replying = new Map();
@@ -185,12 +185,22 @@
   const splitOf = id => splitRuns().find(item => item.status === 'running' && (item.cardIds || [item.cardId]).includes(id)) || null;
   // Suggest next asked before suggesting (#162): its questions wait on the Plan, and no card is drafted until you answer.
   function suggestAsks(job = board?.suggest) { return job && !['update', 'split'].includes(job.kind) && job.status === 'complete' && !job.cards?.length && job.questions?.length ? job : null; }
-  async function act(path, input = {}, done) {
-    if (busy) return null; busy = true; failure = ''; render();
+  function busyButton(control, key, label) {
+    if (busy) control.disabled = true;
+    if (busy && key && busyAction === key) {
+      const text = control.querySelector?.('.board-action-label');
+      if (text) text.textContent = label; else control.textContent = label;
+      control.classList.add('is-busy');
+      control.setAttribute('aria-busy', 'true');
+    }
+    return control;
+  }
+  async function act(path, input = {}, done, pending = null) {
+    if (busy) return null; busy = true; busyAction = pending; failure = ''; render();
     const from = era;
     try { const result = await api.post(path, input); if (from !== era) return null; board = own(result.board) || board; done?.(result); return result; }
     catch (error) { if (from === era) failure = error.message; return null; }
-    finally { busy = false; render(); }
+    finally { busy = false; busyAction = null; render(); }
   }
 
   // ---- The columns
@@ -851,7 +861,7 @@
     if (input) { input.focus(); api.announce(`Ask “${card.title}” a follow-up in the message box.`); }
   }
   // Accept or discard drafted cards (#162), recording a server-backed Undo/Redo step when an undoId is returned.
-  async function draftAction(action, ids, announcement, onDone) {
+  async function draftAction(action, ids, announcement, onDone, pending = null) {
     return act('/api/board/drafts', { action, ids }, result => {
       onDone?.(result);
       if (result?.undoId) {
@@ -862,7 +872,7 @@
           label,
           anyView: true,
           async undo() {
-            const undoRes = await act('/api/board/drafts', { action: 'undo', undoId: currentUndoId }, () => { draftNotice = null; });
+            const undoRes = await act('/api/board/drafts', { action: 'undo', undoId: currentUndoId }, () => { draftNotice = null; }, 'draft-undo');
             return Boolean(undoRes);
           },
           async redo() {
@@ -881,7 +891,7 @@
         refreshTools();
       }
       api.announce(announcement);
-    });
+    }, pending);
   }
   // Exact agent, model and effort that Suggest next (#162) will use when confirmed.
   function suggestPick(card, mode = smartMode(), about = null) {
@@ -1096,13 +1106,16 @@
   function actions(card) {
     const box = node('div', 'board-actions'), row = node('div', 'board-actions-main'), quiet = node('div', 'board-actions-more'), next = node('div', 'board-actions-next'), state = stateOf(card);
     const link = actionRow;
-    const move = (text, column, cls) => button(text, () => act(`/api/board/cards/${card.id}/move`, { column }), cls);
-    const remove = actionRow(button('Remove', () => { if (window.confirm(`Remove “${card.title}” from the board?`)) act(`/api/board/cards/${card.id}/remove`, {}, () => { selected = null; draft = null; api.announce('Card removed.'); }); }, 'board-remove'));
+    const move = (text, column, cls, busyText = 'Moving…') => busyButton(button(text, () => act(`/api/board/cards/${card.id}/move`, { column }, undefined, `move:${card.id}:${column}`), cls), `move:${card.id}:${column}`, busyText);
+    const remove = busyButton(actionRow(button('Remove', () => { if (window.confirm(`Remove “${card.title}” from the board?`)) act(`/api/board/cards/${card.id}/remove`, {}, () => { selected = null; draft = null; api.announce('Card removed.'); }, `remove:${card.id}`); }, 'board-remove')), `remove:${card.id}`, 'Removing…');
     quiet.setAttribute('role', 'group'); quiet.setAttribute('aria-label', 'More for this card');
     box.append(row, quiet, next);
     // A draft (#162) is accepted or discarded; nothing else runs it.
     if (card.draft) {
-      row.append(button('Accept', () => draftAction('accept', [card.id], `“${card.title}” accepted.`), 'primary-button'), button('Discard', () => draftAction('discard', [card.id], 'Draft discarded.', () => { selected = null; draft = null; }), 'secondary-button'));
+      row.append(
+        busyButton(button('Accept', () => draftAction('accept', [card.id], `“${card.title}” accepted.`, undefined, `draft-accept:${card.id}`), 'primary-button'), `draft-accept:${card.id}`, 'Accepting…'),
+        busyButton(button('Discard', () => draftAction('discard', [card.id], 'Draft discarded.', () => { selected = null; draft = null; }, `draft-discard:${card.id}`), 'secondary-button'), `draft-discard:${card.id}`, 'Discarding…')
+      );
       next.append(suggestNextButton(card), addNextButton(card));
       return box;
     }
@@ -1111,28 +1124,31 @@
       const pick = card.auto && !card.agent && !shut(card) ? autoPick(card) : null;
       // Why it can't run now, asked again on the click: an edit since it was drawn can change the answer.
       const whyNot = () => shut(card) ? 'Closed to agents. Open it to agents to run it.' : !runnable(card) ? notRunnable(card) : pick?.error ? pick.error : dirty() ? 'Save your changes first.' : '';
-      const run = button('Run', () => { const why = whyNot(); if (why) { refuse(`“${card.title}” can’t run yet. ${why}`); return; } const chosen = assignments([card]); if (chosen.error) { refuse(chosen.error); return; } const billing = billingFor([card], chosen.assignments); if (!billing) return; act('/api/board/run', { ids: [card.id], assignments: chosen.assignments, ...billing }, () => api.announce(`“${card.title}” is running as a task.`)); }, 'primary-button');
+      const run = busyButton(button('Run', () => { const why = whyNot(); if (why) { refuse(`“${card.title}” can’t run yet. ${why}`); return; } const chosen = assignments([card]); if (chosen.error) { refuse(chosen.error); return; } const billing = billingFor([card], chosen.assignments); if (!billing) return; act('/api/board/run', { ids: [card.id], assignments: chosen.assignments, ...billing }, () => api.announce(`“${card.title}” is running as a task.`), `run:${card.id}`); }, 'primary-button'), `run:${card.id}`, 'Starting…');
       blockedLook(run, whyNot(), pick ? `Run this card as its own task. ${pick.text}.` : 'Run this card as its own task.');
       row.append(run, ...(card.agent || inFlow() ? [scheduleButton(card)] : []));
-      quiet.append(link(move('Move to Backlog', 'backlog')));
+      const toBacklog = link(move('Move to Backlog', 'backlog')); toBacklog.dataset.foot = '1'; quiet.append(toBacklog);
     }
-    if (card.column === 'doing') row.append(button('Open its task', () => openTask(card), 'primary-button'), button(card.taskState?.status === 'running' ? 'Stop' : 'Cancel', () => act(`/api/board/cards/${card.id}/stop`)));
+    if (card.column === 'doing') {
+      const stopping = card.taskState?.status === 'running';
+      row.append(button('Open its task', () => openTask(card), 'primary-button'), busyButton(button(stopping ? 'Stop' : 'Cancel', () => act(`/api/board/cards/${card.id}/stop`, {}, undefined, `stop:${card.id}`)), `stop:${card.id}`, stopping ? 'Stopping…' : 'Cancelling…'));
+    }
     if (card.column === 'review') {
-      const accept = button('Accept', () => act(`/api/board/cards/${card.id}/accept`, {}, () => api.announce(`“${card.title}” is done.`)), 'primary-button');
+      const accept = busyButton(button('Accept', () => act(`/api/board/cards/${card.id}/accept`, {}, () => api.announce(`“${card.title}” is done.`), `accept:${card.id}`), 'primary-button'), `accept:${card.id}`, 'Accepting…');
       const merge = card.taskState?.hasWorktree && card.taskState.copyFiles !== 0;
-      if (merge) { row.append(button('Review and merge', () => { if (window.relayTaskThreads?.review && card.taskState?.id) return window.relayTaskThreads.review(card.taskState.id); return openTask(card); }, 'primary-button')); accept.className = 'secondary-button'; accept.disabled = true; accept.title = state?.detail || ''; }
+      if (merge) { row.append(busyButton(button('Review and merge', () => { if (window.relayTaskThreads?.review && card.taskState?.id) return window.relayTaskThreads.review(card.taskState.id); return openTask(card); }, 'primary-button'))); accept.className = 'secondary-button'; accept.disabled = true; accept.title = state?.detail || ''; }
       row.append(accept);
       // Its tests hold the cards after it (#162): check it again, or let them build on it anyway.
       const tests = card.taskState?.tests;
-      if (card.taskState?.status === 'complete' && tests && tests !== 'running' && tests !== 'passed') row.append(button('Check again', () => act(`/api/board/cards/${card.id}/recheck`, {}, () => api.announce('Checking the card again.'))));
-      if (card.taskState?.holds && tests !== 'running' && card.taskState.review?.status !== 'repairing') row.append(button('Continue anyway', () => act(`/api/board/cards/${card.id}/continue`, {}, () => api.announce('The cards after it can start.'))));
-      if (!merge) row.append(button('Send back…', () => sendBack(card)));
+      if (card.taskState?.status === 'complete' && tests && tests !== 'running' && tests !== 'passed') row.append(busyButton(button('Check again', () => act(`/api/board/cards/${card.id}/recheck`, {}, () => api.announce('Checking the card again.'), `recheck:${card.id}`)), `recheck:${card.id}`, 'Checking…'));
+      if (card.taskState?.holds && tests !== 'running' && card.taskState.review?.status !== 'repairing') row.append(busyButton(button('Continue anyway', () => act(`/api/board/cards/${card.id}/continue`, {}, () => api.announce('The cards after it can start.'), `continue:${card.id}`)), `continue:${card.id}`, 'Continuing…'));
+      if (!merge) row.append(busyButton(button('Send back…', () => sendBack(card)), `send-back:${card.id}`, 'Sending back…'));
       // Asking more opens the card's own conversation with the message box ready; it comes back here when it finishes.
       if (card.taskState?.status === 'complete') quiet.append(link(button('Ask a follow-up', () => askFollowUp(card))));
       else if (card.taskState) quiet.append(link(button('Show the conversation', () => openTask(card))));
     }
     if (card.column === 'done' && card.taskState) quiet.append(link(button('Show the conversation', () => openTask(card))));
-    if (card.column === 'done') { row.append(move('Reopen', 'ready'), ...(card.agent || inFlow() ? [scheduleButton(card)] : [])); }
+    if (card.column === 'done') { row.append(move('Reopen', 'ready', undefined, 'Reopening…'), ...(card.agent || inFlow() ? [scheduleButton(card)] : [])); }
     next.append(suggestNextButton(card), addNextButton(card));
     quiet.append(link(attachButton(card)));
     if (['backlog', 'ready', 'done'].includes(card.column)) quiet.append(remove);
@@ -1145,7 +1161,7 @@
   function sendBack(card) {
     const reason = window.prompt('What should change? It goes back to Ready with this note. (Optional)', '');
     if (reason === null) return;
-    act(`/api/board/cards/${card.id}/send-back`, { reason }, () => api.announce(`“${card.title}” is back in Ready.`));
+    act(`/api/board/cards/${card.id}/send-back`, { reason }, () => api.announce(`“${card.title}” is back in Ready.`), `send-back:${card.id}`);
   }
   // Where a card stands: why it's waiting or back, and what its last run did.
   function status(card) {
@@ -1712,8 +1728,8 @@
       head.append(stamp);
       const whose = agent ? `${authorOf(item.by)}’s comment` : 'your comment';
       if (waiting) {
-        const accept = button('Accept', () => act(`/api/board/cards/${card.id}/accept-comment`, { commentId: item.id }, result => took(card.id, result, 'Comment accepted. The agent doing this card is told it when it runs.')), 'text-link board-comment-accept');
-        accept.setAttribute('aria-label', `Accept ${whose} from ${when(item.at)}, so the agent doing this card is told it`); accept.disabled = busy; head.append(accept);
+        const accept = busyButton(button('Accept', () => act(`/api/board/cards/${card.id}/accept-comment`, { commentId: item.id }, result => took(card.id, result, 'Comment accepted. The agent doing this card is told it when it runs.'), `accept-comment:${card.id}:${item.id}`), 'text-link board-comment-accept'), `accept-comment:${card.id}:${item.id}`, 'Accepting…');
+        accept.setAttribute('aria-label', `Accept ${whose} from ${when(item.at)}, so the agent doing this card is told it`); head.append(accept);
       }
       if (item.by?.kind === 'you' || agent) {
         const remove = button('Remove', () => { if (window.confirm(told ? 'Remove this comment? The agent won’t be told it any more.' : 'Remove this comment?')) act(`/api/board/cards/${card.id}/uncomment`, { commentId: item.id }, result => took(card.id, result, 'Comment removed.')); }, 'text-link board-comment-remove');
@@ -1791,8 +1807,9 @@
       const { limit } = flow ? readShared() : { limit: null };
       const auto = assignments(chosen); if (auto.error) { refuse(auto.error); return; }
       const billing = billingFor(chosen, auto.assignments); if (!billing) return;
-      act('/api/board/run', { ids: chosen.map(card => card.id), assignments: auto.assignments, ...billing, ...(limit ? { shared: limit } : {}) }, () => { api.announce(`${plural(chosen.length, 'card')} running as tasks.`); selected = null; });
+      act('/api/board/run', { ids: chosen.map(card => card.id), assignments: auto.assignments, ...billing, ...(limit ? { shared: limit } : {}) }, () => { api.announce(`${plural(chosen.length, 'card')} running as tasks.`); selected = null; }, 'run-many');
     }, 'primary-button');
+    busyButton(run, 'run-many', 'Starting…');
     // The button follows the limit as you type, without drawing the panel again.
     const paintRun = () => { run.disabled = busy; blockedLook(run, problemNow()); };
     paintRun();
@@ -2272,7 +2289,8 @@
     if (card && draft && !dirty() && draft.revision !== card.revision) draft = editable(card);
     // A schedule being written is drawn again only when its kind of time changes, so typing keeps its place.
     if (card) readComments(card.id);
-    const key = JSON.stringify([selected, card && [card.column, card.revision, card.reason, card.taskState, card.result, card.updates, card.acceptedAt, card.attempts?.length, card.labels, card.checks, card.commentCount, card.agentComments, card.draft, card.auto, card.routingMode, card.group, card.split, card.subtasks, card.splitting, card.subtasksPaused, card.closed, cards().filter(other => other.dependsOn?.includes(card.id)).map(other => [other.id, other.title, other.column, other.role]), subEdit?.cardId === card.id ? [subEdit.id, subEdit.tier, subEdit.agent] : null, threads.get(card.id)?.length ?? null, schedulesOf(card)], suggestConfirm, board?.suggest, board?.closed, cards().length >= (board?.limits?.cards || 300), selected === 'run' ? [...picked] : null, selected === 'run' ? cards().map(item => [item.id, item.column, item.agent?.provider, item.dependsOn]) : null, selected === 'schedules' ? schedules() : null, selected === 'schedule' ? [sdraft?.id, sdraft?.when.repeat, sdraft?.target] : null, busy]);
+    if (busy) aside.setAttribute('aria-busy', 'true'); else aside.removeAttribute('aria-busy');
+    const key = JSON.stringify([selected, card && [card.column, card.revision, card.reason, card.taskState, card.result, card.updates, card.acceptedAt, card.attempts?.length, card.labels, card.checks, card.commentCount, card.agentComments, card.draft, card.auto, card.routingMode, card.group, card.split, card.subtasks, card.splitting, card.subtasksPaused, card.closed, cards().filter(other => other.dependsOn?.includes(card.id)).map(other => [other.id, other.title, other.column, other.role]), subEdit?.cardId === card.id ? [subEdit.id, subEdit.tier, subEdit.agent] : null, threads.get(card.id)?.length ?? null, schedulesOf(card)], suggestConfirm, board?.suggest, board?.closed, cards().length >= (board?.limits?.cards || 300), selected === 'run' ? [...picked] : null, selected === 'run' ? cards().map(item => [item.id, item.column, item.agent?.provider, item.dependsOn]) : null, selected === 'schedules' ? schedules() : null, selected === 'schedule' ? [sdraft?.id, sdraft?.when.repeat, sdraft?.target] : null, busy, busyAction]);
     if (key === drawn) { refreshSave(); return; }
     drawn = key;
     if (selected === 'run') { $('board-drawer-title').textContent = 'Run Ready cards'; body.replaceChildren(...runPanel()); return; }
@@ -2295,7 +2313,7 @@
       followUps = box.querySelector('.board-actions-next');
       for (const item of [...(more?.children || [])]) {
         item.classList.remove('board-action-row');
-        if (item.classList.contains('board-remove') || item.textContent === 'Move to Backlog') { item.classList.add('text-link', 'board-foot-action'); if (item.classList.contains('board-remove')) item.classList.add('board-foot-remove'); footActions.push(item); continue; }
+        if (item.classList.contains('board-remove') || item.textContent === 'Move to Backlog' || item.dataset.foot === '1') { item.classList.add('text-link', 'board-foot-action'); if (item.classList.contains('board-remove')) item.classList.add('board-foot-remove'); footActions.push(item); continue; }
         item.classList.add('secondary-button', 'board-head-button');
         bar.append(item);
       }
@@ -2338,11 +2356,11 @@
     row.setAttribute('aria-label', 'Draft change');
     text.append(node('p', 'board-draft-lead', msg), node('p', 'board-draft-note', 'Undo to restore it, or press ⌘Z.'));
     const dismiss = button('Dismiss', () => { draftNotice = null; render(); }, 'text-link');
-    const undo = button('Undo', async () => {
+    const undo = busyButton(button('Undo', async () => {
       if (undos.at(-1) === entry) { await step(undos, redos); return; }
       if (await entry.undo()) { const idx = undos.lastIndexOf(entry); if (idx >= 0) undos.splice(idx, 1); redos.push(entry); api.announce(`Undone: ${entry.label}.`); refreshTools(); }
-    }, 'secondary-button');
-    dismiss.disabled = undo.disabled = busy;
+    }, 'secondary-button'), 'draft-undo', 'Undoing…');
+    dismiss.disabled = busy;
     actions$.append(dismiss, undo);
     row.append(text, actions$);
     return row;
@@ -2358,7 +2376,7 @@
     if (sent && !draftingNow() && Date.now() - sent.at > 4000) sent = null;
     const splits = needingSplit().map(card => card.id);
     const splitsShown = (board?.splits || []).filter(item => ['running', 'failed', 'interrupted'].includes(item.status));
-    const key = JSON.stringify([...batches].map(([id, list]) => [id, list.map(card => [card.id, card.draft.notes?.length || 0])]).concat([busy, planning?.id || null, failed ? [failed.id, failed.status, failed.summary] : null, suggestShown, asking ? [asking.id, asking.questions] : null, sent ? [sent.id, draftingNow()] : null, draftNotice?.text || null, splits, splitsShown, splitAsk ? [splitAsk.ids, splitAsk.who] : null, cannotDraft()]));
+    const key = JSON.stringify([...batches].map(([id, list]) => [id, list.map(card => [card.id, card.draft.notes?.length || 0])]).concat([busy, busyAction, planning?.id || null, failed ? [failed.id, failed.status, failed.summary] : null, suggestShown, asking ? [asking.id, asking.questions] : null, sent ? [sent.id, draftingNow()] : null, draftNotice?.text || null, splits, splitsShown, splitAsk ? [splitAsk.ids, splitAsk.who] : null, cannotDraft()]));
     const none = !batches.size && !planning && !failed && !suggestShown && !asking && !draftNotice && !splits.length && !splitsShown.length;
     if (box.hidden !== none) box.hidden = none;
     if (box.dataset.drawn === key) return;
@@ -2487,10 +2505,11 @@
       text.append(node('p', 'board-draft-note', `${facts.join(' · ')}.`));
       const ids = list.map(card => card.id), actions$ = node('div', 'board-draft-actions');
       const revises = Boolean(changing || removing);
-      const accept = button(revises ? (list.length === 1 ? 'Accept the change' : 'Accept all changes') : `Accept ${list.length === 1 ? '' : 'all '}${plural(list.length, 'card')}`, () => draftAction('accept', ids, revises ? 'Changes accepted.' : `${plural(list.length, 'card')} accepted.`), 'primary-button');
+      const batchKey = batch.id || ids.join(',');
+      const accept = busyButton(button(revises ? (list.length === 1 ? 'Accept the change' : 'Accept all changes') : `Accept ${list.length === 1 ? '' : 'all '}${plural(list.length, 'card')}`, () => draftAction('accept', ids, revises ? 'Changes accepted.' : `${plural(list.length, 'card')} accepted.`, undefined, `draft-accept-batch:${batchKey}`), 'primary-button'), `draft-accept-batch:${batchKey}`, 'Accepting…');
       const ask = revises ? `Discard this draft? ${listed([fresh ? `${plural(fresh, 'new card')} ${fresh === 1 ? 'is' : 'are'} removed` : '', changing ? `${plural(changing, 'changed card')} ${changing === 1 ? 'goes' : 'go'} back to how ${changing === 1 ? 'it was' : 'they were'}` : '', removing ? `${plural(removing, 'card')} marked to remove ${removing === 1 ? 'stays' : 'stay'}` : ''].filter(Boolean))}.` : `Discard ${plural(list.length, 'drafted card')}?`;
-      const discard = button('Discard', () => { if (window.confirm(ask)) draftAction('discard', ids, 'Drafts discarded.', () => { if (ids.includes(selected) && list.find(card => card.id === selected && draftKind(card) === 'new')) { selected = null; draft = null; } }); }, 'secondary-button');
-      accept.disabled = discard.disabled = busy || redrafting(batch.id);
+      const discard = busyButton(button('Discard', () => { if (window.confirm(ask)) draftAction('discard', ids, 'Drafts discarded.', () => { if (ids.includes(selected) && list.find(card => card.id === selected && draftKind(card) === 'new')) { selected = null; draft = null; } }, `draft-discard-batch:${batchKey}`); }, 'secondary-button'), `draft-discard-batch:${batchKey}`, 'Discarding…');
+      if (redrafting(batch.id)) accept.disabled = discard.disabled = true;
       if (redrafting(batch.id)) accept.title = discard.title = 'It’s redrafting this with your answers. Wait for it, or stop it.';
       actions$.append(discard, accept);
       // The banner folds to one line, to give the cards the room; the questions stay a click away.

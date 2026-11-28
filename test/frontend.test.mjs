@@ -4116,22 +4116,32 @@ test('the Git panel stages changes and commits exactly what is staged, and offer
   assert.equal(ui.findButton('Commit without hooks'), undefined);
 });
 
-test('the Git panel and its Commit button count each file in a new folder, as Flow’s Changes does', async () => {
+test('the Git panel separates tracked edits from untracked folders and shows visible folder tabs across workspaces', async () => {
   const ui = await browser({ insights: true });
-  const repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 3, changes: [{ path: 'app.js', code: ' M', staged: false }, { path: 'shots/', code: '??', staged: false, files: [{ path: 'shots/a.png' }, { path: 'shots/b.png' }, { path: 'shots/c.png' }] }, { path: 'big/', code: '??', staged: false, fileCount: 40 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
+  const repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 3, changes: [{ path: 'app.js', code: ' M', staged: false }, { path: 'shots/', code: '??', staged: false, fileCount: 3, files: [{ path: 'shots/a.png' }, { path: 'shots/b.png' }, { path: 'shots/c.png' }] }, { path: 'big/', code: '??', staged: false, fileCount: 40 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
   const other = { folderId: 'web', name: 'Web', available: true, branch: 'main', totalChanges: 1, changes: [{ path: 'launch-video/', code: '??', staged: false, fileCount: 68 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
   ui.setIntercept((request, next) => request.path === '/api/git' && request.method === 'GET' ? response({ checkedAt: new Date().toISOString(), repositories: [repo, other] }) : next());
   ui.$('open-git').click(); await flush();
-  assert.match(ui.$('git-summary').textContent, /44 changed/);
-  assert.equal(ui.$('git-commit-button').textContent, 'Commit all 44 files');
-  assert.equal(ui.document.querySelector('.git-section-count').textContent, '44');
-  assert.match(ui.$('git-content').textContent, /New · 3 files/);
-  assert.match(ui.$('git-content').textContent, /New · 40 files/);
-  assert.deepEqual(ui.$('git-repository').children.map(option => option.textContent), ['Frontend (44 changed)', 'Web (68 changed)']);
-  assert.equal(ui.window.relayGit.fileTotal(repo), 44);
+  assert.match(ui.$('git-summary').textContent, /1 changed/);
+  assert.match(ui.$('git-summary').textContent, /2 untracked folders/);
+  assert.equal(ui.$('git-commit-button').textContent, 'Commit 1 changed file');
+  assert.deepEqual(ui.document.querySelectorAll('.git-section-head').map(node => node.children[0].textContent), ['Changes', 'Untracked folders']);
+  assert.deepEqual(ui.document.querySelectorAll('.git-section-count').map(node => node.textContent), ['1', '2']);
+  assert.match(ui.$('git-content').textContent, /shots\/.*3 files/);
+  assert.match(ui.$('git-content').textContent, /big\/.*40 files/);
+  assert.equal(ui.$('git-repository').hidden, true);
+  assert.equal(ui.$('git-repo-tabs').hidden, false);
+  assert.deepEqual(ui.$('git-repo-tabs').children.map(node => node.textContent), ['Frontend12 untracked', 'Web1 untracked']);
+  assert.deepEqual(ui.$('git-repository').children.map(option => option.textContent), ['Frontend (1 changed · 2 untracked folders)', 'Web (1 untracked folder)']);
+  assert.equal(ui.window.relayGit.fileTotal(repo), 1);
+  assert.equal(ui.window.relayGit.untrackedFolderTotal(repo), 2);
+  ui.$('git-repo-tabs').children[1].click(); await flush();
+  assert.match(ui.$('git-summary').textContent, /1 untracked folder/);
+  assert.equal(ui.$('git-commit-button').textContent, 'Commit');
+  assert.equal(ui.$('git-commit-button').disabled, true);
 });
 
-test('Flow Changes card shares rows across changed folders and counts collapsed folders accurately in its more button', async () => {
+test('Flow Changes card counts tracked files separately from collapsed untracked folders', async () => {
   const ui = await flowBrowser();
   const primary = { folderId: 'frontend', name: 'throughline', available: true, branch: 'main', totalChanges: 10, changes: Array.from({ length: 10 }, (_, i) => ({ path: `file-${i + 1}.js`, code: ' M', staged: false, added: 1 })), stagedPaths: [], commits: [] };
   const secondary = { folderId: 'web', name: 'codeshi-web', available: true, branch: 'main', totalChanges: 1, changes: [{ path: 'launch-video/', code: '??', staged: false, fileCount: 68 }], stagedPaths: [], commits: [] };
@@ -4139,29 +4149,29 @@ test('Flow Changes card shares rows across changed folders and counts collapsed 
   ui.window.relayFlow.enter(); await flush();
   await ui.window.relayGit.refresh(); await flush();
   const card = ui.$('flow-card-changes');
-  assert.equal(card.querySelector('.flow-panel-count').textContent, '78');
-  assert.deepEqual(card.querySelectorAll('.flow-subhead').map(node => node.textContent), ['throughline10', 'codeshi-web68']);
-  assert.deepEqual(card.querySelectorAll('.flow-fold').map(node => node.textContent), ['3 more']);
-  assert.match(card.textContent, /launch-video\/.*68 files/);
+  assert.equal(card.querySelector('.flow-panel-count').textContent, '10');
+  assert.deepEqual(card.querySelectorAll('.flow-subhead').map(node => node.textContent), ['throughline10', 'Untracked folders1']);
+  assert.deepEqual(card.querySelectorAll('.flow-fold').map(node => node.textContent), ['2 more']);
+  assert.match(card.textContent, /launch-video\/.*codeshi-web.*68 files/);
 });
 
-test('with nothing staged, Commit commits every change listed: it stages exactly those files, then commits them', async () => {
+test('with nothing staged, Commit commits only changed files and leaves untracked folders unstaged unless staged', async () => {
   const ui = await browser({ insights: true });
-  let repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 2, changes: [{ path: 'app.js', code: ' M', staged: false }, { path: 'docs/', code: '??', staged: false }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
+  let repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 2, changes: [{ path: 'app.js', code: ' M', staged: false }, { path: 'docs/', code: '??', staged: false, fileCount: 3 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
   const posts = [], activity = () => ({ checkedAt: new Date().toISOString(), repositories: [clone(repo)] });
   ui.setIntercept((request, next) => {
     if (request.path === '/api/git' && request.method === 'GET') return response(activity());
-    if (request.path === '/api/git/stage') { posts.push(['stage', clone(request.body)]); repo = { ...repo, changes: [{ path: 'app.js', code: 'M ', staged: true }, { path: 'docs/guide.md', code: 'A ', staged: true }], stagedPaths: ['app.js', 'docs/guide.md'] }; return response({ staged: true, git: activity() }); }
-    if (request.path === '/api/git/commit') { posts.push(['commit', clone(request.body)]); repo = { ...repo, totalChanges: 0, changes: [], stagedPaths: [] }; return response({ commit: { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', subject: 'Ship it', branch: 'main', files: 2, hooks: true }, git: activity() }); }
+    if (request.path === '/api/git/stage') { posts.push(['stage', clone(request.body)]); repo = { ...repo, changes: [{ path: 'app.js', code: 'M ', staged: true }, { path: 'docs/', code: '??', staged: false, fileCount: 3 }], stagedPaths: ['app.js'] }; return response({ staged: true, git: activity() }); }
+    if (request.path === '/api/git/commit') { posts.push(['commit', clone(request.body)]); repo = { ...repo, totalChanges: 1, changes: [{ path: 'docs/', code: '??', staged: false, fileCount: 3 }], stagedPaths: [] }; return response({ commit: { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', subject: 'Ship it', branch: 'main', files: 1, hooks: true }, git: activity() }); }
     return next();
   });
   ui.$('open-git').click(); await flush();
-  assert.equal(ui.$('git-commit-button').textContent, 'Commit all 2 files');
+  assert.equal(ui.$('git-commit-button').textContent, 'Commit 1 changed file');
   assert.equal(ui.$('git-commit-button').disabled, true, 'A commit needs a message.');
   ui.$('git-commit-message').value = 'Ship it'; ui.fire('git-commit-message', 'input');
-  assert.equal(ui.$('git-commit-button').disabled, false, 'A message is enough when there are changes.');
+  assert.equal(ui.$('git-commit-button').disabled, false, 'A message is enough when there are changed files.');
   ui.$('git-commit').dispatchEvent(new UIEvent('submit')); await flush();
-  assert.deepEqual(posts, [['stage', { folderId: 'frontend', paths: ['app.js', 'docs/'] }], ['commit', { folderId: 'frontend', message: 'Ship it', expected: ['app.js', 'docs/guide.md'], skipHooks: false }]]);
+  assert.deepEqual(posts, [['stage', { folderId: 'frontend', paths: ['app.js'] }], ['commit', { folderId: 'frontend', message: 'Ship it', expected: ['app.js'], skipHooks: false }]]);
   assert.equal(ui.$('git-commit-result').textContent, 'Committed bbbbbbb on main · not pushed');
   assert.equal(ui.$('git-commit-button').disabled, true);
 });
@@ -7405,19 +7415,15 @@ test('Tasks side by side in Flow shows agent-created tasks, approvals, copy stat
     return next();
   });
 
-  // In Flow, Tasks shows None when empty and offers no manual New task creation; manual new tasks belong to Normal mode only.
+  // In Flow, Tasks shows None when empty and still lets you start a standalone task beside the workspace chat.
   project.folders = [firstFolder];
   ui.window.relayFlow.enter(); await flush();
   assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-task').length, 0);
-  assert.equal(ui.$('flow-new-task'), null);
-  assert.equal(ui.$('flow-folder-menu'), null);
+  assert.ok(ui.$('flow-new-task') || ui.$('flow-card-tasks').querySelector('[data-key="new-task-foot"]'), 'Flow offers New task.');
   assert.match(flowText(ui, 'tasks'), /None/);
-  ui.$('workspace-search').value = '>New task'; ui.fire('workspace-search', 'input');
-  assert(!ui.$('command-results').textContent.includes('New task beside this one'), 'Manual new task is omitted from command palette in Flow.');
-  ui.$('workspace-search').value = '';
   await ui.window.relayTaskThreads.open(firstFolder.id); await flush();
-  assert.equal(ui.state().taskDraft, null, 'Opening a manual task draft is blocked in Flow.');
-  assert.match(ui.$('notice-text').textContent, /Normal view/);
+  assert.ok(ui.state().taskDraft, 'A standalone task draft opens in Flow.');
+  await ui.window.relayTaskThreads.select?.(null); await flush();
 
   // Multi-folder + side-by-side tasks: live step, approval badge, Review pill, held Start, ended Close, and switching.
   project.folders = allFolders;
@@ -10107,7 +10113,7 @@ test('Flow split-into-parts managed tasks stay out of Plan row, Task lanes, and 
   await ui.window.relayUI.refresh(); await flush();
   assert.equal(ui.window.relayFlow.view(), 'flow');
   assert.equal(ui.$('split-progress').hidden, false);
-  assert.equal(ui.$('split-offer').hidden, false);
+  assert.equal(ui.$('split-offer').hidden, true, 'Flow never shows split-into-Plan-cards offers.');
   assert.match(ui.$('flow-status-text').textContent, /2 parts side by side/);
   assert.doesNotMatch(ui.$('flow-status-text').textContent, /Task lane/);
   assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(el => el.dataset.taskId === 'plan'), undefined);
@@ -10227,7 +10233,7 @@ test('Tasks side by side is experimental: marked in Normal and Flow, and turning
   assert.equal(ui.$('task-section').hidden, false);
   ui.window.relayFlow.enter(); await flush();
   assert.equal(ui.$('flow-card-tasks-title').querySelector('.experimental-badge').textContent, 'Experimental');
-  assert.equal(ui.$('flow-new-task'), null);
+  assert.ok(ui.$('flow-new-task'), 'Flow offers New task while Tasks side by side is on.');
   ui.window.relayFlow.leave(); await flush();
 
   // Settings › Experimental includes the toggle for Tasks side by side.
@@ -10924,4 +10930,90 @@ test('Flow has no sidebar, so its workspace menu pins a workspace beside this on
   find('project-two', 'window').click(); await flush();
   assert.deepEqual(ui.windowOpens, ['project-two'], 'It opens in a window of its own.');
   assert.equal(ui.state().projectId, 'project-one');
+});
+
+test('Plan Review and merge, Merge, and Accept show immediate progress feedback and block duplicate clicks', async () => {
+  const ui = await browser({ boardUI: true, agentsUI: true, wide: true });
+  const taskId = '10000000-0000-4000-8000-000000000091';
+  const reviewCardId = 'a0000000-0000-4000-8000-000000000091';
+  const draftCardId = 'a0000000-0000-4000-8000-000000000092';
+  const copy = { id: taskId, title: 'Fix footer spacing', folderId: 'frontend', folderName: 'Frontend', status: 'complete', mode: 'worktree', hasWorktree: true, board: { cardId: reviewCardId }, provider: 'codex', createdAt: '2026-10-30T10:00:00Z', endedAt: '2026-10-30T10:05:00Z' };
+  ui.canonical.get('project-one').parallelTasks = [copy];
+  let merged = false, accepted = false, draftsAccepted = false;
+  let reviewCalls = 0, mergeCalls = 0, acceptCalls = 0, draftCalls = 0;
+  let reviewGate = deferred(), mergeGate = deferred(), acceptGate = deferred(), draftGate = deferred();
+  const makeBoard = () => ({
+    revision: (merged ? 1 : 0) + (accepted ? 1 : 0) + (draftsAccepted ? 1 : 0) + 1,
+    access: { mode: 'edit', approvalPolicy: 'ask' },
+    folders: [{ id: 'frontend', name: 'Frontend' }],
+    limits: { title: 200, notes: 20000, check: 300, checks: 20 },
+    cards: [
+      { id: reviewCardId, title: 'Fix footer spacing', column: accepted ? 'done' : 'review', notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: 1, attempts: [], result: { status: merged ? 'integrated' : 'complete', summary: 'Updated footer.', files: 1, tests: 'passed', inCopy: !merged }, taskState: { id: taskId, status: merged ? 'integrated' : 'complete', hasWorktree: !merged, provider: 'codex' } },
+      { id: draftCardId, title: 'Polish spacing tokens', column: 'ready', notes: '', priority: 'normal', agent: { provider: 'claude', model: null, effort: null }, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: 2, attempts: [], draft: draftsAccepted ? null : { by: { kind: 'agent', provider: 'claude' }, batch: { id: 'batch-1', summary: 'One quick card.' } } },
+    ],
+  });
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/board') return response(makeBoard());
+    if (request.path === `/api/tasks/${taskId}/review`) { reviewCalls++; return reviewGate.promise.then(() => response({ files: [{ path: 'footer.css', change: 'update', added: 2, removed: 1, status: 'clean', diff: '+padding: 8px;' }], digest: 'digest-1', conflicts: 0, check: null, canCheck: false, testCommand: null, folder: 'Frontend', resolve: { can: false, unresolved: 0, combined: 0 } })); }
+    if (request.path === `/api/tasks/${taskId}/merge`) { mergeCalls++; return mergeGate.promise.then(() => { merged = true; copy.status = 'integrated'; copy.hasWorktree = false; return response({ merged: 1, task: copy }); }); }
+    if (request.path === `/api/board/cards/${reviewCardId}/accept`) { acceptCalls++; return acceptGate.promise.then(() => { accepted = true; return response({ card: makeBoard().cards[0], board: makeBoard() }); }); }
+    if (request.path === '/api/board/drafts') { draftCalls++; return draftGate.promise.then(() => { draftsAccepted = true; return response({ accepted: 1, ids: [draftCardId], board: makeBoard() }); }); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('open-plan').click(); await flush();
+  const drawerButtons = () => [...(ui.$('board-drawer-actions')?.querySelectorAll('button') || []), ...ui.$('board-drawer-body').querySelectorAll('button')];
+  const findAction = text => drawerButtons().find(item => item.textContent === text);
+
+  // 1. Draft banner Accept immediately disables and shows Accepting… while in flight.
+  const batchAccept = () => ui.$('board-drafts').querySelectorAll('button').find(item => item.classList.contains('primary-button'));
+  assert.equal(batchAccept().textContent, 'Accept 1 card');
+  batchAccept().click();
+  assert.equal(batchAccept().textContent, 'Accepting…');
+  assert.equal(batchAccept().disabled, true);
+  assert.equal(batchAccept().classList.contains('is-busy'), true);
+  batchAccept().click();
+  assert.equal(draftCalls, 1, 'Duplicate clicks while accepting drafts are ignored.');
+  draftGate.resolve(); await flush();
+  assert.equal(ui.$('board-drafts').hidden, true);
+
+  // 2. Review and merge opens the merge dialog immediately in loading state before /review responds.
+  ui.$('board-columns').querySelectorAll('.board-card').find(item => item.dataset.card === reviewCardId).click(); await flush();
+  findAction('Review and merge').click();
+  assert.equal(ui.$('task-merge-dialog').open, true, 'Merge dialog opens immediately while review loads.');
+  assert.equal(ui.$('task-merge-dialog').getAttribute('aria-busy'), 'true');
+  assert.match(ui.$('task-merge-summary').textContent, /Checking changes against Frontend/);
+  assert.equal(ui.$('task-merge-apply').disabled, true);
+  assert.equal(ui.$('task-merge-keep').disabled, true);
+  reviewGate.resolve(); await flush();
+  assert.equal(reviewCalls, 1);
+  assert.equal(ui.$('task-merge-dialog').getAttribute('aria-busy'), null);
+  assert.equal(ui.$('task-merge-apply').disabled, false);
+
+  // 3. Merge immediately shows Merging…, disables controls, and blocks duplicate clicks.
+  ui.$('task-merge-apply').click();
+  assert.equal(ui.$('task-merge-dialog').getAttribute('aria-busy'), 'true');
+  assert.equal(ui.$('task-merge-apply').textContent, 'Merging…');
+  assert.equal(ui.$('task-merge-apply').disabled, true);
+  assert.equal(ui.$('task-merge-apply').classList.contains('is-busy'), true);
+  assert.equal(ui.$('task-merge-keep').disabled, true);
+  assert.equal(ui.$('task-merge-close').disabled, true);
+  ui.$('task-merge-apply').click();
+  assert.equal(mergeCalls, 1, 'Duplicate merge clicks while merging are ignored.');
+  mergeGate.resolve(); await flush();
+  assert.equal(ui.$('task-merge-dialog').open, false);
+
+  // 4. After merge closes, Accept is enabled in the card drawer and shows Accepting… while in flight.
+  assert.equal(findAction('Accept').disabled, false, 'Plan card refreshed immediately after merge.');
+  findAction('Accept').click();
+  const busyAccept = findAction('Accepting…');
+  assert.ok(busyAccept, 'Accept switches to Accepting… immediately on click.');
+  assert.equal(busyAccept.disabled, true);
+  assert.equal(busyAccept.classList.contains('is-busy'), true);
+  assert.equal(ui.$('board-drawer').getAttribute('aria-busy'), 'true');
+  busyAccept.click();
+  assert.equal(acceptCalls, 1, 'Duplicate accept clicks while accepting are ignored.');
+  acceptGate.resolve(); await flush();
+  assert.equal(ui.$('board-drawer').getAttribute('aria-busy'), null);
+  assert.equal(ui.$('board-drawer-title').textContent.startsWith('Done'), true);
 });

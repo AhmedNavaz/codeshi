@@ -2,6 +2,16 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-11-28
+
+Codeshi 1.0.0 marks the launch release: signed and notarized macOS builds, a Homebrew install, and the Flow, Plan and Normal views settled.
+
+### Changed
+- **Flow never splits a message into Plan cards by itself.** Flow runs every message as one turn. Multi-part work is created only when you open Plan and ask for a plan.
+- **Changes counts match everywhere**. Flow's Changes card, Review and Your changes count only changed files, and keep untracked folders as one collapsed row with their file count, so the badges match the rows shown. Committing with nothing staged commits only the changed files and leaves untracked folders out unless you stage them.
+- **Tasks stays in Flow, and you can start a standalone task from it.** A **New task** button in the Tasks card opens a task beside the workspace chat.
+- **Review and merge, Merge and Accept respond at once.** The review window opens immediately with a loading state, buttons show what they are doing and ignore repeat clicks, and the review reads a task's changes with far fewer Git calls.
+
 ## [0.65.1] - 2026-11-28
 
 ### Changed

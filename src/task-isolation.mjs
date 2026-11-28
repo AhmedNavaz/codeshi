@@ -244,15 +244,34 @@ export function snapshotWorktree(worktree, id, exclude = []) {
   patient(worktree, ['update-ref', refs(id).result, result]);
   return result;
 }
+const pendingRemovals = new Set();
+export async function drainWorktreeRemovals() {
+  while (pendingRemovals.size) await Promise.allSettled([...pendingRemovals]);
+}
 export function removeWorktree(root, worktree, id, dependencies = []) {
   // A linked dependency is unlinked first, so nothing that deletes the copy can reach into the folder's own.
   for (const item of dependencies) {
     const place = worktree && path.join(worktree, item.path);
     try { if (place && fs.lstatSync(place).isSymbolicLink()) fs.unlinkSync(place); } catch { /* Already gone. */ }
   }
-  if (worktree && fs.existsSync(worktree)) { git(root, ['worktree', 'remove', '--force', worktree]); fs.rmSync(worktree, { recursive: true, force: true }); }
+  // Renaming the worktree out of the way first lets git prune it immediately and deletes cloned node_modules in the
+  // background instead of stalling merge, keep, discard or accept on a synchronous recursive remove.
+  let trash = null;
+  if (worktree && fs.existsSync(worktree)) {
+    const candidate = `${worktree}.removing-${randomUUID().slice(0, 8)}`;
+    try { fs.renameSync(worktree, candidate); trash = candidate; }
+    catch {
+      git(root, ['worktree', 'remove', '--force', worktree]);
+      fs.rmSync(worktree, { recursive: true, force: true });
+    }
+  }
   git(root, ['worktree', 'prune']);
-  for (const ref of Object.values(refs(id))) git(root, ['update-ref', '-d', ref]);
+  const refList = Object.values(refs(id));
+  if (refList.length) git(root, ['update-ref', '--stdin'], { input: refList.map(ref => `delete ${ref}\n`).join('') });
+  if (trash) {
+    const cleanup = fs.promises.rm(trash, { recursive: true, force: true }).catch(() => {}).finally(() => pendingRemovals.delete(cleanup));
+    pendingRemovals.add(cleanup);
+  }
 }
 export function keepBranch(root, result, title, id) {
   const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'task', name = `codeshi/${slug}-${id.slice(0, 6)}`;
@@ -300,40 +319,54 @@ function mergeText(root, current, base, theirs) {
 // an agent can settle it in the task's copy (RESOLVABLE, prepareResolution).
 // pending: the files an agent is resolving, which can't be merged while they still have the markers they were given.
 export function integrationPlan({ root, prefix = '', base, result, pending = null }) {
-  const named = must(root, ['diff', '--no-renames', '--no-ext-diff', '--name-status', '-z', base, result]).split('\0').filter(Boolean);
-  const counts = new Map(must(root, ['diff', '--no-renames', '--no-ext-diff', '--numstat', '-z', base, result]).split('\0').filter(Boolean).map(line => { const [added, removed, ...file] = line.split('\t'); return [file.join('\t'), { added: Number(added) || 0, removed: Number(removed) || 0 }]; }));
-  const files = [], writes = [], resolving = new Set(pending?.files || []);
+  const rawDiff = base === result ? [] : must(root, ['diff', '--raw', '--no-renames', '--no-ext-diff', '--no-abbrev', '-z', base, result]).split('\0').filter(Boolean);
+  const counts = rawDiff.length ? new Map(must(root, ['diff', '--no-renames', '--no-ext-diff', '--numstat', '-z', base, result]).split('\0').filter(Boolean).map(line => { const [added, removed, ...file] = line.split('\t'); return [file.join('\t'), { added: Number(added) || 0, removed: Number(removed) || 0 }]; })) : new Map();
+  const files = [], writes = [], resolving = new Set(pending?.files || []), currentByPath = new Map();
   let total = 0;
-  for (let index = 0; index < named.length; index += 2) {
-    const code = named[index], file = named[index + 1], target = path.join(root, file), row = { path: file, change: code === 'A' ? 'add' : code === 'D' ? 'delete' : 'update', ...(counts.get(file) || { added: 0, removed: 0 }) };
+  for (let index = 0; index < rawDiff.length; index += 2) {
+    const [srcMode, dstMode, srcSha, dstSha, code] = rawDiff[index].replace(/^:/, '').split(' ');
+    const file = rawDiff[index + 1], target = path.join(root, file), row = { path: file, change: code === 'A' ? 'add' : code === 'D' ? 'delete' : 'update', ...(counts.get(file) || { added: 0, removed: 0 }) };
     const conflict = (reason, kind) => files.push({ ...row, status: 'conflict', kind, reason });
     if (prefix && file !== prefix && !file.startsWith(`${prefix}/`)) { conflict(`It's outside this task's folder.`, 'outside'); continue; }
-    const { mode: baseMode, id: baseId } = entryOf(root, base, file), { mode: theirMode, id: theirId } = entryOf(root, result, file);
+    const baseMode = srcMode === '000000' ? null : srcMode, theirMode = dstMode === '000000' ? null : dstMode;
+    const baseId = baseMode ? srcSha : null, theirId = theirMode ? dstSha : null;
     if (['120000', '160000'].includes(baseMode) || ['120000', '160000'].includes(theirMode)) { conflict(`Links and submodules aren't merged.`, 'link'); continue; }
     if (!reachable(root, file)) { conflict(`Its path goes through a link or into Git's own folder.`, 'path'); continue; }
     const current = readCurrent(target);
     if (current.unreadable) { conflict('Something other than a plain file is at this path now.', 'path'); continue; }
     if (resolving.has(file) && theirMode && markersIn(stored(root, result, file), pending.labels) > (pending.known?.[file] || 0)) { conflict('It still has conflict markers, so resolving it isn’t finished.', 'unresolved'); continue; }
     const now = current.content, nowId = now === null ? null : storedId(root, file, now), is = id => nowId === id;
+    currentByPath.set(file, now);
     // A file keeps the form it has here: the stored bytes if that's what it holds, as when Git converts nothing, and
-    // otherwise what a checkout writes, which is also what a new file gets.
-    const read = how => ({ was: baseMode ? how(root, base, file) : null, theirs: theirMode ? how(root, result, file) : null });
-    const forms = [read(checkedOut)], raw = read(stored);
-    if (!(same(raw.was, forms[0].was) && same(raw.theirs, forms[0].theirs))) forms.push(raw);
-    const texts = forms.filter(form => now && form.was && form.theirs && isText(now) && isText(form.was) && isText(form.theirs));
+    // otherwise what a checkout writes, which is also what a new file gets. Read blobs lazily so clean and already-here
+    // files skip unnecessary git cat-file calls.
     let content, status;
     if (is(theirId)) status = 'same';
-    else if (is(baseId)) { status = 'clean'; content = (forms.find(form => now && same(form.was, now)) || forms[0]).theirs; }
-    else if (texts.length) {
-      const merged = texts.reduce((done, form) => done ?? mergeText(root, now, form.was, form.theirs), null);
-      if (merged === null) { conflict('This file also changed here, in the same lines.', 'lines'); continue; }
-      status = 'merged'; content = merged;
+    else if (is(baseId)) {
+      status = 'clean';
+      if (!theirMode) content = null;
+      else if (!baseMode) content = checkedOut(root, result, file);
+      else {
+        const outWas = checkedOut(root, base, file);
+        if (now && same(outWas, now)) content = checkedOut(root, result, file);
+        else content = now && same(stored(root, base, file), now) ? stored(root, result, file) : checkedOut(root, result, file);
+      }
     } else {
-      // Where one side has no file, the others decide: text on every side that has one can still be combined.
-      const textual = [now, forms[0].was, forms[0].theirs].every(item => item === null || isText(item));
-      conflict(now === null ? 'This file was deleted here after the task began.' : !theirMode ? 'The task deleted this file, and it also changed here.' : !baseMode && textual ? 'This file was also added here, with other content.' : 'This file also changed here.',
-        !textual ? 'binary' : now === null ? 'deleted-here' : !theirMode ? 'deleted-by-task' : !baseMode ? 'added-both' : 'binary');
-      continue;
+      const read = how => ({ was: baseMode ? how(root, base, file) : null, theirs: theirMode ? how(root, result, file) : null });
+      const forms = [read(checkedOut)], rawForm = read(stored);
+      if (!(same(rawForm.was, forms[0].was) && same(rawForm.theirs, forms[0].theirs))) forms.push(rawForm);
+      const texts = forms.filter(form => now && form.was && form.theirs && isText(now) && isText(form.was) && isText(form.theirs));
+      if (texts.length) {
+        const merged = texts.reduce((done, form) => done ?? mergeText(root, now, form.was, form.theirs), null);
+        if (merged === null) { conflict('This file also changed here, in the same lines.', 'lines'); continue; }
+        status = 'merged'; content = merged;
+      } else {
+        // Where one side has no file, the others decide: text on every side that has one can still be combined.
+        const textual = [now, forms[0].was, forms[0].theirs].every(item => item === null || isText(item));
+        conflict(now === null ? 'This file was deleted here after the task began.' : !theirMode ? 'The task deleted this file, and it also changed here.' : !baseMode && textual ? 'This file was also added here, with other content.' : 'This file also changed here.',
+          !textual ? 'binary' : now === null ? 'deleted-here' : !theirMode ? 'deleted-by-task' : !baseMode ? 'added-both' : 'binary');
+        continue;
+      }
     }
     if (status !== 'same') writes.push({ path: file, content, mode: theirMode });
     const diff = total < 512 * 1024 ? git(root, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', base, result, '--', file]).stdout || '' : '';
@@ -341,7 +374,7 @@ export function integrationPlan({ root, prefix = '', base, result, pending = nul
     files.push({ ...row, status, ...(resolving.has(file) ? { resolved: true } : {}), ...(diff ? { diff: diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}\n[Shortened here. The whole change is in the task's commit.]` : diff } : {}) });
   }
   // The digest covers what would be written and what it would replace, so a change on either side means reviewing again.
-  const digest = sha(JSON.stringify([result, files.map(file => [file.path, file.status]), writes.map(item => [item.path, item.content ? sha(item.content) : null, item.mode]), writes.map(item => { const now = readCurrent(path.join(root, item.path)); return now.content ? sha(now.content) : null; })]));
+  const digest = sha(JSON.stringify([result, files.map(file => [file.path, file.status]), writes.map(item => [item.path, item.content ? sha(item.content) : null, item.mode]), writes.map(item => { const now = currentByPath.get(item.path); return now ? sha(now) : null; })]));
   return { files, writes, digest, conflicts: files.filter(file => file.status === 'conflict').length };
 }
 function writeFile(target, content, mode) {
@@ -574,6 +607,13 @@ export async function checkCombined({ root, prefix = '', plan, command, director
       child.on('close', code => finish({ status: timedOut ? 'timed-out' : code === 0 ? 'passed' : 'failed', exitCode: code, output }));
     });
   } finally {
-    git(root, ['worktree', 'remove', '--force', target]); fs.rmSync(target, { recursive: true, force: true }); git(root, ['worktree', 'prune']);
+    let trash = null;
+    if (fs.existsSync(target)) {
+      const candidate = `${target}.removing-${randomUUID().slice(0, 8)}`;
+      try { fs.renameSync(target, candidate); trash = candidate; }
+      catch { git(root, ['worktree', 'remove', '--force', target]); fs.rmSync(target, { recursive: true, force: true }); }
+    }
+    git(root, ['worktree', 'prune']);
+    if (trash) await fs.promises.rm(trash, { recursive: true, force: true }).catch(() => {});
   }
 }

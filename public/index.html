@@ -189,7 +189,7 @@
         </section>
       <aside id="git-panel" class="git-panel sidebar-git" aria-label="Git activity" hidden>
         <div class="sidebar-heading"><span>Git</span></div>
-        <div class="git-toolbar"><label class="sr-only" for="git-repository">Repository</label><select id="git-repository" aria-label="Repository"></select><button id="refresh-git" class="icon-button refresh-button" type="button" aria-label="Refresh Git activity" title="Refresh"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>
+        <div class="git-toolbar"><label class="sr-only" for="git-repository">Repository</label><select id="git-repository" aria-label="Repository"></select><div id="git-repo-tabs" class="git-repo-tabs" role="tablist" aria-label="Workspace folders" hidden></div><button id="refresh-git" class="icon-button refresh-button" type="button" aria-label="Refresh Git activity" title="Refresh"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>
         <div id="git-summary"></div><div class="inspector-tabs" role="group" aria-label="Git view"><button id="git-changes-tab" type="button" aria-pressed="true">Changes</button><button id="git-commits-tab" type="button" aria-pressed="false">Commits</button></div>
         <form id="git-commit" class="git-commit" aria-label="Commit" hidden><textarea id="git-commit-message" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea><div class="git-commit-row"><button id="git-commit-button" class="primary-button" type="submit" disabled>Commit</button><span id="git-committer" class="git-committer"></span></div><div id="git-commit-result" class="git-commit-result" role="status" hidden></div></form>
         <div id="git-content" class="git-content"></div><p id="git-updated" class="git-updated"></p>
@@ -319,8 +319,9 @@
           <section id="provider-empty-state" class="empty-state" aria-label="Connect an assistant" hidden><span class="empty-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4"/></svg></span><h2>Connect an assistant</h2><p>Install or connect Codex, Claude or Gemini in Settings to send messages. Your saved work remains available.</p><button id="connect-assistant" class="primary-button" type="button">Open settings</button></section>
           <section id="task-draft" class="task-draft" aria-labelledby="task-draft-title" hidden>
             <h2 id="task-draft-title" class="task-draft-title">New task</h2>
-            <p class="task-draft-lead">Say what you need below, and choose any agent and model. It runs beside your other work, with its own output, approvals and Stop.</p>
+            <p id="task-draft-lead" class="task-draft-lead">Say what you need below, and choose any agent and model. It runs beside your other work, with its own output, approvals and Stop.</p>
             <dl class="task-draft-facts">
+              <div id="task-draft-folder-row" hidden><dt><label for="task-draft-folder">Folder</label></dt><dd><select id="task-draft-folder"></select></dd></div>
               <div><dt>How it runs</dt><dd id="task-draft-plan" class="task-draft-plan" role="status">Checking…</dd></div>
               <div><dt>Beside it</dt><dd id="task-draft-beside">Nothing else is running.</dd></div>
               <div><dt>It will know</dt><dd id="task-draft-knows">Your project brief.</dd></div>

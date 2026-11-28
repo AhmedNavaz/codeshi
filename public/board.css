@@ -56,6 +56,7 @@
 
 /* The drawer: a card's editor, where it stands and what can be done with it. */
 .board-drawer { width: min(400px, 40vw); }
+.board-drawer[aria-busy="true"] { cursor: progress; }
 .board-input { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--input-bg, var(--bg)); color: var(--text); font: 12px var(--font); }
 .board-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .board-input:disabled { opacity: .6; }

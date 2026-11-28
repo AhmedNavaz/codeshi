@@ -1,32 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
-// Finishing a split message by itself. A split (src/flow-split.mjs) is Flow's way of doing one message faster, or with
-// agents suited to each part, so its parts aren't the person's to manage: they run as hidden cards, and Flow takes each
-// one to the end. A part that finished in its own copy is merged into the folder when that is safe: it finished, its
-// tests didn't fail, and none of its files changed in the folder meanwhile. Then one Reviewer card checks the combined
-// result, with one repair round for what it finds (src/plan-review.mjs), and the chat gets one answer with what each part
-// did, the review and the tests. Merging commits nothing, so the review and each repair work in a copy that starts with
-// every part as the folder has it (task-coordinator.mjs before).
-// Flow never guesses. A part that didn't finish, failed its tests, or conflicts with the folder stops the finishing: the
-// parts appear on the Plan as an ordinary group, and the person merges, sends back or discards them as for any card.
-// So does a change to the message's permissions, as an automatic split runs on them. And so does a review that didn't
-// pass: one that didn't finish, whose tests failed, that still finds problems after its repair round, or that ends
-// without a verdict. Flow answers only for a result its review passed, so the parts and the review stay to finish from.
+// Finishing a split message by itself. Flow splitting is disabled for new messages (src/flow-split.mjs), and Flow never
+// hands split cards over to the Plan. This class remains to cleanly close out any interrupted legacy split runs in saved
+// journals without exposing cards on the Plan.
 const LIVE = new Set(['waiting', 'running']);
 const RETRY_MS = 5000;
 const NAMES = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini' };
 const clip = (value, limit) => { const flat = String(value ?? '').replace(/\s+/g, ' ').trim(); return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat; };
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const sentence = text => /[.!?…]$/.test(text) ? text : `${text}.`;
-// Why a review that ran, but didn't pass, leaves the split to the person. What it found is on its card.
+// Why a review that ran, but didn't pass, stops a legacy split.
 const unsettled = review => {
   const found = review?.verdict === 'changes' ? review.findings?.length || 0 : 0;
   if (!found) return 'The review of the combined result didn’t end with a verdict.';
   // Only a second review that gave its verdict has the findings of the first beside its own (src/plan-review.mjs).
   return `The review of the combined result ${review.earlier ? `still found ${plural(found, 'problem')} after the repair round` : `found ${plural(found, 'problem')} that Flow couldn’t repair by itself`}.`;
 };
-// What is left to do about a review Flow hands over: one that ended is in Review, and one that didn't is back in Ready.
-const NEXT = { read: 'read the review there, then accept it or send it back', again: 'run the review again there, or remove it' };
 // Moments the folder is in use, which pass: the merge waits and tries again.
 const PASSING = /busy|already|another operation|moved since/i;
 export const REVIEW_CARD = {
@@ -83,16 +72,15 @@ export class SplitFinish {
     try { for (const run of this.working(c)) await this.step(c, run); }
     finally { this.driving.delete(c.id); if (this.again.delete(c.id)) this.later(c); }
   }
-  // After a restart: what was running stopped with the app, and what was waiting waits for the person, so the person
-  // decides how each split goes on.
+  // After a restart: any legacy split run still marked working is closed cleanly without creating cards on the Plan.
   restore() { for (const c of this.broker.conversations.values()) for (const run of this.working(c)) this.handOver(c, run, 'Codeshi closed while Flow was finishing this message.'); }
   close() { for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear(); }
 
   async step(c, run) {
-    // Handed over meanwhile, as when you take over from Flow (src/board.mjs flowEnded): the split is yours now.
+    // Ended meanwhile, as when you take over from Flow (src/board.mjs flowEnded).
     if (run.status !== 'working') return;
     const board = this.board, cards = run.cards.map(id => board.cards(c).find(card => card.id === id));
-    if (cards.some(card => !card)) return this.handOver(c, run, 'A part was removed from the Plan.');
+    if (cards.some(card => !card)) return this.handOver(c, run, 'A part was removed.');
     // An automatic split runs on the message's own permission to start tasks. Once that changes, the person decides.
     if (run.automatic && !this.broker.execution.allows(c, run.execution, { action: 'children' })) return this.handOver(c, run, 'The message’s permissions changed, so Flow stopped finishing it by itself.');
     // A repair from the review that ran in its own copy is merged as a part is.
@@ -114,7 +102,7 @@ export class SplitFinish {
           // A copy that changed nothing, such as research, is accepted as it is: there is nothing to merge.
           if (board.emptyCopy(c, task)) { board.accept(c, card.id, { by: 'flow' }); continue; }
           const merged = await this.merge(c, run, task, `“${card.title}”`);
-          // A merge already going when the split was handed over finishes; nothing after it is Flow's.
+          // A merge already going when the split ended finishes; nothing after it is Flow's.
           if (merged !== true || run.status !== 'working') return;
         }
       }
@@ -127,8 +115,7 @@ export class SplitFinish {
     const review = run.reviewCardId ? board.cards(c).find(card => card.id === run.reviewCardId) : null;
     if (!review) return this.finish(c, run, { review: null });
     const task = board.task(c, review);
-    // A review that stopped or failed is back in Ready without its task.
-    if (!task) return this.handOver(c, run, `The review of the combined result didn’t finish: ${review.reason || 'it stopped'}`, NEXT.again);
+    if (!task) return this.handOver(c, run, `The review of the combined result didn’t finish: ${review.reason || 'it stopped'}`);
     if (task.status === 'waiting' && !task.conversationId && run.cards.every(id => board.cards(c).find(card => card.id === id)?.result?.files === 0)) {
       this.tasks.finish(c, task, { status: 'cancelled' });
       return this.finish(c, run, { review: null, nothingChanged: true });
@@ -138,14 +125,13 @@ export class SplitFinish {
     if (LIVE.has(task.status) || task.stepCheck?.status === 'running' || this.tasks.checking.has(task.id) || task.review?.status === 'repairing') return;
     if (task.status !== 'complete') return this.handOver(c, run, `The review of the combined result didn’t finish${task.reason ? `: ${clip(task.reason, 200)}` : '.'}`);
     const check = task.stepCheck;
-    if (check?.outcome === 'failed' && !check.accepted) return this.handOver(c, run, `The tests failed on the combined result${check.command ? ` (${check.command})` : ''}.`, NEXT.read);
-    if (check?.status === 'interrupted' && !check.accepted) return this.handOver(c, run, 'The tests on the combined result were interrupted.', NEXT.read);
-    if (task.review?.status !== 'passed') return this.handOver(c, run, unsettled(task.review), NEXT.read);
+    if (check?.outcome === 'failed' && !check.accepted) return this.handOver(c, run, `The tests failed on the combined result${check.command ? ` (${check.command})` : ''}.`);
+    if (check?.status === 'interrupted' && !check.accepted) return this.handOver(c, run, 'The tests on the combined result were interrupted.');
+    if (task.review?.status !== 'passed') return this.handOver(c, run, unsettled(task.review));
     return this.finish(c, run, { review });
   }
 
-  // Merges one finished copy: true once it's in the folder, false when it waits or was handed over. A part left unmerged
-  // is merged from its card. A repair has no card, so the chat says where its copy is.
+  // Merges one finished copy: true once it's in the folder, false when it waits or was handed over.
   async merge(c, run, task, name) {
     const where = task.splitRepair ? ' Its copy is still in Tasks, to merge or discard.' : '';
     let plan;
@@ -162,9 +148,6 @@ export class SplitFinish {
 
   // A part the review found problems with, repaired as a new task when its own can't take another run: it finished in a
   // copy that is now merged and gone. It has the part's own agent, model and effort, and counts toward the message's limits.
-  // The task says which part it repairs from the start, as that decides what its copy begins with: every part as merged,
-  // which is what the review read (src/board.mjs tasksBefore). Saved afterwards, it would begin from the last commit,
-  // without the part it repairs, and its work would conflict with that part on the way back.
   repair(c, card, target, findings) {
     const run = this.working(c).find(item => item.id === card.managed?.splitId);
     if (!run) throw Object.assign(new Error('Flow is no longer finishing this split.'), { status: 409 });
@@ -173,27 +156,30 @@ export class SplitFinish {
     return started.id;
   }
 
-  // The parts go to the Plan as an ordinary group, to finish by hand. What Flow already merged stays merged. Once every
-  // part is in the folder, what is left to finish is their review: next says what to do about it there, when that is known.
-  handOver(c, run, reason, next = null) {
+  // Ends a legacy split without creating or revealing cards on the Plan. What Flow already merged stays in the folder,
+  // and any task with unmerged changes stays accessible in Tasks rather than on the Plan.
+  handOver(c, run, reason) {
     const board = this.board, ids = [...run.cards, ...(run.reviewCardId ? [run.reviewCardId] : [])];
     const cards = ids.map(id => board.cards(c).find(card => card.id === id)).filter(Boolean);
-    for (const card of cards) if (card.managed) board.update(c, card, { managed: null });
     const merged = run.cards.map(id => board.cards(c).find(card => card.id === id)).filter(card => card?.column === 'done').length;
+    for (const card of cards) {
+      if (card.column === 'doing') board.update(c, card, { column: 'ready' });
+      try { board.remove(c, card.id); } catch { /* Already gone. */ }
+    }
+    const tasks = (c.parallelTasks || []).filter(task => task.splitId === run.id);
+    for (const task of tasks) {
+      const keepCopy = task.mode === 'worktree' && task.status === 'complete';
+      this.tasks.update(c, task, { board: null, ...(!keepCopy && !LIVE.has(task.status) ? { closed: true } : {}) });
+    }
     this.save(c, run, { status: 'handed', reason: clip(reason, 400), merged, endedAt: new Date().toISOString() });
-    // With nothing of the split still working, its run ends here, and the Plan's own note of that would only repeat this one.
-    const tasks = (c.parallelTasks || []).filter(task => task.splitId === run.id && task.board);
-    if (tasks.length && !tasks.some(task => task.runAnnounced || LIVE.has(task.status) || task.stepCheck?.status === 'running' || task.review?.status === 'repairing')) this.tasks.update(c, tasks[0], { runAnnounced: true });
     const done = merged ? ` Flow had finished ${merged} of ${run.cards.length} parts, and they stay in your folder.` : '';
-    const reviewed = merged === run.cards.length && cards.some(card => card.id === run.reviewCardId);
-    // A part that stopped, or never started, is back in Ready, where you run it again rather than merge it.
-    const ready = cards.some(card => ['ready', 'backlog'].includes(card.column));
-    const left = reviewed ? `The parts and their review are on the Plan as “${run.group}” for you to finish${next ? `: ${next}` : ''}.` : `The parts are on the Plan as “${run.group}” for you to finish: ${ready ? 'run the ones in Ready again, and merge, send back or discard the others' : 'merge, send back or discard each one'} there.`;
-    this.broker.message(c, 'system', `${sentence(clip(reason, 400))}${done} ${left}`);
+    const unmerged = tasks.filter(task => task.mode === 'worktree' && task.status === 'complete').length;
+    const left = unmerged ? ` ${unmerged === 1 ? 'One part still has' : `${unmerged} parts still have`} unmerged changes in Tasks.` : '';
+    this.broker.message(c, 'system', `${sentence(clip(reason, 400))}${done}${left}`);
   }
 
   // One answer in the chat, as one message would have given, then the parts leave the Plan and Tasks. Only for a result
-  // whose review passed, or that needed none: anything else is the person's to finish (handOver).
+  // whose review passed, or that needed none: anything else is closed without creating Plan cards (handOver).
   finish(c, run, { review, nothingChanged = false }) {
     const board = this.board, cards = run.cards.map(id => board.cards(c).find(card => card.id === id)).filter(Boolean);
     const folder = this.broker.workspaceFolders.find(item => item.id === run.folderId), where = folder ? folder.displayName || folder.name : 'the folder';

@@ -541,7 +541,7 @@
     else if (view.steps.length) body.append(stepList(view.steps, view.held));
     if (view.queue) body.append(node('p', 'flow-queued', `${plural(view.queue, 'message')} queued after this${view.paused ? ' · paused' : view.waitsForSlot ? ' · starts when a task finishes' : ''}`));
     if (view.split && window.relaySplitProgress?.stop) {
-      card.foot.append(actionButton(splitStopping ? 'Stopping…' : 'Stop', () => window.relaySplitProgress.stop(), { hint: 'Stop every part and move them to the Plan', disabled: splitStopping }));
+      card.foot.append(actionButton(splitStopping ? 'Stopping…' : 'Stop', () => window.relaySplitProgress.stop(), { hint: 'Stop every part', disabled: splitStopping }));
     }
     // Why this agent: the run that's working or the last one, as recorded when it was chosen. A split's parts each have
     // their own agent, shown above, so an earlier run's reason isn't repeated under it.
@@ -578,8 +578,8 @@
     word: task.approvals > 0 ? plural(task.approvals, 'approval') : taskMergeable(task) ? 'Ready to review' : cap(taskStatusText(task)), time: '', rank: 0, mergeable: taskMergeable(task),
     bucket: task.approvals > 0 || taskMergeable(task) || (task.status === 'waiting' && task.held) ? 0 : ['running', 'waiting'].includes(task.status) ? 1 : 2,
   };
-  // In Flow the agent creates tasks automatically, so this panel lists them without a manual New task button.
-  // For a running split, Activity carries the steps and progress; Tasks lists only the openable part chats so you can switch into each one.
+  // Standalone tasks can be started right from Flow, beside the workspace chat.
+  // For a running legacy split, Activity carries the steps and progress; Tasks lists only the openable part chats so you can switch into each one.
   function renderTasks(card) {
     const state = api.getState(), c = state.conversation, folders = workspaceFolders();
     if (state.projectId !== tasksProjectId) { tasksAll = false; tasksProjectId = state.projectId; }
@@ -591,7 +591,7 @@
     const planChatTask = tasks.find(task => task.purpose === 'plan-chat') || null;
     const planOpen = tasks.filter(task => task.board && (['doing', 'review'].includes(task.cardColumn) || task.id === state.taskId || task.approvals > 0));
     const own = tasks.filter(task => !isPlanTask(task)).map((task, index) => ({ task, about: describeTask(task), index })).sort((a, b) => a.about.bucket - b.about.bucket || a.about.rank - b.about.rank || a.index - b.index);
-    const elsewhere = Boolean(state.taskId), mainRunning = Boolean(elsewhere ? state.status?.runningConversationId : api.isRunning());
+    const elsewhere = Boolean(state.taskId || state.taskDraft), mainRunning = Boolean(elsewhere ? state.status?.runningConversationId : api.isRunning());
     const mainPending = elsewhere ? (Array.isArray(state.status?.pendingApprovals) ? state.status.pendingApprovals : []) : (c?.pendingApprovals || []);
     const planWorking = planOpen.filter(task => task.status === 'running').length + (planChatTask?.status === 'running' ? 1 : 0), planWaiting = planOpen.filter(task => task.status === 'waiting').length;
     const planNeeds = planOpen.reduce((sum, task) => sum + (task.approvals || 0), 0) + (planChatTask?.approvals || 0), planReview = planOpen.filter(task => task.cardColumn === 'review').length;
@@ -602,10 +602,12 @@
     const splitRunning = splitChats.filter(item => item.task.status === 'running').length;
     const splitAsking = splitChats.filter(item => item.task.approvals > 0).length;
     const needs = own.filter(item => item.about.bucket === 0).length + (planNeeds ? 1 : 0) + (splitAsking ? 1 : 0), working = own.filter(item => item.task.status === 'running').length + planWorking + splitRunning;
-    const total = own.length + planOpen.length + splitChats.length, listed = Boolean(own.length || planOpen.length || planChatTask || state.taskId || splitChats.length);
-    headline(card, { count: total, word: listed ? '' : 'None', live: working > 0, attention: needs > 0, quiet: !listed, label: `Tasks${needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : working ? ` · ${working} working` : total ? ` · ${total}` : ''}` });
+    const draft = state.taskDraft || null, draftFolder = draft ? folders.find(folder => folder.id === draft.folderId) : null;
+    const canCreate = Boolean(folders.length && window.relayTaskThreads?.open);
+    const total = own.length + planOpen.length + splitChats.length, listed = Boolean(own.length || planOpen.length || planChatTask || state.taskId || draft || splitChats.length);
+    headline(card, { count: total, word: draft && !total ? 'New task' : listed ? '' : 'None', live: working > 0, attention: needs > 0, quiet: !listed, label: `Tasks${needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : working ? ` · ${working} working` : total ? ` · ${total}` : draft ? ' · New task' : ''}` });
     const signature = JSON.stringify([
-      state.projectId, state.taskId, mainRunning, mainPending.map(item => item.kind), tasksAll, total ? Math.floor(Date.now() / 60000) : 0,
+      state.projectId, state.taskId, draft?.folderId || null, canCreate, mainRunning, mainPending.map(item => item.kind), tasksAll, total ? Math.floor(Date.now() / 60000) : 0,
       folders.map(folder => [folder.id, folder.displayName || folder.name]),
       tasks.map(task => [task.id, task.title, task.status, task.folderName, task.mode, task.provider, task.runningProvider, task.runningModel, task.model, task.managed, task.runningPhase, task.runningStep, task.approvals, task.questions, task.testing, task.hasWorktree, task.held, task.reason, task.conversationId, task.integration?.files, task.integration?.branch, task.cardColumn]),
       splitChats.map(item => [item.task.id, item.label, item.state, item.word, item.agent, item.task.status, item.task.runningProvider, item.task.runningModel, item.task.runningStep, item.task.approvals, item.task.conversationId]),
@@ -613,20 +615,35 @@
     if (signature === card.signature) return;
     card.signature = signature;
     const body = card.body; body.replaceChildren(); card.foot.replaceChildren();
+    const openNewTask = () => { if (peeking) closePeek(); window.relayTaskThreads?.open?.(); };
     // Task limits live in Settings › Routing & handoffs (#190); this is one click from the tasks they limit.
-    card.tools.replaceChildren(...(total && window.relayLimits?.open ? [toolButton('sliders', 'Task limits: working time, tokens, spend and agents', () => window.relayLimits.open())] : []));
-    if (!listed) return;
+    const tools = [];
+    if (total && window.relayLimits?.open) tools.push(toolButton('sliders', 'Task limits: working time, tokens, spend and agents', () => window.relayLimits.open()));
+    if (canCreate) {
+      const add = toolButton('plus', 'New task', openNewTask);
+      add.id = 'flow-new-task'; add.dataset.key = 'new-task';
+      tools.push(add);
+    }
+    card.tools.replaceChildren(...tools);
+    if (!listed) {
+      if (canCreate) {
+        const start = actionButton('New task', openNewTask, { icon: 'plus', hint: 'Start a standalone task beside the workspace chat' });
+        start.dataset.key = 'new-task-foot';
+        card.foot.append(start);
+      }
+      return;
+    }
     // One row per conversation, drawn as the sidebar draws it. The whole row switches to it; the one you're in is marked
     // and isn't a button.
     const list = node('ul', 'flow-tasks');
-    const row = ({ key, title, visual, word, sub, badge, here, main, onOpen, openLabel, note, actions = [], end = null }) => {
+    const row = ({ key, title, titleClass = '', visual, word, sub, badge, here, main, onOpen, openLabel, note, actions = [], end = null }) => {
       const item = node('li', 'flow-task'), face = here ? node('div', 'task-row flow-task-row') : button('task-row flow-task-row', undefined, onOpen), icon = node('span', main ? 'task-row-main-icon' : 'task-row-icon');
       if (key) item.dataset.taskId = key; else item.dataset.role = 'main';
       if (main) face.classList.add('task-row-main');
       if (here) { item.classList.add('flow-task-selected'); item.setAttribute('aria-current', 'true'); face.classList.add('active'); }
       else { face.title = openLabel; face.setAttribute('aria-label', `${openLabel}${word ? `, ${word.toLowerCase()}` : ''}`); }
       face.dataset.state = visual; icon.setAttribute('aria-hidden', 'true');
-      const name = node('span', 'task-row-title', title); name.title = title;
+      const name = node('span', `task-row-title${titleClass ? ` ${titleClass}` : ''}`, title); name.title = title;
       if (word) {
         const text = node('span', 'task-row-body'), top = node('span', 'task-row-head'), meta = node('span', 'task-row-meta');
         face.classList.add('task-row-detailed'); top.append(name);
@@ -641,6 +658,11 @@
     };
     const asking = mainPending.length > 0 && mainPending.every(item => item.kind === 'question');
     list.append(row({ title: 'Workspace chat', main: true, visual: mainPending.length ? (asking ? 'question' : 'approval') : mainRunning ? 'working' : 'idle', word: mainPending.length ? (asking ? (mainPending.length === 1 ? 'Needs your answer' : `${mainPending.length} questions`) : mainPending.length === 1 ? 'Needs approval' : `${mainPending.length} approvals`) : mainRunning ? 'Working' : '', badge: mainPending.length, here: !elsewhere, onOpen: () => selectTask(null), openLabel: 'Switch to the workspace chat' }));
+    if (draft) {
+      const typed = ($('message-input')?.value || '').trim().split('\n')[0];
+      const title = typed.length > 60 ? `${typed.slice(0, 59)}…` : typed || 'New task';
+      list.append(row({ key: 'draft', title, titleClass: 'task-row-draft-title', visual: 'idle', word: 'Draft', sub: draftFolder ? (draftFolder.displayName || draftFolder.name) : '', here: true }));
+    }
     const several = folders.length > 1;
     for (const { task, label, state: visual, word, agent } of splitChats) {
       const provider = (task.status === 'running' && task.runningProvider) || task.provider;
@@ -724,7 +746,7 @@
     return Object.entries(saved).filter(([, entry]) => entry?.files).map(([runId, entry]) => ({ runId, files: entry.files, undone: entry.undone || null, run: runs.find(run => run.id === runId) || null }))
       .sort((a, b) => String(b.run?.startedAt || '').localeCompare(String(a.run?.startedAt || '')));
   }
-  const FILES_SHOWN = 8;
+  const FILES_SHOWN = 8, FOLDERS_SHOWN = 4;
   let gitKey = '', gitAsked = 0, gitCost = 0;
   // Git is read again when a run changes files, and now and then while Flow shows: more often while an agent works,
   // and less often in a folder where reading it is slow.
@@ -739,61 +761,83 @@
   const undoRun = runId => window.relayRewind?.open?.({ kind: 'run', id: runId }), redoRun = rewindId => window.relayRewind?.open?.({ kind: 'rewind', id: rewindId });
   function renderChanges(card) {
     const state = api.getState(), git = window.relayGit?.data?.() || null, runs = changedRuns(), running = api.isRunning(), latest = runs[0] || null;
-    const repos = (git?.repositories || []).filter(repo => repo.available), groups = repos.map(repo => ({ repo, files: window.relayGit.files(repo) })).filter(group => group.files.length);
-    const files = groups.flatMap(group => group.files.map(file => ({ repo: group.repo, file }))), clipped = repos.some(repo => repo.changesClipped), noGit = Boolean(git) && !repos.length;
+    const repos = (git?.repositories || []).filter(repo => repo.available);
+    const getTracked = repo => window.relayGit.trackedChanges ? window.relayGit.trackedChanges(repo) : window.relayGit.files(repo);
+    const getFolders = repo => window.relayGit.untrackedFolders ? window.relayGit.untrackedFolders(repo) : [];
+    const groups = repos.map(repo => ({ repo, files: getTracked(repo), total: window.relayGit.fileTotal?.(repo) ?? getTracked(repo).length })).filter(group => group.files.length || group.total > 0);
+    const folderEntries = repos.flatMap(repo => getFolders(repo).map(file => ({ repo, file })));
+    const files = groups.flatMap(group => group.files.map(file => ({ repo: group.repo, file }))), clipped = groups.some(group => group.repo.changesClipped), noGit = Boolean(git) && !repos.length;
     const totals = files.length ? window.relayGit.totals(files.map(entry => entry.file)) : { added: 0, removed: 0 };
-    // The number of files, as the Git panel counts them: a new folder too big to list counts its files, not one row.
-    const rowFiles = file => window.relayGit.filesIn?.(file) ?? (file.files?.length || file.fileCount || 1);
-    const groupTotal = group => window.relayGit.fileTotal?.(group.repo) ?? group.files.reduce((sum, file) => sum + rowFiles(file), 0);
-    const changed = groups.reduce((sum, group) => sum + groupTotal(group), 0);
+    const changed = groups.reduce((sum, group) => sum + group.total, 0), folderCount = folderEntries.length, hasAny = Boolean(files.length || folderCount);
     const locked = running || !window.relayRewind || Boolean(state.taskId), lockHint = running ? 'Available when the current run finishes' : state.taskId ? 'Open the workspace chat to undo its runs' : '';
-    const fallback = !files.length && noGit ? runs.slice(0, 5) : [];
-    card.openDirect = files.length ? () => { closePeek(); window.relayGit.review({}); } : null;
-    headline(card, { count: files.length ? `${changed}${clipped ? '+' : ''}` : '', word: null, quiet: !files.length && !fallback.length, label: files.length ? `${plural(changed, 'file')} changed` : fallback.length ? `${plural(fallback.filter(row => !row.undone).reduce((sum, row) => sum + row.files, 0), 'file')} changed` : latest?.undone ? 'Changes undone' : 'No changes' });
-    const signature = JSON.stringify([state.projectId, state.taskId, running, Boolean(git), noGit, clipped, Boolean(window.relayRewind), groups.map(group => [group.repo.folderId, group.repo.name, group.repo.totalChanges, group.repo.changesClipped, group.files.map(file => [file.path, file.code, file.added, file.removed, file.fileCount])]), runs.map(row => [row.runId, row.files, row.undone, row.run?.provider, row.run?.startedAt])]);
+    const fallback = !hasAny && noGit ? runs.slice(0, 5) : [];
+    const labelParts = [];
+    if (changed) labelParts.push(`${plural(changed, 'file')} changed`);
+    if (folderCount) labelParts.push(plural(folderCount, 'untracked folder'));
+    card.openDirect = hasAny ? () => { closePeek(); window.relayGit.review({}); } : null;
+    headline(card, { count: changed ? `${changed}${clipped ? '+' : ''}` : '', word: null, quiet: !changed && !fallback.length, label: labelParts.length ? labelParts.join(' · ') : fallback.length ? `${plural(fallback.filter(row => !row.undone).reduce((sum, row) => sum + row.files, 0), 'file')} changed` : latest?.undone ? 'Changes undone' : 'No changes' });
+    const signature = JSON.stringify([state.projectId, state.taskId, running, Boolean(git), noGit, clipped, repos.length, Boolean(window.relayRewind), groups.map(group => [group.repo.folderId, group.repo.name, group.total, group.repo.changesClipped, group.files.map(file => [file.path, file.code, file.added, file.removed])]), folderEntries.map(entry => [entry.repo.folderId, entry.repo.name, entry.file.path, entry.file.fileCount, entry.file.files?.length || 0]), runs.map(row => [row.runId, row.files, row.undone, row.run?.provider, row.run?.startedAt])]);
     if (signature === card.signature) return;
     card.signature = signature;
     const body = card.body; body.replaceChildren(); card.foot.replaceChildren();
-    card.state.replaceChildren(...(files.length ? [totals.added ? node('span', 'diff-added', `+${totals.added}`) : '', totals.removed ? node('span', 'diff-removed', `−${totals.removed}`) : ''].filter(Boolean) : [document.createTextNode(git && !fallback.length ? (latest?.undone ? 'Undone' : 'None') : '')]));
+    card.state.replaceChildren(...(changed ? [totals.added ? node('span', 'diff-added', `+${totals.added}`) : '', totals.removed ? node('span', 'diff-removed', `−${totals.removed}`) : ''].filter(Boolean) : folderCount ? [document.createTextNode(plural(folderCount, 'untracked folder'))] : [document.createTextNode(git && !fallback.length ? (latest?.undone ? 'Undone' : 'None') : '')]));
     card.tools.replaceChildren(...(runs.length && !state.taskId && window.relayTimeline?.open ? [toolButton('history', 'Timeline: every checkpoint, to look at or restore', () => window.relayTimeline.open())] : []));
-    if (files.length) {
-      const list = node('div', 'flow-files'), limits = groups.map(() => 0);
-      // Share row slots across changed folders so a busy first folder never hides the others.
-      let left = FILES_SHOWN, grew = true;
-      while (left > 0 && grew) {
-        grew = false;
-        for (let i = 0; i < groups.length && left > 0; i++) {
-          if (limits[i] < groups[i].files.length) { limits[i]++; left--; grew = true; }
+    if (hasAny) {
+      const list = node('div', 'flow-files'), showRepoHead = repos.length > 1 || groups.length > 1;
+      if (groups.length) {
+        const limits = groups.map(() => 0);
+        // Share row slots across changed folders so a busy first folder never hides the others.
+        let left = FILES_SHOWN, grew = true;
+        while (left > 0 && grew) {
+          grew = false;
+          for (let i = 0; i < groups.length && left > 0; i++) {
+            if (limits[i] < groups[i].files.length) { limits[i]++; left--; grew = true; }
+          }
         }
-      }
-      let omittedFiles = 0, omittedClipped = false, firstOmitted = null;
-      groups.forEach((group, index) => {
-        const limit = limits[index], total = groupTotal(group);
-        if (!limit) { omittedFiles += total; if (group.repo.changesClipped) omittedClipped = true; if (!firstOmitted) firstOmitted = { repo: group.repo, file: group.files[0] }; return; }
-        if (groups.length > 1) {
-          const head = node('h3', 'flow-subhead');
-          head.append(node('span', undefined, group.repo.name), node('span', 'flow-subhead-count', `${total}${group.repo.changesClipped ? '+' : ''}`));
-          list.append(head);
-        }
-        let shownFiles = 0;
-        for (let i = 0; i < limit; i++) {
-          const file = group.files[i];
-          shownFiles += rowFiles(file);
-          list.append(window.relayGit.changeRow(group.repo, file, () => window.relayGit.review({ folderId: group.repo.folderId, path: file.path })));
-        }
-        const remaining = Math.max(0, total - shownFiles);
-        if (remaining > 0) {
-          const next = group.files[limit] || group.files[0];
-          const more = button('flow-fold', `${remaining}${group.repo.changesClipped ? '+' : ''} more`, () => window.relayGit.review({ folderId: group.repo.folderId, path: next.path }));
-          more.dataset.key = groups.length > 1 ? `more-files-${group.repo.folderId}` : 'more-files';
-          more.title = 'See the rest in the changes window';
+        let omittedFiles = 0, omittedClipped = false, firstOmitted = null;
+        groups.forEach((group, index) => {
+          const limit = limits[index], total = group.total;
+          if (!limit) { omittedFiles += total; if (group.repo.changesClipped) omittedClipped = true; if (!firstOmitted) firstOmitted = { repo: group.repo, file: group.files[0] }; return; }
+          if (showRepoHead) {
+            const head = node('h3', 'flow-subhead');
+            head.append(node('span', undefined, group.repo.name), node('span', 'flow-subhead-count', `${total}${group.repo.changesClipped ? '+' : ''}`));
+            list.append(head);
+          }
+          for (let i = 0; i < limit; i++) {
+            const file = group.files[i];
+            list.append(window.relayGit.changeRow(group.repo, file, () => window.relayGit.review({ folderId: group.repo.folderId, path: file.path })));
+          }
+          const remaining = Math.max(0, total - limit);
+          if (remaining > 0) {
+            const next = group.files[limit] || group.files[0];
+            const more = button('flow-fold', `${remaining}${group.repo.changesClipped ? '+' : ''} more`, () => window.relayGit.review({ folderId: group.repo.folderId, path: next.path }));
+            more.dataset.key = groups.length > 1 ? `more-files-${group.repo.folderId}` : 'more-files';
+            more.title = 'See the rest in the changes window';
+            list.append(more);
+          }
+        });
+        if (omittedFiles > 0 && firstOmitted) {
+          const more = button('flow-fold', `${omittedFiles}${omittedClipped ? '+' : ''} more`, () => window.relayGit.review({ folderId: firstOmitted.repo.folderId, path: firstOmitted.file.path }));
+          more.dataset.key = 'more-files'; more.title = 'See the rest in the changes window';
           list.append(more);
         }
-      });
-      if (omittedFiles > 0 && firstOmitted) {
-        const more = button('flow-fold', `${omittedFiles}${omittedClipped ? '+' : ''} more`, () => window.relayGit.review({ folderId: firstOmitted.repo.folderId, path: firstOmitted.file.path }));
-        more.dataset.key = 'more-files'; more.title = 'See the rest in the changes window';
-        list.append(more);
+      }
+      if (folderCount) {
+        const head = node('h3', groups.length ? 'flow-subhead flow-subhead-untracked' : 'flow-subhead');
+        head.append(node('span', undefined, 'Untracked folders'), node('span', 'flow-subhead-count', String(folderCount)));
+        list.append(head);
+        const shownFolders = Math.min(folderCount, FOLDERS_SHOWN);
+        for (let i = 0; i < shownFolders; i++) {
+          const entry = folderEntries[i];
+          list.append(window.relayGit.changeRow(entry.repo, entry.file, () => window.relayGit.review({ folderId: entry.repo.folderId, path: entry.file.path }), { showRepo: repos.length > 1 }));
+        }
+        const remainingFolders = folderCount - shownFolders;
+        if (remainingFolders > 0) {
+          const next = folderEntries[shownFolders];
+          const more = button('flow-fold', `${remainingFolders} more`, () => window.relayGit.review({ folderId: next.repo.folderId, path: next.file.path }));
+          more.dataset.key = 'more-untracked-folders'; more.title = 'See the rest in the changes window';
+          list.append(more);
+        }
       }
       body.append(list);
     } else if (fallback.length) {
@@ -808,11 +852,11 @@
       }
       body.append(list);
     }
-    if (files.length) card.foot.append(actionButton('Review', () => window.relayGit.review({}), { hint: 'Read every changed file, one after another' }));
+    if (hasAny) card.foot.append(actionButton('Review', () => window.relayGit.review({}), { hint: 'Read every changed file, one after another' }));
     if (latest && !fallback.length) card.foot.append(latest.undone
       ? actionButton('Redo', () => redoRun(latest.undone), { hint: lockHint || 'Put the last run’s changes back', disabled: locked })
       : actionButton('Undo last run', () => undoRun(latest.runId), { hint: lockHint || 'See what the last run changed, then take it back out', disabled: locked }));
-    if (files.length) card.foot.append(actionButton('Commit…', () => window.relayGit.open(), { hint: 'Write a message and commit these changes' }));
+    if (hasAny) card.foot.append(actionButton('Commit…', () => window.relayGit.open(), { hint: 'Write a message and commit these changes' }));
   }
 
   // ---- Your app: the launch map's services and how they stand, with Start, Stop and the preview on its face

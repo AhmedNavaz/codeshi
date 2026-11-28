@@ -11,7 +11,7 @@ import { validateRelativePath } from './collaboration-format.mjs';
 import { readExplorerFile } from './file-explorer.mjs';
 import { workspaceGitDiff } from './workspace-git.mjs';
 import { executionConfig } from './execution-policy.mjs';
-import { RESOLVABLE, applyPlan, broughtFiles, checkCombined, createWorktree, folderIdentity, git, integrationPlan, keepBranch, markerLabels, ownCheck, planIsolation, prepareResolution, prepareWorktree, refreshWorktree, removeWorktree, resolvePrompt, restoreResolution, snapshotWorktree, uncommittedCount, unfinishedFiles, unrestricted } from './task-isolation.mjs';
+import { RESOLVABLE, applyPlan, broughtFiles, checkCombined, createWorktree, drainWorktreeRemovals, folderIdentity, git, integrationPlan, keepBranch, markerLabels, ownCheck, planIsolation, prepareResolution, prepareWorktree, refreshWorktree, removeWorktree, resolvePrompt, restoreResolution, snapshotWorktree, uncommittedCount, unfinishedFiles, unrestricted } from './task-isolation.mjs';
 
 // Independent tasks in one workspace (#88). Each task is a lane: a broker of its own, scoped to one folder, with its own
 // journal, native sessions, approvals, queue and Stop. A late event can't reach the wrong task, because a lane has no other
@@ -464,6 +464,10 @@ export class TaskCoordinator {
       if (task.includeHistory) for (const message of c.messages.filter(item => ['user', 'assistant'].includes(item.role) && item.text?.trim() && !item.reviewId && !item.rewound).slice(-20)) lane.broker.record(conversation, { type: 'message', message: { id: randomUUID(), role: message.role, text: message.text, provider: message.provider, status: 'complete', createdAt: message.createdAt } });
     }
     if (first) lane.broker.record(lane.c, { type: 'execution_policy', policy: this.main.execution.current(c, task.execution.taskId) });
+    if (first && task.routing && c.routing && !task.board) {
+      lane.broker.execution.setDefault(lane.c, { mode: 'flow', routingMode: c.routing.mode || 'smart' });
+      lane.broker.record(lane.c, { type: 'routing', routing: c.routing });
+    }
     // A plan step's brief is written now, not when the plan started (#89): it carries what the steps before it actually did.
     if (first && task.plan) { const brief = this.stepBrief(c, task); if (brief) this.update(c, task, brief); }
     else if (first && task.board) { const brief = this.main.board?.brief(c, task); if (brief) this.update(c, task, brief); }
@@ -1107,5 +1111,6 @@ export class TaskCoordinator {
     this.closed = true;
     for (const abort of this.checking.values()) abort.abort();
     await Promise.allSettled([...this.lanes.values()].map(lane => lane.broker.close()));
+    await drainWorktreeRemovals();
   }
 }

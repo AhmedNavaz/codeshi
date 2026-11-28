@@ -240,8 +240,11 @@
       const listing = await api.api('/api/files?folderId=' + encodeURIComponent(folder.id),{},projectId).catch(() => null);
       const names = new Set((listing?.entries || []).map(entry => entry.name)), extra = (listing?.entries || []).some(entry => /\.(csproj|sln)$/.test(entry.name)) ? ['.NET'] : [];
       const kinds = [...new Set([...KINDS.filter(([file]) => names.has(file)).map(([,kind]) => kind), ...extra])];
-      const count = repo?.available ? (window.relayGit?.fileTotal ? window.relayGit.fileTotal(repo) : (repo.changes || []).reduce((sum, file) => sum + (file.files?.length || file.fileCount || 1), 0) + Math.max(0, (repo.totalChanges || 0) - (repo.changes?.length || 0))) : 0;
-      return { name: folder.displayName || folder.name, path: folder.path, available: folder.available !== false && Boolean(listing), git: repo?.available ? `Git · ${repo.branch}${count ? ` · ${count}${repo.changesClipped ? '+' : ''} change${count === 1 && !repo.changesClipped ? '' : 's'}` : ' · no changes'}` : 'Not a Git repository', tracked: Boolean(repo?.available), kinds };
+      const isFolder = file => file?.code === '??' && String(file.path || '').endsWith('/');
+      const count = repo?.available ? (window.relayGit?.fileTotal ? window.relayGit.fileTotal(repo) : (repo.changes || []).filter(file => !isFolder(file)).length + Math.max(0, (repo.totalChanges || 0) - (repo.changes?.length || 0))) : 0;
+      const folders = repo?.available ? (window.relayGit?.untrackedFolderTotal ? window.relayGit.untrackedFolderTotal(repo) : (repo.changes || []).filter(isFolder).length) : 0;
+      const status = [count ? `${count}${repo.changesClipped ? '+' : ''} change${count === 1 && !repo.changesClipped ? '' : 's'}` : '', folders ? `${folders} untracked folder${folders === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+      return { name: folder.displayName || folder.name, path: folder.path, available: folder.available !== false && Boolean(listing), git: repo?.available ? `Git · ${repo.branch} · ${status || 'no changes'}` : 'Not a Git repository', tracked: Boolean(repo?.available), kinds };
     }));
     if (createdId === projectId && revision === version) { readiness = rows; render(); say(rows.map(row => [row.name,row.available ? row.git : 'Folder not found',...row.kinds].join(', ')).join('. ')); }
   }

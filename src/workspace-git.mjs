@@ -34,10 +34,10 @@ function workingChanges(run, overrides, untracked = 'normal') {
   }
   return { ok: status.status === 0, changes };
 }
-// What a list of changes needs to show each file (#194): the lines it gained and lost since the last commit, and the
-// files inside a new folder, which Git reports as one entry. A file Git doesn't follow yet is counted from disk when it
-// is text of a modest size. A binary file gets no counts, and neither does anything that can't be read: the list still
-// shows the file. A new folder with many files stays one entry, with how many it holds.
+// What a list of changes needs to show each file (#194): the lines it gained and lost since the last commit, and how
+// many files sit inside a new untracked folder (which stays one collapsed entry in the UI). A file Git doesn't follow
+// yet is counted from disk when it is text of a modest size. A binary file gets no counts, and neither does anything
+// that can't be read: the list still shows the file.
 const COUNT_FILE_BYTES = 512 * 1024, COUNT_TOTAL_BYTES = 4 * 1024 * 1024, NEW_FOLDER_FILES = 30;
 function describeChanges(run, overrides, changes, spawnImpl) {
   const counts = new Map();
@@ -84,8 +84,10 @@ function describeChanges(run, overrides, changes, spawnImpl) {
     if (!change.path.endsWith('/')) { Object.assign(change, fromDisk(change.path)); continue; }
     const listed = atRoot(['ls-files', '--others', '--exclude-standard', '-z', '--', change.path]);
     const files = listed.status === 0 && !listed.error ? String(listed.stdout || '').split('\0').filter(Boolean) : null;
-    if (files?.length && files.length <= NEW_FOLDER_FILES) change.files = files.map(file => ({ path: file, ...fromDisk(file) }));
-    else if (files?.length) change.fileCount = files.length;
+    if (files?.length) {
+      change.fileCount = files.length;
+      if (files.length <= NEW_FOLDER_FILES) change.files = files.map(file => ({ path: file, ...fromDisk(file) }));
+    }
   }
 }
 export function workspaceGit(folders, { spawnImpl = spawnSync, untracked = 'normal', lines = false } = {}) {

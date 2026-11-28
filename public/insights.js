@@ -12,12 +12,25 @@
   let modelSignature = '', lastProject = null, inspectedRun = null;
   const dismissedSteps = new Set();
   const nextStepsKey = () => { const state = api.getState(); return state.projectId + ':' + state.conversation?.lastRun?.id; };
-  // A change's file count: a new folder counts the files inside it.
-  const filesIn = file => file.files?.length || file.fileCount || 1;
-  // How many files a folder has changed, counting each file in a new folder, so every Git view says the same number.
+  // Untracked folders (git status entries ending in '/') stay collapsed as one row everywhere so they never inflate
+  // tracked change counts or bury real edits under scratch/asset folders.
+  const isUntrackedFolder = file => Boolean(file && file.code === '??' && String(file.path || '').endsWith('/'));
+  const folderFileCount = file => file?.fileCount || file?.files?.length || 0;
+  const trackedChanges = repo => (repo?.changes || []).filter(file => !isUntrackedFolder(file));
+  const untrackedFolders = repo => (repo?.changes || []).filter(isUntrackedFolder);
+  const filesIn = () => 1;
+  // Tracked/file changes in a folder (excluding collapsed untracked folders so counts match the listed edits).
   // Entries past the first 100 count as one file each.
-  const fileTotal = repo => (repo?.changes || []).reduce((sum, file) => sum + filesIn(file), 0) + Math.max(0, (repo?.totalChanges || 0) - (repo?.changes?.length || 0));
+  const fileTotal = repo => trackedChanges(repo).length + Math.max(0, (repo?.totalChanges || 0) - (repo?.changes?.length || 0));
+  const untrackedFolderTotal = repo => untrackedFolders(repo).length;
   const gitFileTotal = data => data?.repositories?.length ? data.repositories.filter(repo => repo.available).reduce((sum, repo) => sum + fileTotal(repo), 0) : data?.totalChanges || 0;
+  const repoSummaryParts = repo => {
+    const changed = fileTotal(repo), folders = untrackedFolderTotal(repo), more = repo?.changesClipped ? '+' : '';
+    const parts = [];
+    if (changed) parts.push(`${changed}${more} changed`);
+    if (folders) parts.push(`${folders} untracked folder${folders === 1 ? '' : 's'}`);
+    return { changed, folders, more, parts };
+  };
   function nextSteps() {
     const state = api.getState(), run = state.conversation?.lastRun;
     const count = gitScope === state.projectId ? gitFileTotal(gitData) : 0;
@@ -214,21 +227,46 @@
     if (empty) $('run-details-disclosure').open = false;
   }
 
-  let gitData = null, gitScope = null, gitBusy = false, gitView = 'changes', gitRequest = 0;
+  let gitData = null, gitScope = null, gitBusy = false, gitView = 'changes', gitRequest = 0, gitFolderId = null;
   function renderGit() {
-    const repositories = gitData?.repositories || [], select = $('git-repository');
+    const repositories = gitData?.repositories || [], select = $('git-repository'), tabs = $('git-repo-tabs');
     const selectedId = select.value;
-    select.replaceChildren(...repositories.map(row => { const count = repositories.length > 1 && row.available ? fileTotal(row) : 0, option = el('option', count ? `${row.name} (${count}${row.changesClipped ? '+' : ''} changed)` : row.name); option.value = row.folderId; return option; }));
-    const folderId = api.selectedFolderId?.();
+    select.replaceChildren(...repositories.map(row => {
+      const summary = repositories.length > 1 && row.available ? repoSummaryParts(row).parts.join(' · ') : '';
+      const option = el('option', summary ? `${row.name} (${summary})` : row.name);
+      option.value = row.folderId;
+      return option;
+    }));
+    const folderId = gitFolderId || api.selectedFolderId?.();
     if (repositories.some(row => row.folderId === folderId)) select.value = folderId; else if (repositories.some(row => row.folderId === selectedId)) select.value = selectedId;
     const repo = repositories.find(row => row.folderId === select.value) || repositories[0];
+    const multi = repositories.length > 1;
+    select.hidden = multi;
+    if (tabs) {
+      tabs.hidden = !multi;
+      tabs.replaceChildren(...(multi ? repositories.map(row => {
+        const tab = action('', () => { gitFolderId = row.folderId; select.value = row.folderId; api.selectFolder?.(row.folderId); renderGit(); }, 'git-repo-tab');
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-selected', String(row.folderId === repo?.folderId));
+        tab.append(el('span', row.name, 'git-repo-tab-name'));
+        if (row.available) {
+          const { changed, folders, more } = repoSummaryParts(row);
+          if (changed) tab.append(el('span', `${changed}${more}`, 'git-repo-tab-count'));
+          if (folders) tab.append(el('span', `${folders} untracked`, 'git-repo-tab-untracked'));
+        }
+        return tab;
+      }) : []));
+    }
     $('git-summary').replaceChildren(); $('git-content').replaceChildren();
     $('git-changes-tab').setAttribute('aria-pressed', String(gitView === 'changes')); $('git-commits-tab').setAttribute('aria-pressed', String(gitView === 'commits'));
     $('git-commit').hidden = true;
     if (!repo) { $('git-content').append(el('p', 'Add a workspace folder to view Git activity.', 'inspector-empty')); return; }
     if (!repo.available) { $('git-content').append(el('p', repo.error || 'Git is not available for this folder.', 'inspector-empty')); return; }
+    const summary = repoSummaryParts(repo);
     $('git-summary').dataset.clean = String(repo.totalChanges === 0);
-    $('git-summary').append(el('span', repo.branch, 'git-branch'), el('span', `${fileTotal(repo)}${repo.changesClipped ? '+' : ''} changed`, 'git-change-count'));
+    $('git-summary').append(el('span', repo.branch, 'git-branch'));
+    if (summary.changed || !summary.folders) $('git-summary').append(el('span', `${summary.changed}${summary.more} changed`, 'git-change-count'));
+    if (summary.folders) $('git-summary').append(el('span', `${summary.folders} untracked folder${summary.folders === 1 ? '' : 's'}`, summary.changed ? 'git-untracked-count' : 'git-change-count'));
     if (repo.githubURL) $('git-summary').append(action('Open on GitHub ↗', () => external(repo.githubURL), 'text-link'));
     // Pushing is never automatic: this opens a preview of the remote, branch and commits first (#18).
     if (repo.githubURL && repo.branch !== 'Detached HEAD' && window.relayPullRequest) { const open = action('Open pull request', () => window.relayPullRequest.open(repo), 'text-link git-pull-request'); open.disabled = Boolean(gitWriting); $('git-summary').append(open); }
@@ -237,10 +275,11 @@
     if (gitView === 'changes') {
       renderCommit(repo);
       if (!repo.totalChanges) $('git-content').append(el('div', '✓ Working tree is clean', 'inspector-empty'));
-      // Staged changes are exactly what the next commit holds; a file changed again after staging shows in both lists.
-      const staged = repo.changes.filter(file => !' ?'.includes(file.code[0])), unstaged = repo.changes.filter(file => file.code[1] !== ' ');
+      // Staged changes are exactly what the next commit holds; tracked edits stay separate from untracked folders.
+      const staged = stagedFiles(repo), unstaged = unstagedTrackedFiles(repo), folders = untrackedFolders(repo);
       if (staged.length) gitSection(repo, 'Staged changes', staged, 'unstage');
-      if (unstaged.length) gitSection(repo, 'Changes', unstaged, 'stage', !staged.length ? fileTotal(repo) : null);
+      if (unstaged.length) gitSection(repo, 'Changes', unstaged, 'stage', !staged.length ? fileTotal(repo) : null, { all: Boolean(!staged.length && repo.changesClipped && !folders.length) });
+      if (folders.length) gitSection(repo, 'Untracked folders', folders, 'stage', folders.length, { untrackedFolders: true });
       if (repo.changesClipped) $('git-content').append(el('p', 'Showing the first 100 changed files.', 'muted'));
     } else {
       if (!repo.commits.length) $('git-content').append(el('p', 'No commits yet. Your commits will appear here.', 'inspector-empty'));
@@ -254,16 +293,20 @@
   const codeNames = { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Conflict', '?': 'New' };
   const statusOf = code => code === 'D' ? 'deleted' : code === '?' || code === 'A' ? 'added' : code === 'R' ? 'renamed' : 'modified';
   // One list of changes with a stage or unstage button on each file and for the whole list.
-  function gitSection(repo, title, files, act, fullCount = null) {
+  function gitSection(repo, title, files, act, fullCount = null, { all: stageAll = false, untrackedFolders: isFolders = false } = {}) {
     const section = el('section', undefined, 'git-section'), head = el('div', undefined, 'git-section-head');
-    const count = fullCount ?? files.reduce((sum, file) => sum + filesIn(file), 0);
-    head.append(el('h3', title), el('span', `${count}${repo.changesClipped ? '+' : ''}`, 'git-section-count'));
-    const all = action('', () => gitWrite(act, repo, { all: true }), `icon-button git-stage-button ${act}`); all.title = act === 'stage' ? 'Stage all changes' : 'Unstage all changes'; all.setAttribute('aria-label', all.title); all.disabled = gitWriting;
+    const count = fullCount ?? files.length, clipped = Boolean(repo.changesClipped && !isFolders);
+    head.append(el('h3', title), el('span', `${count}${clipped ? '+' : ''}`, 'git-section-count'));
+    const allInput = act === 'unstage' || stageAll ? { all: true } : { paths: files.map(file => file.path) };
+    const all = action('', () => gitWrite(act, repo, allInput), `icon-button git-stage-button ${act}`);
+    all.title = act === 'unstage' ? 'Unstage all changes' : isFolders ? 'Stage all untracked folders' : 'Stage all changes';
+    all.setAttribute('aria-label', all.title); all.disabled = gitWriting;
     head.append(all); section.append(head);
     for (const file of files) {
       const code = act === 'stage' ? file.code[1] : file.code[0], status = statusOf(code), row = el('div', undefined, 'git-file-row');
-      const open = action('', () => openDiff(repo, file), 'git-file'); open.dataset.status = status; open.title = 'Show changes';
-      const folderFiles = file.files?.length || file.fileCount || 0, statusText = `${codeNames[code] || 'Changed'}${folderFiles ? ` · ${folderFiles} file${folderFiles === 1 ? '' : 's'}` : ''}`;
+      const open = action('', () => openDiff(repo, file), 'git-file'); open.dataset.status = status; open.title = isUntrackedFolder(file) ? 'Show folder contents' : 'Show changes';
+      const inside = isUntrackedFolder(file) ? folderFileCount(file) : 0;
+      const statusText = isUntrackedFolder(file) ? (inside ? `${inside} file${inside === 1 ? '' : 's'}` : 'New folder') : (codeNames[code] || 'Changed');
       open.append(el('span', code === '?' ? 'U' : code, 'git-file-code'), el('span', file.path, 'git-file-name'), el('span', statusText, 'git-file-status'));
       const toggle = action('', () => gitWrite(act, repo, { paths: [file.path] }), `icon-button git-stage-button ${act}`); toggle.title = act === 'stage' ? 'Stage' : 'Unstage'; toggle.setAttribute('aria-label', `${toggle.title} ${file.path}`); toggle.disabled = gitWriting;
       row.append(open, toggle); section.append(row);
@@ -271,19 +314,20 @@
     $('git-content').append(section);
   }
   // The commit box: a message, and a button naming what the commit holds. With files staged it commits those; with
-  // nothing staged it commits every change listed, as the button says. Drafts are kept per folder.
+  // nothing staged it commits the changed files listed under Changes, leaving untracked folders out unless staged.
   const commitDrafts = new Map();
   let gitWriting = false, commitOutcome = null;
-  const stagedFiles = repo => repo.changes.filter(file => !' ?'.includes(file.code[0])), changedFiles = repo => repo.changes.filter(file => file.code[1] !== ' ');
+  const stagedFiles = repo => (repo?.changes || []).filter(file => !' ?'.includes(file.code[0]));
+  const unstagedTrackedFiles = repo => (repo?.changes || []).filter(file => file.code[1] !== ' ' && !isUntrackedFolder(file));
   function renderCommit(repo) {
-    const box = $('git-commit'), message = $('git-commit-message'), staged = stagedFiles(repo).reduce((sum, file) => sum + filesIn(file), 0), all = !staged, count = staged || fileTotal(repo), more = repo.changesClipped ? '+' : '';
+    const box = $('git-commit'), message = $('git-commit-message'), staged = stagedFiles(repo).length, tracked = fileTotal(repo), folders = untrackedFolderTotal(repo), all = !staged, count = staged || tracked, more = repo.changesClipped && count ? '+' : '';
     if (box.dataset.folder !== repo.folderId) { box.dataset.folder = repo.folderId; message.value = commitDrafts.get(repo.folderId) || ''; if (commitOutcome?.folderId !== repo.folderId) commitOutcome = null; }
     message.placeholder = `Message (${window.relayDesktop?.platform === 'darwin' || /Mac/.test(globalThis.navigator?.platform || '') ? '⌘' : 'Ctrl+'}↵ to commit${repo.branch && repo.branch !== 'Detached HEAD' ? ` on ${repo.branch}` : ''})`;
     message.disabled = Boolean(gitWriting);
     const button = $('git-commit-button');
-    button.textContent = gitWriting === 'commit' || gitWriting === 'commit-all' ? 'Committing…' : count ? `Commit ${all ? 'all ' : ''}${count}${more} file${count === 1 && !more ? '' : 's'}` : 'Commit';
+    button.textContent = gitWriting === 'commit' || gitWriting === 'commit-all' ? 'Committing…' : count ? (all && folders ? `Commit ${count}${more} changed file${count === 1 && !more ? '' : 's'}` : `Commit ${all ? 'all ' : ''}${count}${more} file${count === 1 && !more ? '' : 's'}`) : 'Commit';
     button.disabled = Boolean(gitWriting) || !count || !message.value.trim();
-    button.title = !count ? 'There are no changes to commit' : !message.value.trim() ? 'Write a commit message' : all ? 'Stages every change listed below, then commits them' : 'Commits the staged files';
+    button.title = !count ? (folders ? 'Stage an untracked folder below to commit it' : 'There are no changes to commit') : !message.value.trim() ? 'Write a commit message' : all && folders ? 'Stages the changed files below, then commits them. Untracked folders stay unstaged unless you stage them.' : all ? 'Stages every change listed below, then commits them' : 'Commits the staged files';
     const who = repo.committer;
     $('git-committer').textContent = who?.name && who?.email ? `as ${who.name}` : 'Set your Git name and email to commit';
     $('git-committer').title = who?.email ? `${who.name} <${who.email}>` : 'git config --global user.name and user.email';
@@ -327,12 +371,13 @@
     let repo = currentRepo();
     const message = $('git-commit-message').value;
     if (!repo || !message.trim() || gitWriting) return;
-    // Nothing staged: stage exactly the changes listed, then commit them, as the button says.
+    // Nothing staged: stage the changed files listed under Changes (leaving untracked folders unstaged), then commit them.
     if (!stagedFiles(repo).length) {
-      const paths = changedFiles(repo).map(file => file.path);
+      const paths = unstagedTrackedFiles(repo).map(file => file.path);
       if (!paths.length) return;
       gitWriting = 'commit-all';
-      if (!await gitWrite('stage', repo, repo.changesClipped ? { all: true } : { paths }, { continuing: true, keepBusy: true })) return;
+      const useAll = Boolean(repo.changesClipped && !untrackedFolders(repo).length);
+      if (!await gitWrite('stage', repo, useAll ? { all: true } : { paths }, { continuing: true, keepBusy: true })) return;
       repo = currentRepo();
       if (!repo) { gitWriting = false; renderGit(); return; }
     }
@@ -479,7 +524,7 @@
       const entry = makeDiffTab(projectId, { type: 'file', folderId: repo.folderId, folderName: repo.name, path: file.path });
       window.relayTabs.select(entry.id); if (!entry.loading) await loadDiffTab(entry); return;
     }
-    return openReview({ folderId: repo.folderId, path: file.files?.[0]?.path || file.path });
+    return openReview({ folderId: repo.folderId, path: file.path });
   }
   // The changes window (#194): every changed file in one place. The list is on the left and the chosen file's lines are
   // on the right, so nothing is closed to see the next file, and Up and Down move through the list. Flow and the Plan,
@@ -498,26 +543,34 @@
     } : null;
   }
   const kindOf = file => file.code === '??' ? 'untracked' : statusOf(String(file.code || '').trim()[0] || 'M');
-  // A new folder's files stand in for the folder when Git listed them.
-  const flatChanges = repo => (repo?.changes || []).flatMap(file => file.files?.length ? file.files.map(inner => ({ ...inner, code: '??', staged: false })) : [file]);
-
-  const reviewEntries = () => (gitData?.repositories || []).filter(repo => repo.available).flatMap(repo => flatChanges(repo).map(file => ({ repo, file })));
+  // Tracked/file changes first, then collapsed untracked folders.
+  const flatChanges = repo => [...trackedChanges(repo), ...untrackedFolders(repo)];
+  const reviewEntries = () => {
+    const repos = (gitData?.repositories || []).filter(repo => repo.available);
+    const tracked = repos.flatMap(repo => trackedChanges(repo).map(file => ({ repo, file, untrackedFolder: false })));
+    const folders = repos.flatMap(repo => untrackedFolders(repo).map(file => ({ repo, file, untrackedFolder: true })));
+    return [...tracked, ...folders];
+  };
   const sameFile = target => entry => entry.repo.folderId === target.folderId && entry.file.path === target.path;
-  const lineTotals = files => files.reduce((sum, file) => ({ added: sum.added + (file.added || 0), removed: sum.removed + (file.removed || 0) }), { added: 0, removed: 0 });
-  // One changed file as a row: what happened to it, its name, where it is, and the lines it gained and lost.
-  function changeRow(repo, file, onOpen) {
-    const kind = kindOf(file), status = kind === 'untracked' ? 'added' : kind, trimmed = file.path.replace(/\/$/, ''), slash = trimmed.lastIndexOf('/');
+  const lineTotals = files => files.reduce((sum, file) => isUntrackedFolder(file) ? sum : ({ added: sum.added + (file.added || 0), removed: sum.removed + (file.removed || 0) }), { added: 0, removed: 0 });
+  // One changed file or collapsed untracked folder as a row.
+  function changeRow(repo, file, onOpen, { showRepo = false } = {}) {
+    const kind = kindOf(file), status = kind === 'untracked' ? 'added' : kind, isFolder = isUntrackedFolder(file);
+    const trimmed = file.path.replace(/\/$/, ''), slash = trimmed.lastIndexOf('/');
     const row = action('', onOpen, 'change-row'), mark = el('span', undefined, 'change-mark'), counts = el('span', undefined, 'change-counts');
-    row.dataset.status = status; mark.setAttribute('aria-hidden', 'true');
+    row.dataset.status = status; if (isFolder) row.dataset.folder = 'true'; mark.setAttribute('aria-hidden', 'true');
     row.append(mark, el('span', file.path.slice(slash + 1), 'change-name'));
-    if (slash > 0) row.append(el('span', trimmed.slice(0, slash), 'change-where'));
-    if (file.fileCount) counts.append(el('span', `${file.fileCount} files`, 'change-many'));
-    if (file.added) counts.append(el('span', `+${file.added}`, 'diff-added'));
-    if (file.removed) counts.append(el('span', `−${file.removed}`, 'diff-removed'));
+    const where = showRepo ? [repo?.name, slash > 0 ? trimmed.slice(0, slash) : ''].filter(Boolean).join(' · ') : slash > 0 ? trimmed.slice(0, slash) : '';
+    if (where) row.append(el('span', where, 'change-where'));
+    const inside = isFolder ? folderFileCount(file) : 0;
+    if (inside) counts.append(el('span', `${inside} file${inside === 1 ? '' : 's'}`, 'change-many'));
+    if (!isFolder && file.added) counts.append(el('span', `+${file.added}`, 'diff-added'));
+    if (!isFolder && file.removed) counts.append(el('span', `−${file.removed}`, 'diff-removed'));
     row.append(counts);
-    const lines = [file.added ? `${file.added} added` : '', file.removed ? `${file.removed} removed` : ''].filter(Boolean).join(', ');
-    row.title = `${file.path} · ${statusNames[kind] || 'Modified'}`;
-    row.setAttribute('aria-label', `${file.path}, ${(statusNames[kind] || 'Modified').toLowerCase()}${lines ? `, ${lines}` : ''}. Show its changes`);
+    const lines = !isFolder ? [file.added ? `${file.added} added` : '', file.removed ? `${file.removed} removed` : ''].filter(Boolean).join(', ') : '';
+    const detail = isFolder ? `Untracked folder${inside ? ` · ${inside} file${inside === 1 ? '' : 's'}` : ''}` : statusNames[kind] || 'Modified';
+    row.title = `${showRepo && repo?.name ? `${repo.name} · ` : ''}${file.path} · ${detail}`;
+    row.setAttribute('aria-label', `${file.path}, ${detail.toLowerCase()}${lines ? `, ${lines}` : ''}. Show its changes`);
     return row;
   }
   const currentReviewRow = () => diffFiles?.querySelector('[aria-current="true"]') || null;
@@ -526,23 +579,36 @@
     const entries = reviewing && diffDialog.open ? reviewing.entries : [];
     diffFiles.hidden = !entries.length;
     if (!entries.length) { diffFiles.replaceChildren(); return; }
-    const focused = diffFiles.contains(document.activeElement), several = new Set(entries.map(entry => entry.repo.folderId)).size > 1;
-    const seenRepos = [];
-    for (const entry of entries) if (!seenRepos.some(repo => repo.folderId === entry.repo.folderId)) seenRepos.push(entry.repo);
-    const totalFiles = seenRepos.reduce((sum, repo) => sum + fileTotal(repo), 0);
-    const totals = lineTotals(entries.map(entry => entry.file)), head = el('p', undefined, 'diff-files-head'), rows = [], clipped = seenRepos.some(repo => repo.changesClipped);
-    head.append(el('span', `${totalFiles}${clipped ? '+' : ''} changed file${totalFiles === 1 && !clipped ? '' : 's'}`, 'diff-files-count'));
+    const focused = diffFiles.contains(document.activeElement);
+    const availableRepos = (gitData?.repositories || []).filter(repo => repo.available);
+    const several = availableRepos.length > 1 || new Set(entries.map(entry => entry.repo.folderId)).size > 1;
+    const trackedEntries = entries.filter(entry => !entry.untrackedFolder), folderEntries = entries.filter(entry => entry.untrackedFolder);
+    const trackedRepos = [];
+    for (const entry of trackedEntries) if (!trackedRepos.some(repo => repo.folderId === entry.repo.folderId)) trackedRepos.push(entry.repo);
+    const totalFiles = trackedRepos.reduce((sum, repo) => sum + fileTotal(repo), 0), folderTotal = folderEntries.length;
+    const totals = lineTotals(trackedEntries.map(entry => entry.file)), head = el('p', undefined, 'diff-files-head'), rows = [], clipped = trackedRepos.some(repo => repo.changesClipped);
+    const headParts = [];
+    if (totalFiles) headParts.push(`${totalFiles}${clipped ? '+' : ''} changed file${totalFiles === 1 && !clipped ? '' : 's'}`);
+    if (folderTotal) headParts.push(`${folderTotal} untracked folder${folderTotal === 1 ? '' : 's'}`);
+    head.append(el('span', headParts.join(' · '), 'diff-files-count'));
     if (totals.added) head.append(el('span', `+${totals.added}`, 'diff-added'));
     if (totals.removed) head.append(el('span', `−${totals.removed}`, 'diff-removed'));
-    let folder = null;
+    let folder = null, shownUntrackedHead = false;
     entries.forEach((entry, index) => {
-      if (several && entry.repo.folderId !== folder) {
-        folder = entry.repo.folderId;
-        const heading = el('h3', undefined, 'diff-files-folder');
-        heading.append(el('span', entry.repo.name), el('span', `${fileTotal(entry.repo)}${entry.repo.changesClipped ? '+' : ''}`, 'diff-files-folder-count'));
+      if (!entry.untrackedFolder) {
+        if (several && entry.repo.folderId !== folder) {
+          folder = entry.repo.folderId;
+          const heading = el('h3', undefined, 'diff-files-folder');
+          heading.append(el('span', entry.repo.name), el('span', `${fileTotal(entry.repo)}${entry.repo.changesClipped ? '+' : ''}`, 'diff-files-folder-count'));
+          rows.push(heading);
+        }
+      } else if (!shownUntrackedHead) {
+        shownUntrackedHead = true;
+        const heading = el('h3', undefined, trackedEntries.length ? 'diff-files-folder diff-files-untracked' : 'diff-files-folder');
+        heading.append(el('span', 'Untracked folders'), el('span', String(folderTotal), 'diff-files-folder-count'));
         rows.push(heading);
       }
-      const row = changeRow(entry.repo, entry.file, () => showReviewFile(index));
+      const row = changeRow(entry.repo, entry.file, () => showReviewFile(index), { showRepo: entry.untrackedFolder && several });
       if (index === reviewing.index) row.setAttribute('aria-current', 'true');
       rows.push(row);
     });
@@ -550,11 +616,37 @@
     diffFiles.replaceChildren(head, ...rows);
     if (focused) currentReviewRow()?.focus();
   }
+  async function showContainedFile(repo, folderFile, inner, projectId) {
+    const request = ++diffRequest;
+    $('diff-title').textContent = inner.path;
+    const back = action(`← ${folderFile.path}`, () => { const idx = reviewing?.entries.findIndex(sameFile({ folderId: repo.folderId, path: folderFile.path })) ?? -1; if (idx >= 0) showReviewFile(idx); }, 'text-link diff-folder-back');
+    $('diff-meta').replaceChildren(back, ` · ${repo.name} · New file`);
+    $('diff-content').replaceChildren(el('p', 'Loading changes…', 'inspector-empty'));
+    try { const result = await api.api(`/api/git/diff?folderId=${encodeURIComponent(repo.folderId)}&path=${encodeURIComponent(inner.path)}`, {}, projectId); if (request === diffRequest && projectId === api.getState().projectId) renderDiff(result); }
+    catch (error) { if (request === diffRequest && projectId === api.getState().projectId) $('diff-content').replaceChildren(el('p', error.message, 'inspector-empty')); }
+  }
+  function renderUntrackedFolder(repo, file, projectId) {
+    const inside = folderFileCount(file), wrap = el('div', undefined, 'diff-folder-view');
+    wrap.append(el('p', `This is an untracked folder${inside ? ` with ${inside} file${inside === 1 ? '' : 's'}` : ''}. Stage it in Your changes to add it to Git, or add it to .gitignore if it shouldn’t be committed.`, 'diff-folder-note'));
+    if (file.files?.length) {
+      const list = el('div', undefined, 'diff-folder-list');
+      for (const inner of file.files) list.append(changeRow(repo, { ...inner, code: '??', staged: false }, () => showContainedFile(repo, file, inner, projectId)));
+      wrap.append(list);
+    }
+    $('diff-content').replaceChildren(wrap);
+  }
   async function showReviewFile(index, { preserveScroll = false } = {}) {
     const entry = reviewing?.entries[index]; if (!entry) return;
     reviewing.index = index; reviewing.want = null; renderReviewList();
     if (!preserveScroll) currentReviewRow()?.scrollIntoView?.({ block: 'nearest' });
     const { repo, file } = entry, projectId = reviewing.projectId, request = ++diffRequest, kind = kindOf(file), scrollTop = preserveScroll ? $('diff-content').scrollTop : 0;
+    if (isUntrackedFolder(file)) {
+      const inside = folderFileCount(file);
+      $('diff-title').textContent = file.path;
+      $('diff-meta').replaceChildren(`${repo.name} · Untracked folder${inside ? ` · ${inside} file${inside === 1 ? '' : 's'}` : ''}`);
+      renderUntrackedFolder(repo, file, projectId);
+      return;
+    }
     $('diff-title').textContent = file.path; $('diff-meta').replaceChildren(`${repo.name} · ${statusNames[kind] || 'Modified'}${file.staged ? ' · staged' : ''}`);
     if (!preserveScroll) $('diff-content').replaceChildren(el('p', 'Loading changes…', 'inspector-empty'));
     try { const result = await api.api(`/api/git/diff?folderId=${encodeURIComponent(repo.folderId)}&path=${encodeURIComponent(file.path)}`, {}, projectId); if (request === diffRequest && projectId === api.getState().projectId) { renderDiff(result); $('diff-content').scrollTop = scrollTop; } }
@@ -626,7 +718,7 @@
   const updateGit = (data, projectId) => { if (data && api.getState().projectId === projectId) { gitData = data; if (commitOutcome?.kind === 'done') commitOutcome = null; renderGit(); nextSteps(); gitChanged(); } };
   // data() is the Git activity last read for this workspace; files() lists a folder's changed files one by one;
   // changeRow() draws one; review() opens the changes window at a file, or at the first one.
-  window.relayGit = { open: () => setGitPanel(true), close: () => { if (!$('git-panel').hidden) setGitPanel(false, false); }, openDiff, showDiff, openCommit, update: updateGit, refresh: loadGit, data: () => gitScope === api.getState().projectId ? gitData : null, files: flatChanges, filesIn, fileTotal, totals: lineTotals, changeRow, review: openReview };
+  window.relayGit = { open: () => setGitPanel(true), close: () => { if (!$('git-panel').hidden) setGitPanel(false, false); }, openDiff, showDiff, openCommit, update: updateGit, refresh: loadGit, data: () => gitScope === api.getState().projectId ? gitData : null, files: flatChanges, trackedChanges, untrackedFolders, isUntrackedFolder, folderFileCount, filesIn, fileTotal, untrackedFolderTotal, totals: lineTotals, changeRow, review: openReview };
   // A changed image shows as pictures: before and after side by side, or the one side an added or deleted image has.
   function renderImages(images, target = diffTarget()) {
     const view = el('div', undefined, 'diff-images'), size = bytes => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -813,12 +905,12 @@
   $('refresh-usage').addEventListener('click',()=>{ if (usageProvider) loadUsage(usageProvider,true); });
   setInterval(renderUsageDetails,60000);
   window.addEventListener('relay-flow', renderUsage);
-  $('refresh-git').addEventListener('click', loadGit); $('git-repository').addEventListener('change', () => { api.selectFolder?.($('git-repository').value); renderGit(); });
+  $('refresh-git').addEventListener('click', loadGit); $('git-repository').addEventListener('change', () => { gitFolderId = $('git-repository').value; api.selectFolder?.(gitFolderId); renderGit(); });
   $('git-changes-tab').addEventListener('click', () => { gitView = 'changes'; renderGit(); }); $('git-commits-tab').addEventListener('click', () => { gitView = 'commits'; renderGit(); });
 
   let runningProject = null, lastFolder = null;
   function render() {
-    if (lastFolder !== api.selectedFolderId?.()) { lastFolder = api.selectedFolderId?.(); if (gitData) renderGit(); }
+    if (lastFolder !== api.selectedFolderId?.()) { lastFolder = api.selectedFolderId?.(); gitFolderId = lastFolder; if (gitData) renderGit(); }
     const state = api.getState(); modelControls(); progress();
     for (const provider of ['codex', 'claude', 'gemini']) {
       if (state.accounts?.[provider]?.authenticated === false && (usage[provider] || usageAttempted[provider] || usageLoading[provider])) { usageRequests[provider] = (usageRequests[provider] || 0) + 1; delete usage[provider]; delete usageAttempted[provider]; delete usageErrors[provider]; usageLoading[provider] = false; state.usage = { ...usage }; }
@@ -832,7 +924,7 @@
     if (state.ready && (state.status?.providers?.[state.provider]?.available || state.accounts?.[state.provider]?.available || state.accounts?.[state.provider]?.installed) && state.accounts?.[state.provider]?.authenticated === true && !catalog[state.provider] && !attemptedModels[state.provider] && !loadingModels[state.provider]) loadModels();
     $('open-git').disabled = !state.projectId;
     if (lastProject !== state.projectId) {
-      lastProject = state.projectId; $('custom-model-editor').hidden = true; gitData = null; gitRequest++; gitBusy = false; gitLoading = null; gitChanged(); $('git-repository').replaceChildren(); $('git-summary').replaceChildren(); $('git-updated').textContent = '';
+      lastProject = state.projectId; $('custom-model-editor').hidden = true; gitData = null; gitFolderId = null; gitRequest++; gitBusy = false; gitLoading = null; gitChanged(); $('git-repository').replaceChildren(); if ($('git-repo-tabs')) { $('git-repo-tabs').replaceChildren(); $('git-repo-tabs').hidden = true; } $('git-repository').hidden = false; $('git-summary').replaceChildren(); $('git-updated').textContent = '';
       // There is nothing to inspect without a workspace.
       if (!state.projectId) { $('git-panel').hidden = true; $('open-git').setAttribute('aria-expanded', 'false'); }
       else if (!$('git-panel').hidden) loadGit();

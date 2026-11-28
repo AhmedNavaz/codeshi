@@ -432,7 +432,7 @@ export class RoutingDispatcher {
       broker.record(c, { type: 'routing_decision', id, taskId, requestId: input.requestId, fingerprint, scope, result });
       broker.running = null; delete c.routingPending;
       // A new message from the composer puts away a split suggestion still waiting for an answer.
-      if (input.allowSplit === true && !input.splitOf && c.splitProposal) broker.record(c, { type: 'split_proposal_end', id: c.splitProposal.id, outcome: 'superseded' });
+      if (!input.splitOf && c.splitProposal) broker.record(c, { type: 'split_proposal_end', id: c.splitProposal.id, outcome: 'superseded' });
       // Assessment usage belongs to the task it rated. Without one, the run takes its task the usual way.
       const submission = broker.start(c, { ...input, provider: choice.provider, model: choice.model, effort: choice.effort, routing: { mode: choice.mode, reason: choice.reason, tier: choice.tier, ...(choice.selectedBy ? { selectedBy: choice.selectedBy } : {}), ...(choice.plannedHandoff ? { plannedHandoff: true } : {}), ...(choice.remainder ? { remainder: choice.remainder } : {}), assessment: { id, ...assessment }, escalation: planning ? null : choice.escalation } }, { ...options, execution, assessedTask: { id: taskId, parentRunId: run.assessorStarted ? id : null, relation: run.assessorStarted ? 'assessed' : null }, routingEvidence: { provider: row.provider, account: row.account, usage: row.usage, at: row.readAt } });
       const accepted = { ...submission, provider: choice.provider, model: choice.model, effort: choice.effort };
