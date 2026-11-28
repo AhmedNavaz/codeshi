@@ -232,12 +232,12 @@ jobs:
           awk -v version="$version" 'index($0, "## [" version "]") == 1 { found = 1; next } found && /^## \[/ { exit } found && !/^\[[^]]*\]: /' CHANGELOG.md > changes.md
           test -s changes.md
           {
-            echo "Codeshi puts Claude Code, Codex, Gemini and local Ollama models in one conversation per project on macOS and Windows. Download the builds below or install in one command."
+            echo "Codeshi puts Claude Code, Codex, Gemini and local Ollama models in one conversation per project on macOS and Windows."
             echo
             echo "## Install"
             echo
-            echo "### macOS"
             if [[ "$version" != *-* ]]; then
+              echo "### macOS"
               echo
               echo "With Homebrew:"
               echo
@@ -247,44 +247,29 @@ jobs:
               echo "brew install --cask codeshi"
               echo '```'
               echo
-              echo "Update later with \`brew upgrade --cask codeshi\`. Or run this in Terminal without Homebrew — it picks the right build for your Mac, verifies its checksum and installs it in Applications:"
+              echo "Current Homebrew loads a cask from a third-party tap only after you trust it once, which is what \`brew trust\` does. Update later with \`brew upgrade --cask codeshi\`."
+              echo
+              echo "### Windows"
+              echo
+              echo "Download \`Codeshi-$version-windows-x64.zip\` below, unzip it and open **Codeshi.exe**. Windows builds aren't signed yet, so SmartScreen asks you to confirm once: click **More info**, then **Run anyway**."
+              echo
+              echo "### Connect an agent"
+              echo
+              echo "Use your own configured Claude Code or Codex CLI connection, or connect Gemini through Google Antigravity in Settings (Install Google connection, then Connect account). Local continuation needs Codex CLI, Ollama and a downloaded tool-capable model. See the setup guide in the repository for authentication and billing details."
+              if [ "${MAC_NOTARIZED:-false}" != "true" ]; then
+                echo
+                echo "The app is not notarized by Apple yet, so the first time you open it macOS says it cannot verify the developer. Open **System Settings › Privacy & Security** and click **Open Anyway**. You only need to do this once. If macOS instead says the app is damaged, run \`xattr -cr /Applications/Codeshi.app\` and open it again."
+              fi
+              echo
             else
+              echo "This is a pre-release for testing. Download the zip for your computer below and unzip it. The in-app updater doesn't offer pre-releases."
               echo
-              echo "Run this in Terminal. It picks the right build for your Mac, verifies its checksum and installs it in Applications:"
             fi
-            echo
-            echo '```sh'
-            echo "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sh"
-            echo '```'
-            echo
-            echo "Or download the zip for your Mac:"
-            echo
-            echo "| Mac | File |"
-            echo "| --- | --- |"
-            echo "| Apple Silicon (M1 and later) | \`Codeshi-$version-mac-apple-silicon.zip\` |"
-            echo "| Intel | \`Codeshi-$version-mac-intel.zip\` |"
-            echo
-            echo "Unzip, move **Codeshi** to Applications and open it. Use your own configured Claude Code or Codex CLI connection, or connect Gemini through Google Antigravity in Settings (Install Google connection, then Connect account). Local continuation needs Codex CLI, Ollama and a downloaded tool-capable model. See the setup guide in the repository for authentication and billing details."
-            if [ "${MAC_NOTARIZED:-false}" != "true" ]; then
-              echo
-              echo "The app is not notarized by Apple yet, so the first time you open a browser download macOS says it cannot verify the developer. Open **System Settings › Privacy & Security** and click **Open Anyway**. You only need to do this once. If macOS instead says the app is damaged, run \`xattr -cr /Applications/Codeshi.app\` and open it again."
-            fi
-            echo
-            echo "### Windows"
-            echo
-            echo "Run this in PowerShell. It downloads the Windows build, verifies its checksum, installs it for your user account and adds it to the Start menu:"
-            echo
-            echo '```powershell'
-            echo "irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.ps1 | iex"
-            echo '```'
-            echo
-            echo "Or download \`Codeshi-$version-windows-x64.zip\`, unzip it and open **Codeshi.exe** in the **Codeshi** folder. The app is not signed yet, so the first time you open a browser download Windows may say it protected your PC: click **More info**, then **Run anyway**. Use your own configured Claude Code or Codex CLI connection, or connect Gemini through Google Antigravity in Settings (Install Google connection, then Connect account). Updates install from inside the app on macOS and Windows; on Windows, Codeshi can replace itself when it was installed with the PowerShell command above or unzipped to a folder you can write to."
-            echo
-            echo "The private-link service for Ask a Friend is published as a container image: \`docker pull ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/codeshi-sharing:$version\`"
-            echo
             echo "## What's new"
             echo
             cat changes.md
+            echo
+            echo "The private-link service for Ask a Friend is published as a container image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/codeshi-sharing:$version\`."
             echo
             echo "---"
             echo

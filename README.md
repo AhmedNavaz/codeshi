@@ -38,23 +38,11 @@ brew trust AhmedNavaz/codeshi
 brew install --cask codeshi
 ```
 
-Current Homebrew refuses to load a cask from a third-party tap until you trust it, which is what `brew trust` does. Update later with `brew upgrade --cask codeshi`.
+Current Homebrew loads a cask from a third-party tap only after you trust it once, which is what `brew trust` does. Update later with `brew upgrade --cask codeshi`.
 
-Without Homebrew, run this in Terminal instead:
-```sh
-curl -fsSL https://raw.githubusercontent.com/AhmedNavaz/codeshi/main/install.sh | sh
-```
+**Windows** (64-bit): download `Codeshi-<version>-windows-x64.zip` from the [latest release](https://github.com/AhmedNavaz/codeshi/releases/latest), unzip it and open **Codeshi.exe**.
 
-Both install the same build. macOS builds are signed with a Developer ID certificate and notarized by Apple ([#1](https://github.com/AhmedNavaz/codeshi/issues/1)), so a download opens without a security prompt.
-
-**Windows** (64-bit), in PowerShell:
-```powershell
-irm https://raw.githubusercontent.com/AhmedNavaz/codeshi/main/install.ps1 | iex
-```
-
-Both commands check the release's published SHA-256 checksum before installing. Running the Windows command again also updates an existing installation. Or download zipped builds directly from [Releases](https://github.com/AhmedNavaz/codeshi/releases/latest).
-
-> **The first time you open a Windows browser download:** Codeshi isn't signed for Windows yet, so SmartScreen may say it protected your PC: click **More info**, then **Run anyway** (the PowerShell install command above does not trigger this).
+macOS builds are signed with a Developer ID certificate and notarized by Apple ([#1](https://github.com/AhmedNavaz/codeshi/issues/1)), so the app opens without a security prompt.
 
 Once installed, Codeshi checks GitHub Releases for updates and updates in place on macOS and Windows after verifying checksums.
 
@@ -175,10 +163,10 @@ Yes. Codeshi runs against your existing personal or subscription logins and supp
 Codeshi is free and open source under the MIT license. You pay only for the agent plans you already use. See [What is Codeshi?](#what-is-codeshi) and [License](#license).
 
 ### How do I install it on macOS or Windows, and is there a Linux version?
-On macOS, install with Homebrew (`brew install --cask codeshi`, after the tap steps); on macOS or Windows you can also run the one-line install command in [Install Pre-built App](#install-pre-built-app). There is no pre-built Linux package yet; native Linux packaging is help wanted ([#5](https://github.com/AhmedNavaz/codeshi/issues/5)), and the test suite already runs on Linux in CI. See [Contributing](#contributing).
+On macOS, install with Homebrew: see [Install Pre-built App](#install-pre-built-app). There is no pre-built Linux package yet; native Linux packaging is help wanted ([#5](https://github.com/AhmedNavaz/codeshi/issues/5)), and the test suite already runs on Linux in CI. See [Contributing](#contributing).
 
 ### Why does Windows warn me when I open it, and is it safe?
-macOS builds are signed and notarized by Apple. Windows builds aren't signed yet, so SmartScreen asks you to confirm a browser download once (the PowerShell install command doesn't trigger the warning). See the first-open steps in [Install Pre-built App](#install-pre-built-app) and [Limitations](docs/guide.md#limitations) in the guide.
+macOS builds are signed and notarized by Apple. Windows builds aren't signed yet, so SmartScreen asks you to confirm the app once. See [Limitations](docs/guide.md#limitations) in the guide.
 
 ### Can one agent review another agent's code?
 Yes. Request a read-only review from another provider against selected file snapshots, then send chosen findings back as a fix prompt. See [Parallel Work, Review & Preview](#parallel-work-review--preview) and the [guide](docs/guide.md#cross-agent-review).
@@ -257,7 +245,7 @@ Codeshi is free and open source, under the MIT license. If it saves you time, yo
 
 Funding goals:
 
-- Code signing for the Windows builds, which removes the first-open warning described under [Install Pre-built App](#install-pre-built-app).
+- Code signing for the Windows builds, which removes the Windows first-open warning.
 - Usage costs for testing against the real Claude Code, Codex and Gemini CLIs.
 - Maintainer time for issues, reviews and the [roadmap](ROADMAP.md).
 

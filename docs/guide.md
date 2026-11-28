@@ -51,10 +51,10 @@ Yes. Codeshi runs against your existing personal or subscription logins and supp
 Codeshi is free and open source under the MIT license. You pay only for the agent plans you already use. See [What is Codeshi?](../README.md#what-is-codeshi) and [License](../README.md#license).
 
 ### How do I install it on macOS or Windows, and is there a Linux version?
-On macOS or Windows, run the one-line install command in [Install Pre-built App](../README.md#install-pre-built-app). There is no pre-built Linux package yet; native Linux packaging is help wanted ([#5](https://github.com/AhmedNavaz/codeshi/issues/5)), and the test suite already runs on Linux in CI. See [Contributing](../README.md#contributing).
+On macOS, install with Homebrew, and on Windows download the app from the latest release, both in [Install Pre-built App](../README.md#install-pre-built-app). There is no pre-built Linux package yet; native Linux packaging is help wanted ([#5](https://github.com/AhmedNavaz/codeshi/issues/5)), and the test suite already runs on Linux in CI. See [Contributing](../README.md#contributing).
 
 ### Why does Windows warn me when I open it, and is it safe?
-macOS builds are signed and notarized by Apple. Windows builds aren't signed yet, so SmartScreen asks you to confirm a browser download once (the PowerShell install command doesn't trigger the warning). See the first-open steps in [Install Pre-built App](../README.md#install-pre-built-app) and [Limitations](#limitations) in the guide.
+macOS builds are signed and notarized by Apple. Windows builds aren't signed yet, so SmartScreen asks you to confirm the download once: click **More info**, then **Run anyway**. See the first-open steps in [Install Pre-built App](../README.md#install-pre-built-app) and [Limitations](#limitations) in the guide.
 
 ### Can one agent review another agent's code?
 Yes. Request a read-only review from another provider against selected file snapshots, then send chosen findings back as a fix prompt. See [Cross-Agent Code Review](../README.md#parallel-work-review--preview) and the section [below](#cross-agent-review).
