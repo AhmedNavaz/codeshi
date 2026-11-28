@@ -82,7 +82,7 @@ Codeshi gives every workspace three views you can switch between at the top righ
   <tr>
     <td width="50%" valign="top">
       <a href="docs/features/flow.webp"><img src="docs/features/flow.webp" alt="Codeshi Flow mode showing smart model routing, plan allowance cards, task list, and Lounge"></a><br>
-      <b>Flow Mode</b> — Replaces side panels with plain-language cards around the chat, routes across <b>Saver</b>, <b>Smart</b>, and <b>Ultra</b>, hands off automatically near limits, and can split multi-part requests into parallel tasks.
+      <b>Flow Mode</b> — Replaces side panels with plain-language cards around the chat, routes across <b>Saver</b>, <b>Smart</b>, and <b>Ultra</b>, and hands off automatically near limits.
     </td>
     <td width="50%" valign="top">
       <a href="docs/features/plan.webp"><img src="docs/features/plan.webp" alt="Codeshi Plan view with cards arranged on a dependency canvas beside the Plan chat"></a><br>
@@ -189,7 +189,6 @@ Codeshi is early and changes quickly. Features covered by automated tests still 
 - **Toggleable in `Settings › Experimental`**: Five newer surfaces (**Remote access**, **Plan**, **Run and review your project**, **Smart results**, and **Tasks side by side**) can each be turned on or off from **Settings › Experimental**. All are on by default except **Smart results**.
 - **Awaiting real-world verification or relying on experimental upstream APIs**:
   - **Gemini (Antigravity ACP & Gemini CLI)**: personal Google accounts run through the pinned Antigravity ACP runtime; read-only background reviews still use Claude or Codex.
-  - **Flow message splits**: automatically splitting a multi-part Smart or Ultra prompt into parallel tasks and merging/reviewing the combined result.
   - **Paid API task limits ([#87](https://github.com/AhmedNavaz/codeshi/issues/87))**: time, token, and API spend caps are tested with simulated providers and not yet verified on a real pay-per-use account.
   - **Move over your network ([#160](https://github.com/AhmedNavaz/codeshi/issues/160))**: tested with both sides on one computer, awaiting verification between two computers on Wi-Fi.
   - **Windows in-app updates ([#163](https://github.com/AhmedNavaz/codeshi/issues/163))**: tested with macOS stand-ins for the PowerShell updater, awaiting verification on a real Windows PC.
