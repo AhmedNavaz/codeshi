@@ -119,13 +119,15 @@ test('restoring an interrupted legacy split removes its hidden cards instead of 
   const card2 = broker.board.create(c, { title: 'Unmerged part', notes: 'In progress', column: 'ready' }, { createdBy: 'agent', managed: { splitId } });
   broker.board.update(c, card1, { column: 'done' });
   broker.board.update(c, card2, { column: 'doing' });
+  const card3 = broker.board.create(c, { title: 'Part that never started', notes: 'Later', column: 'ready' }, { createdBy: 'agent', managed: { splitId } });
   const review = broker.board.create(c, { title: 'Review the combined result', notes: 'Check', role: 'reviewer', column: 'ready' }, { createdBy: 'agent', managed: { splitId } });
   c.parallelTasks = [
     { id: 't-1', title: 'Merged part', splitId, board: { boardId: 'b1', cardId: card1.id }, mode: 'worktree', status: 'integrated' },
     { id: 't-2', title: 'Unmerged part', splitId, board: { boardId: 'b1', cardId: card2.id }, mode: 'worktree', status: 'complete' },
     { id: 't-3', title: 'Review the combined result', splitId, board: { boardId: 'b1', cardId: review.id }, mode: 'direct', status: 'cancelled' },
+    { id: 't-4', title: 'Part that never started', splitId, board: { boardId: 'b1', cardId: card3.id }, mode: 'direct', status: 'waiting', held: true, reason: 'Codeshi restarted. Start it when you’re ready.' },
   ];
-  broker.record(c, { type: 'split_run', run: { id: splitId, group: 'Legacy split', cards: [card1.id, card2.id], reviewCardId: review.id, folderId: broker.workspaceFolders[0].id, status: 'working', automatic: true } });
+  broker.record(c, { type: 'split_run', run: { id: splitId, group: 'Legacy split', cards: [card1.id, card2.id, card3.id], reviewCardId: review.id, folderId: broker.workspaceFolders[0].id, status: 'working', automatic: true } });
 
   broker.splits.finisher.restore();
 
@@ -135,9 +137,11 @@ test('restoring an interrupted legacy split removes its hidden cards instead of 
   assert.equal(c.parallelTasks.find(task => task.id === 't-2').closed, undefined);
   assert.equal(c.parallelTasks.find(task => task.id === 't-1').closed, true);
   assert.equal(c.parallelTasks.find(task => task.id === 't-3').closed, true);
+  const unstarted = c.parallelTasks.find(task => task.id === 't-4');
+  assert.deepEqual([unstarted.status, unstarted.closed], ['cancelled', true], 'A part that never started is cancelled, not left in Tasks without its card to be started by hand.');
   const note = c.messages.at(-1).text;
   assert.doesNotMatch(note, /on the Plan/, 'The chat never sends the user to the Plan.');
-  assert.match(note, /1 of 2 parts.*stay in your folder.*One part still has unmerged changes in Tasks/);
+  assert.match(note, /1 of 3 parts.*stay in your folder.*One part still has unmerged changes in Tasks/);
 });
 
 test('a part’s limits count what its message and the other parts used', () => {

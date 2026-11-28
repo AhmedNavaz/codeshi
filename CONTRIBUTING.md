@@ -105,7 +105,7 @@ While iterating, run individual suites directly (all run offline against stand-i
 | --- | --- | --- | --- |
 | **Settings › Experimental** | `public/experimental.js`, `src/preferences.mjs` | `node --test test/experimental.test.mjs` | Browser flags & UI hiding covered further in `test/frontend.test.mjs` |
 | **Gemini (Antigravity ACP)** | `src/gemini.mjs`, `src/providers.mjs` | `node --test test/antigravity.test.mjs` | Mock ACP runtime & installer fixtures; real Google OAuth stays manual |
-| **Flow message splits** | `src/split-finish.mjs`, `public/split-*.js` | `node --test test/flow-split.test.mjs` | Mock agents split, merge, and run checks locally |
+| **Flow message splits** (off since 1.0.0; splits saved by earlier versions are closed on start) | `src/split-finish.mjs`, `src/flow-split.mjs` | `node --test test/flow-split.test.mjs` | Mock agents; a saved split is closed without reaching the Plan |
 | **Paid API task limits (#87)** | `src/task-budget.mjs`, `src/task-ledger.mjs` | `node --test test/task-budget.test.mjs` | Simulated provider token/cost reports, not a real pay-per-use account |
 | **Move over network (#160)** | `src/backup.mjs`, `src/server.mjs` | `node --test test/move.test.mjs` | Both endpoints run on loopback rather than two machines on Wi-Fi |
 | **Windows in-app updates (#163)** | `desktop/updates.mjs`, `desktop/main.mjs` | `node --test test/updater.test.mjs` | Uses macOS/POSIX stand-ins; also check UI flows with `npm run start:update-demo` |

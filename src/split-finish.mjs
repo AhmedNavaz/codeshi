@@ -168,6 +168,8 @@ export class SplitFinish {
     }
     const tasks = (c.parallelTasks || []).filter(task => task.splitId === run.id);
     for (const task of tasks) {
+      // A part that never started has nothing to keep, and without its card nobody would start it: it is cancelled.
+      if (task.status === 'waiting' && !task.conversationId) { this.tasks.update(c, task, { board: null, closed: true }); this.tasks.finish(c, task, { status: 'cancelled', reason: 'Flow stopped finishing its message before it started.' }); continue; }
       const keepCopy = task.mode === 'worktree' && task.status === 'complete';
       this.tasks.update(c, task, { board: null, ...(!keepCopy && !LIVE.has(task.status) ? { closed: true } : {}) });
     }

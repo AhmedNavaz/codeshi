@@ -191,7 +191,7 @@ The command never runs an engine of its own, so the app and the terminal can't b
 
 - Running without the desktop app at all, such as over SSH, in CI or on Linux servers.
 - Attaching images or files to a message from the session (paste a path instead).
-- Answering a split Flow suggests, or agreeing to charges, from the terminal. Both stay in the window.
+- Agreeing to charges from the terminal. That stays in the window.
 - Starting tasks in their own copy, and workflows (`codeshi workflow run`).
 - Enabling or changing skills from the terminal. `codeshi skills` only lists them.
 - Installing on Linux.
