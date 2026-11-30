@@ -55,6 +55,18 @@ test('attachment snapshots are immutable, bounded, content-verified and isolated
   const disk=path.join(f.store.root,one.id+'.json'), altered=JSON.parse(fs.readFileSync(disk));altered.data=Buffer.from('changed').toString('base64');fs.writeFileSync(disk,JSON.stringify(altered));assert.throws(()=>f.store.read(one.id),/changed/);
 });
 
+test('attachments work when a folder above the data folder is a link, as /var is on macOS, but not when attachments itself is one (#167)',{skip:noSymlinks},t=>{
+  const f=fixture(t), real=path.join(f.root,'real'), linked=path.join(f.root,'linked'); fs.mkdirSync(real);
+  fs.symlinkSync(real,linked,process.platform==='win32'?'junction':'dir');
+  const store=new AttachmentStore(path.join(linked,'profile','data')), saved=store.put({name:'notes.md',data:Buffer.from('Saved notes').toString('base64')});
+  assert.equal(store.read(saved.id).name,'notes.md');
+  assert(fs.existsSync(path.join(real,'profile','data','attachments')),'It is stored where the link leads.');
+  const elsewhere=path.join(f.root,'elsewhere'), data=path.join(f.root,'other-data'); fs.mkdirSync(elsewhere); fs.mkdirSync(data);
+  fs.symlinkSync(elsewhere,path.join(data,'attachments'),process.platform==='win32'?'junction':'dir');
+  assert.throws(()=>new AttachmentStore(data).put({name:'notes.md',data:Buffer.from('x').toString('base64')}),/Attachment storage cannot be a symbolic link/);
+  assert.deepEqual(fs.readdirSync(elsewhere),[],'Nothing is written through the link.');
+});
+
 test('attachments survive model handoff; text is bounded and images are provided only as needed',t=>{
   const f=fixture(t), note=f.store.put({name:'notes.md',data:Buffer.from('Important requirement').toString('base64')}), image=f.store.put({name:'screen.png',data:png});
   const c={provider:'codex',mode:'read',sessions:{codex:{cursor:2}},messages:[{seq:1,role:'user',text:'Review',attachments:[note,image]}]};
