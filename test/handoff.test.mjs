@@ -956,14 +956,18 @@ function codexModels(env, { sol = 100, primary = 20, claude = 100 } = {}) {
 test('at its limit, a Flow task moves on to another model of the same agent and says which, leaving queued prompts as written (#198)', { skip: scriptCLIs }, async t => {
   const env = setup(t, { preferences: allowed });
   codexModels(env);
+  // The queue can start the prompt as soon as Terra finishes, before the checks below look, so what it hands out is kept.
+  const handedOut = [], start = env.broker.start.bind(env.broker);
+  env.broker.start = (c, input, options = {}) => { if (options.queued) handedOut.push(input.model); return start(c, input, options); };
   env.broker.start(env.c, { text: 'Quota stop', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
   env.broker.queueAction(env.c, { action: 'add', text: 'Then write the release notes', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
   await continued(env, 'codex');
-  await until(() => env.c.lastRun?.model === 'gpt-6.1-terra' && env.c.lastRun.status === 'complete', 'Terra to finish');
+  await until(() => env.c.runs.some(run => run.model === 'gpt-6.1-terra' && run.status === 'complete'), 'Terra to finish');
   assert.deepEqual(errors(env.c), [], 'A move is not shown as an error.');
   assert.match(notes(env.c).find(text => /moved the task/.test(text)), /^Codex GPT-6\.1 Sol reached its usage limit, which resets .+, so Codeshi moved the task to Codex GPT-6\.1 Terra, which still has room\.$/);
   assert.equal(env.notices.find(notice => notice.kind === 'started')?.title, 'Moved to Codex GPT-6.1 Terra');
-  assert.equal(env.c.queue.find(item => item.text === 'Then write the release notes')?.model, 'gpt-6.1-sol', 'A prompt you queued for a model keeps it: nothing about it changes silently.');
+  const waiting = env.c.queue.find(item => item.text === 'Then write the release notes');
+  assert.deepEqual(waiting ? [waiting.model] : handedOut, ['gpt-6.1-sol'], 'A prompt you queued for a model keeps it, waiting or started: nothing about it changes silently.');
   assert.equal(notes(env.c).some(text => /queued prompt/.test(text)), false);
 });
 
