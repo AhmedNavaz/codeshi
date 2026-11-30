@@ -219,6 +219,28 @@ test('desktop and encrypted phone API share revision checks, policy state and ta
   env.release(); await run.done; assert.equal(env.captures().length, 1);
 });
 
+test('the phone\'s short conversation carries the execution revision where the phone page and app read it', { skip: scriptCLIs }, async t => {
+  const env = setup(t); await env.broker.close();
+  const app = createRelayServer({ workspace: env.workspace, dataRoot: path.join(env.root, 'app'), bins: env.bins });
+  env.addCloser(() => app.close({ force: true })); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const project = app.registry.list()[0], id = app.registry.mainConversation(project.id).id, broker = app.registry.broker(project.id);
+  const address = `http://127.0.0.1:${app.server.address().port}`, headers = { 'Content-Type': 'application/json', 'X-AI-Relay': '1' };
+  const post = async (action, body) => { const response = await fetch(`${address}/api/conversations/${id}/${action}?projectId=${project.id}`, { method: 'POST', headers, body: JSON.stringify(body) }); return { status: response.status, body: await response.json() }; };
+  const phoneView = async () => (await fetch(`${address}/api/conversation?tail=40&projectId=${project.id}`, { headers })).json();
+  // Flow was switched on at the computer once, so the execution settings are past their first revision.
+  assert.equal((await post('routing', { mode: 'smart', executionRevision: 0 })).status, 200);
+  let view = await phoneView();
+  const full = app.registry.mainConversation(project.id);
+  // public/phone.js and the mobile app send c.execution.defaults.revision, and read c.execution.active before a reset wait.
+  assert.equal(view.execution?.defaults?.revision, 1);
+  assert.deepEqual(view.execution, { defaults: full.execution.defaults, active: full.execution.active });
+  const sent = await post('messages', { text: 'From the phone', provider: 'codex', mode: 'edit', approvalPolicy: 'ask', requestId: 'phone-send', executionRevision: view.execution.defaults.revision });
+  assert.equal(sent.status, 202, sent.body.error);
+  await broker.running?.done;
+  view = await phoneView();
+  assert.equal((await post('routing', { mode: null, executionRevision: view.execution.defaults.revision })).status, 200, 'Flow can be switched off from the phone too.');
+});
+
 test('pausing an accepted queued prompt during checkpoint preparation prevents its provider start', { skip: scriptCLIs }, async t => {
   const env = setup(t), { broker, c } = env; const gate = deferred();
   broker.checkpoints.before = () => gate.promise;
