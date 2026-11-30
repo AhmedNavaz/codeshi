@@ -56,7 +56,9 @@ export class AttachmentStore {
   constructor(dataDir, { readPdf = readPdfText } = {}) { this.root = path.join(dataDir, 'attachments'); this.readPdf = readPdf; }
   ensure() {
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
-    if (fs.realpathSync(this.root) !== path.resolve(this.root)) fail('Attachment storage cannot be a symbolic link.');
+    // The attachments folder itself must not lead elsewhere. A link further up, such as /var on macOS, where a temporary
+    // profile lives, only says where the data folder is (#167).
+    if (fs.lstatSync(this.root).isSymbolicLink() || fs.realpathSync(this.root) !== path.join(fs.realpathSync(path.dirname(this.root)), path.basename(this.root))) fail('Attachment storage cannot be a symbolic link.');
   }
   // A file you attach. A PDF is read first, which takes a moment (pdf-documents.mjs); anything else is stored at once.
   async upload(input) {
