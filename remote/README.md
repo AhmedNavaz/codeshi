@@ -77,9 +77,30 @@ Responses have a bounded cache; a reconnect does not execute the same local acti
 automatically retried by the phone after an uncertain timeout.
 
 Every remote API call runs through the existing local request handler, including agent billing checks, workspace
-and task ownership, access modes, budget checks and stale-approval rejection. Only the endpoints used by the
-minimal phone page are allowed. Files, terminal access, desktop settings, local microphone control and managing
-phone grants are excluded from the remote API.
+and task ownership, access modes, budget checks and stale-approval rejection. Only the routes listed in
+`src/phone-remote.mjs` are allowed, each at one of three levels (#207):
+
+- **Look:** reading workspaces, conversations, Needs you, tasks, the Plan, Git status and diffs, files and images inside a
+  workspace's folders, Run output, terminal output (read by offset, since the relay carries no stream), the Timeline,
+  memory, skills, limits, Activity, settings, and the computer's name, uptime, battery and Keep awake.
+- **Act:** what the phone page always could (sending, approving, answering, Stop, queues, routing, starting tasks),
+  plus everyday work: reviewing a task and running its tests in a temporary copy, editing and running Plan cards and
+  schedules, staging, starting and stopping Run commands, ending a terminal, turning Keep awake on or off (when Codeshi
+  runs as the desktop app), previewing an undo, editing memory, and revoking an Always allow rule.
+- **Change:** merging, keeping or discarding a task's work, committing, pushing and opening a pull request, undoing a
+  run, raising task limits, choosing full auto-approval, copying memory to `AGENTS.md`, changing settings, and opening or
+  unlocking a terminal or the CLI tab. Only
+  the Codeshi app can ask for these. At pairing it makes a P-256 key that only Face ID on that phone can use and sends
+  its public half with the pairing request you allow, so the key is part of what you approve. Each change is signed
+  over the connection, the request's own ID and time (accepted once) and its exact method, path and body, and the
+  computer checks the signature before running it. A browser has no such key, so it can look and act but not change.
+- **Typing in a terminal** is allowed only in a session that phone opened or unlocked with Face ID, and only until it has
+  been quiet for 15 minutes. The permission is kept in memory with the connection, so a restart ends it.
+
+Saving files, typing in a terminal the phone hasn't unlocked, remote access itself, signing in to agents, adding folders, turning skills on or off, local microphone control,
+Activity's counting and settings, setup and the computer's language are excluded from the remote API. Approvals don't
+need Face ID, so someone holding a paired phone's room key could still approve commands; Face ID keeps merges,
+commits, pushes, undos and settings out of their reach.
 
 ## Limits and operation
 
@@ -95,8 +116,8 @@ phone grants are excluded from the remote API.
   the workspace picker, reconnecting, and a one-minute fallback. Ordinary progress refreshes only the conversation.
   Prompts, Stop and approvals are not held for the progress batching timer.
 - Database writes use Firebase's `print=silent` option so the sender does not download a duplicate of each packet.
-- Hidden pages close the Firebase response stream and stop routine refreshes. Background push notifications and
-  PWA installation are not included.
+- Hidden pages close the Firebase response stream and stop routine refreshes. Lock-screen notifications come from
+  the computer through Web Push (`src/web-push.mjs`), not through Firebase.
 - Normal disconnect deletes the channel. After a crash or network outage, encrypted leftovers can remain until
   that desktop next enables remote access or an operator cleans them up. Spark does not provide server-side TTL
   cleanup here; monitor database storage as well as downloads and simultaneous connections.

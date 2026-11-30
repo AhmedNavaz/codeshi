@@ -87,11 +87,11 @@ test('a failed test that paused the queue shows in Needs you, and a quiet worksp
   assert.deepEqual(result.items.map(item => [item.kind, item.projectId, item.detail]), [['check', 'a', 'Tests failed, so 2 queued messages wait']]);
 });
 
-test('a phone may read Needs you and nothing else new: it is GET only and the allowlist still refuses the rest', () => {
+test('a phone may read Needs you with GET only, and routes kept on the computer stay refused', () => {
   assert.equal(phoneRemotePath('GET', '/api/needs-you'), '/api/needs-you');
   assert.equal(phoneRemotePath('GET', '/api/needs-you?projectId=a'), '/api/needs-you?projectId=a');
   assert.equal(phoneRemotePath('POST', '/api/needs-you'), null);
-  for (const [method, url] of [['GET', '/api/recap?since=2026-11-01'], ['GET', '/api/files/preview?path=a'], ['POST', '/api/files/save'], ['GET', '/api/phone'], ['POST', '/api/terminal'], ['GET', '/api/needs-you/../files'], ['GET', '//api/needs-you']]) {
+  for (const [method, url] of [['POST', '/api/files/save'], ['GET', '/api/phone'], ['POST', '/api/terminal'], ['GET', '/api/needs-you/../phone'], ['GET', '//api/needs-you']]) {
     assert.equal(phoneRemotePath(method, url), null, `${method} ${url}`);
   }
 });

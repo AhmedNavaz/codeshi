@@ -42,6 +42,7 @@ import { chooseTip, dismissTip, markShown } from './suggestions.mjs';
 import { catalog, chooseLanguage, languages, localesDir as defaultLocales, textFor } from './i18n.mjs';
 import { shareableReport, sharePost } from './smart-results.mjs';
 import { activityPatch, createActivity, noteActivity } from './activity.mjs';
+import { computerStatus } from './computer-status.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets = { '/project-commands.js': ['project-commands.js', 'text/javascript; charset=utf-8'], '/project-commands.css': ['project-commands.css', 'text/css; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/desktop-controls.js': ['desktop-controls.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'], '/files.js': ['files.js', 'text/javascript; charset=utf-8'], '/files.css': ['files.css', 'text/css; charset=utf-8'], '/onboarding.css': ['onboarding.css', 'text/css; charset=utf-8'],
@@ -93,6 +94,10 @@ async function body(req, limit = 3 * 1024 * 1024) {
 }
 
 export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDir, bins, lock = true, sharingURL = process.env.AI_RELAY_SHARING_URL, accessToken, importer, onAppearance = () => {}, onNotify = () => {}, onHandoff = () => {}, onNotifications = () => {}, onLanguage = () => {}, onOpenWindow = null, cliConnection = null, systemLanguages = null, localesDir = defaultLocales, voice, phoneOptions, githubVault = null } = {}) {
+  // Keep awake, handed over by the desktop app (setKeepAwakeControl), for a phone to read and turn on or off (#207).
+  let keepAwakeControl = null;
+  const startedAt = new Date().toISOString();
+  const keepAwakeState = () => (keepAwakeControl ? { supported: true, ...keepAwakeControl.getState() } : { supported: false, enabled: false, active: false });
   // A data folder with no workspaces and no settings yet is a new installation.
   const dataFolder = path.resolve(dataRoot || dataDir || path.join(root, '.data')), fresh = !fs.existsSync(path.join(dataFolder, 'projects.json')) && !fs.existsSync(path.join(dataFolder, 'settings.json'));
   const registry = new ProjectRegistry({ dataRoot: dataRoot || dataDir || path.join(root, '.data'), bins, lock });
@@ -285,7 +290,8 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
         return json(res, 405, { error: 'Use GET or POST for remote access.' });
       }
       if (url.pathname === '/api/activity' || url.pathname.startsWith('/api/activity/')) {
-        if (req.phoneClient) return json(res, 403, { error: 'Your activity is on the computer.' });
+        // A phone can read Activity (#207). Counting, reminders, clearing it and its settings stay on the computer.
+        if (req.phoneClient && !(req.method === 'GET' && url.pathname === '/api/activity')) return json(res, 403, { error: 'Your activity is on the computer.' });
         if (req.method === 'GET' && url.pathname === '/api/activity') return json(res, 200, activity.view({ workspace: url.searchParams.get('workspace') || null }));
         if (req.method !== 'POST') return json(res, 405, { error: 'Use GET or POST for activity.' });
         const input = await body(req, 4096), action = url.pathname.slice('/api/activity/'.length);
@@ -303,6 +309,20 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
         if (req.method === 'POST') saveSettings(preferencePatch(await body(req), config, { languages: listed.map(item => item.id) }));
         else if (req.method !== 'GET') return json(res, 405, { error: 'Use GET or POST for preferences.' });
         return json(res, 200, publicPreferences(config, registry.list().length > 0, { languages: listed, language: currentLanguage(req.headers['accept-language']) }));
+      }
+      // The computer as a phone sees it, and Keep awake from a phone (#207). Keep awake lives in the desktop app, which
+      // hands it over when it starts; Codeshi run as a plain server has none.
+      if (url.pathname === '/api/computer') {
+        if (req.method !== 'GET') return json(res, 405, { error: 'Use GET for the computer.' });
+        return json(res, 200, await computerStatus({ keepAwake: keepAwakeState(), startedAt }));
+      }
+      if (url.pathname === '/api/keep-awake') {
+        if (req.method === 'GET') return json(res, 200, keepAwakeState());
+        if (req.method !== 'POST') return json(res, 405, { error: 'Use GET or POST for Keep awake.' });
+        const input = await body(req, 1024);
+        if (typeof input.enabled !== 'boolean') return json(res, 400, { error: 'Turn Keep awake on or off.' });
+        if (!keepAwakeControl) return json(res, 409, { error: 'Keep awake works when Codeshi runs as the desktop app.' });
+        return json(res, 200, { supported: true, ...keepAwakeControl.setEnabled(input.enabled) });
       }
       if (url.pathname === '/api/notifications') {
         if (req.method === 'POST') return json(res, 200, setNotificationPreferences(await body(req, 4096)));
@@ -635,6 +655,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
     // The menus' words, in the language the page uses (#27).
     getText: () => textFor(currentLanguage(), localesDir),
     getKeepAwakePreference: () => config.keepAwake === true,
+    setKeepAwakeControl: control => { keepAwakeControl = control; },
     // Handoff near a usage limit (#17): offered at 90% by default, automatic only when allowed, 0 turns offers off.
     getHandoffPreferences: () => handoffPreferences(),
     setHandoffPreferences,

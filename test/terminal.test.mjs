@@ -472,3 +472,18 @@ test('on Windows, the CLI tab runs through Electron in a real pseudo-terminal, h
   await until(() => exited !== null, 15000);
   assert.equal(exited.exitCode, 0);
 });
+
+test('a phone reads a terminal by offset instead of the stream, picking up where it left off or getting the scrollback (#207)', async t => {
+  const { registry } = workspaces(t, 1), pty = fakePty();
+  const sessions = new TerminalSessions({ registry, pty, shell: '/bin/zsh', flushMs: 1 });
+  t.after(() => sessions.close());
+  const session = sessions.start('project-0', { folderId: 'web' }), shell = pty.spawned[0];
+  shell.emit('one\r\n'); shell.emit('two\r\n');
+  await until(() => sessions.readSince('project-0', session.id, null).offset === 10);
+  assert.deepEqual(sessions.readSince('project-0', session.id, null), { reset: true, data: 'one\r\ntwo\r\n', offset: 10, session: sessions.view(sessions.session('project-0', session.id)) });
+  const later = sessions.readSince('project-0', session.id, 5);
+  assert.equal(later.reset, false); assert.equal(later.data, 'two\r\n');
+  assert.equal(sessions.readSince('project-0', session.id, 10).data, '', 'Nothing new since the last read.');
+  assert.equal(sessions.readSince('project-0', session.id, 99).reset, true, 'An offset it never had gets the scrollback.');
+  assert.throws(() => sessions.readSince('project-1', session.id, 0), /No such workspace|ended/);
+});

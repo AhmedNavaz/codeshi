@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { FirebasePhoneClient, firebaseConfig, token, roomKey, seal, open, MAX_PACKET, REMOTE_BUSY, handoverCode, normalizeHandoverCode, handoverMeeting, handoverKeys, handoverShared } from '../public/phone-firebase.mjs';
-import { createRemotePhoneAccess, phoneRemotePath, phoneRemoteRequest } from '../src/phone-remote.mjs';
+import { FirebasePhoneClient, firebaseConfig, token, roomKey, seal, open, MAX_PACKET, REMOTE_BUSY, handoverCode, normalizeHandoverCode, handoverMeeting, handoverKeys, handoverShared, changeMessage, validSignKey } from '../public/phone-firebase.mjs';
+import { createRemotePhoneAccess, phoneRemotePath, phoneRemoteRequest, phoneRemoteRoute } from '../src/phone-remote.mjs';
 import { createRelayServer } from '../src/server.mjs';
 import { TRANSFER_ENCODING, conversationRoute, encodeConversation, decodeConversation } from '../public/phone-transfer.mjs';
 
@@ -187,7 +187,7 @@ test('encrypted conversation requests negotiate append transfers, recover from a
 });
 
 test('remote access exposes only the required phone endpoints and forces the compact conversation form', () => {
-  for (const pathname of ['/api/phone', '/api/terminal', '/api/voice/start', '/api/projects', '/api/files', '/api/preferences']) assert.equal(phoneRemotePath('POST', pathname), null);
+  for (const pathname of ['/api/phone', '/api/terminal', '/api/voice/start', '/api/projects', '/api/files', '/api/files/save']) assert.equal(phoneRemotePath('POST', pathname), null);
   assert.equal(phoneRemotePath('GET', 'https://evil.example/api/projects'), null);
   assert.equal(phoneRemotePath('GET', '//evil.example/api/projects'), null);
   assert.match(phoneRemotePath('GET', '/api/conversation?tail=99999&projectId=p'), /tail=100/);
@@ -255,6 +255,9 @@ test('remote requests run through the real local server with desktop-only routes
   const result = await phoneRemoteRequest(bridge, { method: 'GET', path: '/api/projects' });
   assert.equal(result.status, 200); assert.equal(result.body.length, 1);
   assert.equal((await phoneRemoteRequest(bridge, { method: 'POST', path: '/api/phone', body: { action: 'start' } })).status, 403);
+  // Activity can be read from a phone (#207), but counting, clearing and its settings stay on the computer.
+  assert.equal((await phoneRemoteRequest(bridge, { method: 'GET', path: '/api/activity' })).status, 200);
+  assert.equal((await phoneRemoteRequest(bridge, { method: 'POST', path: '/api/activity/clear', body: {} })).status, 403);
 });
 
 test('the browser Firebase client keeps the Window receiver for sign-in, requests, streams and refresh', async t => {
@@ -800,4 +803,151 @@ test('the code under Move to another browser can be pasted too, and the box stil
   again.field().value = handover.body.code; form.fire('submit');
   await wait(() => /didn’t work/.test(again.note().textContent));
   assert.equal(again.window.relayPhoneTransport, undefined);
+});
+
+// The Codeshi app's Face ID key (#207): a P-256 key whose public half goes with the pairing request.
+async function faceIdKey() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const signKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64');
+  return { signKey, sign: async (room, request) => Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, await changeMessage(room, request))).toString('base64') };
+}
+
+test('a phone asks at three levels: reads, everyday work, and changes that need the app’s Face ID key (#207)', () => {
+  const level = (method, url, body) => phoneRemoteRoute(method, url, body)?.level || null, id = '12345678-1234-1234-1234-123456789012';
+  for (const url of ['/api/git?projectId=p', '/api/git/diff?projectId=p&folderId=f&path=a.js', '/api/files?projectId=p&folderId=f', '/api/files/preview?projectId=p&folderId=f&path=a', '/api/board?projectId=p', `/api/board/cards/${id}/comments?projectId=p`, '/api/tasks?projectId=p', '/api/commands?projectId=p&output=x', '/api/checkpoints?projectId=p', '/api/memory?projectId=p', '/api/activity', '/api/preferences', '/api/notifications', '/api/recap']) {
+    assert.equal(level('GET', url), 'look', url);
+  }
+  for (const url of [`/api/tasks/${id}/review`, `/api/tasks/${id}/check`, `/api/tasks/${id}/resolve`, '/api/board/cards', `/api/board/cards/${id}/edit`, `/api/board/cards/${id}/accept`, '/api/board/run', '/api/board/schedules', '/api/git/stage', '/api/git/unstage', '/api/git/pull-request/preview', '/api/commands/start', '/api/checkpoints/preview', '/api/conversations/c/memory', '/api/permissions']) {
+    assert.equal(level('POST', url, {}), 'act', url);
+  }
+  for (const url of [`/api/tasks/${id}/merge`, `/api/tasks/${id}/keep`, `/api/tasks/${id}/discard`, '/api/git/commit', '/api/git/pull-request', '/api/checkpoints/apply', '/api/conversations/c/budget', '/api/notifications', '/api/handoff-preferences']) {
+    assert.equal(level('POST', url, {}), 'change', url);
+  }
+  assert.equal(level('POST', '/api/conversations/c/provider', { approvalPolicy: 'ask' }), 'act');
+  assert.equal(level('POST', '/api/conversations/c/provider', { approvalPolicy: 'auto' }), 'change', 'Full auto-approval is more access.');
+  assert.equal(level('POST', '/api/conversations/c/memory', { action: 'add', text: 'Use pnpm' }), 'act');
+  assert.equal(level('POST', '/api/conversations/c/memory', { action: 'instructions-write' }), 'change', 'Copying to AGENTS.md writes a file.');
+  assert.equal(level('POST', '/api/preferences', { verificationCadence: 'review-first', experimental: { plan: false } }), 'change');
+  for (const body of [{ onboarding: { step: 1 } }, { language: 'en' }, { experimental: { remote: false } }, null]) assert.equal(level('POST', '/api/preferences', body), null, JSON.stringify(body));
+  for (const [method, url] of [['POST', '/api/files/save'], ['GET', '/api/terminal/stream'], ['POST', '/api/commands/save'], ['POST', '/api/commands/remove'], ['GET', '/api/phone'], ['POST', '/api/phone'], ['POST', '/api/providers/claude/connect'], ['POST', '/api/projects/p/folders'], ['POST', '/api/activity/clear'], ['POST', '/api/github/signin'], ['POST', '/api/conversations/c/skills'], ['POST', `/api/board/cards/${id}/nope`], ['GET', '/api/files/../phone']]) {
+    assert.equal(level(method, url, {}), null, `${method} ${url}`);
+  }
+});
+
+test('a change runs only when the app signs it with the Face ID key you allowed it with (#207)', async t => {
+  const f = await fixture(t), key = await faceIdKey();
+  assert.equal(validSignKey(key.signKey), true);
+  await f.send({ kind: 'pair', code: '123456', signKey: key.signKey }); await f.access.manage({ action: 'allow', id: f.room });
+  assert.equal(f.access.status().devices[0].faceId, true);
+  const change = { kind: 'api', method: 'POST', path: '/api/git/commit?projectId=p', body: { folderId: 'f', message: 'Ship it' } };
+  const signedAs = async (signer, room, request) => ({ ...request, proof: await signer.sign(room, request) });
+  const fresh = () => ({ id: token(16), at: Date.now() });
+  const refusals = [
+    { ...change, ...fresh() },
+    { ...await signedAs(key, f.room, { ...change, ...fresh() }), body: { folderId: 'f', message: 'Something else' } },
+    { ...await signedAs(key, f.room, { ...change, ...fresh() }), path: '/api/git/pull-request?projectId=p' },
+    { ...await signedAs(key, 'another-room', { ...change, ...fresh() }) },
+    await signedAs(await faceIdKey(), f.room, { ...change, ...fresh() }),
+  ];
+  for (const request of refusals) {
+    const reply = await f.send(request);
+    assert.equal(reply.value.status, 403); assert.match(reply.value.body.error, /Face ID/);
+  }
+  assert.equal(f.calls.length, 0, 'Nothing reached the computer’s API.');
+  const signed = await signedAs(key, f.room, { ...change, ...fresh() });
+  assert.deepEqual((await f.send(signed)).value.body, { ok: true });
+  assert.deepEqual(f.calls.map(call => [call.method, call.path, call.body]), [['POST', '/api/git/commit?projectId=p', change.body]]);
+  // The same signed request sent again gets its kept reply and doesn't commit twice.
+  await f.firebase.request(`rooms/${f.room}/request`, 'PUT', { uid: 'phone', box: await seal(f.key, f.room, 'request', signed) });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.calls.length, 1);
+  // Looking and acting need no signature.
+  assert.deepEqual((await f.send({ kind: 'api', method: 'POST', path: '/api/git/stage?projectId=p', body: { folderId: 'f' } })).value.body, { ok: true });
+  assert.deepEqual((await f.send({ kind: 'api', method: 'GET', path: '/api/git?projectId=p' })).value.body, { ok: true });
+  assert.equal(f.calls.length, 3);
+});
+
+test('a browser paired without a Face ID key can look and act but not change, and can’t add a key later (#207)', async t => {
+  const f = await fixture(t);
+  await f.send({ kind: 'pair', code: '123456' }); await f.access.manage({ action: 'allow', id: f.room });
+  assert.equal(f.access.status().devices[0].faceId, false);
+  const refused = await f.send({ kind: 'api', method: 'POST', path: '/api/checkpoints/apply?projectId=p', body: {}, proof: `${'A'.repeat(86)}==` });
+  assert.equal(refused.value.status, 403); assert.match(refused.value.body.error, /Codeshi app/);
+  assert.equal((await f.send({ kind: 'api', method: 'GET', path: '/api/board?projectId=p' })).value.status, 200);
+  assert.equal(f.calls.length, 1);
+  await f.send({ kind: 'pair', code: '123456', signKey: (await faceIdKey()).signKey });
+  assert.equal(f.access.status().devices[0].faceId, false, 'A key comes only with the pairing you allow.');
+  // A key that isn't a P-256 point is never kept.
+  const g = await fixture(t);
+  await g.send({ kind: 'pair', code: '654321', signKey: Buffer.alloc(65, 7).toString('base64') }); await g.access.manage({ action: 'allow', id: g.room });
+  assert.equal(g.access.status().devices[0].faceId, false);
+});
+
+test('the Face ID key is kept with an allowed connection across a Codeshi restart (#207)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-remote-faceid-')), storeFile = path.join(dir, 'phone-firebase-auth.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(storeFile, JSON.stringify({ uid: 'computer', refreshToken: 'computer-refresh' }), { mode: 0o600 });
+  const firebase = new MemoryFirebase(), calls = [];
+  const make = () => createRemotePhoneAccess({ config, storeFile, clientFactory: () => firebase, local: () => ({ port: 5555, accessToken: 'token' }), handle: async (req, res) => { calls.push(req.url); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}'); } });
+  let access = make();
+  const started = await access.manage({ action: 'start' });
+  const [room, secret] = new URLSearchParams(new URL(started.invite.url).hash.slice(1)).get('remote').split('.'), key = await roomKey(secret), faceId = await faceIdKey();
+  const send = async value => {
+    const request = { id: token(16), at: Date.now(), ...value };
+    await firebase.request(`rooms/${room}/request`, 'PUT', { uid: 'phone', box: await seal(key, room, 'request', request) });
+    let result;
+    await wait(() => { const out = firebase.values.get(`rooms/${room}/out`); if (out && out !== result?.out) { const entry = { out }; result = entry; open(key, room, 'out', out).then(v => { entry.value = v; }); } return result?.value?.id === request.id; });
+    return result.value;
+  };
+  await send({ kind: 'pair', code: '123456', signKey: faceId.signKey }); await access.manage({ action: 'allow', id: room });
+  assert.equal(JSON.parse(fs.readFileSync(storeFile, 'utf8')).rooms[0].signKey, faceId.signKey);
+  await access.close();
+  access = make();
+  t.after(() => access.close());
+  await wait(() => access.status().devices[0]?.faceId === true);
+  const change = { kind: 'api', method: 'POST', path: '/api/checkpoints/apply?projectId=p', body: { target: 'x' }, id: token(16), at: Date.now() };
+  assert.deepEqual((await send({ ...change, proof: await faceId.sign(room, change) })).body, { ok: true });
+  assert.deepEqual(calls, ['/api/checkpoints/apply?projectId=p']);
+});
+
+test('the computer, Keep awake and the terminal have their levels: typing needs a terminal the phone unlocked (#207)', () => {
+  const level = (method, url, body) => phoneRemoteRoute(method, url, body)?.level || null;
+  for (const url of ['/api/computer', '/api/keep-awake', '/api/terminal?projectId=p', '/api/terminal/output?projectId=p&id=s&since=0']) assert.equal(level('GET', url), 'look', url);
+  assert.equal(level('POST', '/api/keep-awake', { enabled: true }), 'act');
+  assert.equal(level('POST', '/api/terminal/stop?projectId=p', { id: 's' }), 'act');
+  for (const url of ['/api/terminal/start?projectId=p', '/api/terminal/unlock?projectId=p']) assert.equal(level('POST', url, {}), 'change', url);
+  for (const url of ['/api/terminal/input?projectId=p', '/api/terminal/resize?projectId=p']) assert.equal(level('POST', url, { id: 's' }), 'terminal', url);
+  for (const [method, url] of [['GET', '/api/terminal/stream?projectId=p&id=s'], ['POST', '/api/terminal/paths?projectId=p']]) assert.equal(level(method, url, {}), null, `${method} ${url}`);
+});
+
+test('a phone types only in a terminal it opened or unlocked with Face ID, until it has been quiet for 15 minutes (#207)', async t => {
+  let clock = Date.now();
+  const calls = [];
+  const handle = async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'), pathname = new URL(req.url, 'http://x').pathname;
+    calls.push([pathname, body]);
+    res.writeHead(pathname.endsWith('/start') ? 201 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(pathname.endsWith('/start') ? { id: 'new-shell', kind: 'shell' } : pathname.endsWith('/unlock') ? { session: { id: body.id } } : { ok: true }));
+  };
+  const f = await fixture(t, { handle, now: () => clock }), key = await faceIdKey();
+  await f.send({ kind: 'pair', code: '123456', signKey: key.signKey }, 'phone'); await f.access.manage({ action: 'allow', id: f.room });
+  const signed = async value => { const request = { ...value, id: token(16), at: clock }; return f.send({ ...request, proof: await key.sign(f.room, request) }); };
+  const type = (id, data = 'ls\r') => f.send({ kind: 'api', method: 'POST', path: '/api/terminal/input?projectId=p', body: { id, data }, at: clock });
+  // Nothing is typed until a terminal is opened or unlocked, and opening needs Face ID.
+  assert.equal((await type('new-shell')).value.status, 403);
+  assert.equal((await f.send({ kind: 'api', method: 'POST', path: '/api/terminal/start?projectId=p', body: { folderId: 'f' }, at: clock })).value.status, 403);
+  assert.equal(calls.length, 0);
+  assert.equal((await signed({ kind: 'api', method: 'POST', path: '/api/terminal/start?projectId=p', body: { folderId: 'f' } })).value.status, 201);
+  assert.deepEqual((await type('new-shell')).value.body, { ok: true });
+  assert.equal((await type('desktop-shell')).value.status, 403, 'A session the phone didn’t open or unlock stays locked.');
+  assert.equal((await signed({ kind: 'api', method: 'POST', path: '/api/terminal/unlock?projectId=p', body: { id: 'desktop-shell' } })).value.status, 200);
+  assert.deepEqual((await type('desktop-shell', 'pwd\r')).value.body, { ok: true });
+  // Typing keeps it open; 15 quiet minutes lock it again.
+  clock += 14 * 60_000; assert.deepEqual((await type('new-shell')).value.body, { ok: true });
+  clock += 14 * 60_000; assert.deepEqual((await type('new-shell')).value.body, { ok: true });
+  clock += 16 * 60_000;
+  const locked = await type('new-shell');
+  assert.equal(locked.value.status, 403); assert.equal(locked.value.body.terminalLocked, true);
+  assert.deepEqual(calls.filter(([pathname]) => pathname.endsWith('/input')).map(([, body]) => body), [{ id: 'new-shell', data: 'ls\r' }, { id: 'desktop-shell', data: 'pwd\r' }, { id: 'new-shell', data: 'ls\r' }, { id: 'new-shell', data: 'ls\r' }]);
 });

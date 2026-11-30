@@ -53,6 +53,24 @@ export async function open(key, room, direction, box) {
   return JSON.parse(decoder.decode(bytes));
 }
 
+// Confirming a change with Face ID (#207). The Codeshi app makes a P-256 key at pairing that only Face ID or the passcode
+// can use, and sends its public half with the pairing request, so it's part of what you allow on the computer. A request
+// to merge, commit, push, undo or change settings is then signed with it. The signature covers the connection, the
+// request's own ID and time, which the computer accepts once, and the exact method, path and body.
+// The key is an uncompressed P-256 point (65 bytes, so one = of padding); a signature is r and s (64 bytes, two).
+export const validSignKey = value => typeof value === 'string' && /^[A-Za-z0-9+/]{87}=$/.test(value) && unbase64(value)[0] === 4;
+export async function changeMessage(room, request) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(request.body ?? {}))));
+  return encoder.encode(['codeshi-change-v1', room, request.id, request.at, request.method, request.path, [...digest].map(n => n.toString(16).padStart(2, '0')).join('')].join('\n'));
+}
+export async function verifyChange(signKey, room, request) {
+  if (!validSignKey(signKey) || typeof request.proof !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(request.proof)) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', unbase64(signKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unbase64(request.proof), await changeMessage(room, request));
+  } catch { return false; }
+}
+
 export function firebaseConfig(input) {
   if (!input || typeof input !== 'object' || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(input.projectId || '') || !/^[A-Za-z0-9_-]{20,200}$/.test(input.apiKey || '')) throw Error('Remote access has not been configured in this Codeshi build.');
   const database = new URL(input.databaseURL), phone = new URL(input.phoneURL);

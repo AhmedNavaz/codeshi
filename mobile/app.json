@@ -1,0 +1,63 @@
+{
+  "expo": {
+    "name": "Codeshi",
+    "slug": "codeshi",
+    "version": "0.1.0",
+    "orientation": "default",
+    "icon": "./assets/images/icon.png",
+    "scheme": "codeshi",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#fbf8f3",
+    "ios": {
+      "bundleIdentifier": "dev.codeshi.app",
+      "icon": "./assets/codeshi.icon",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "dev.codeshi.app",
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-paper.png",
+          "imageWidth": 120,
+          "backgroundColor": "#fbf8f3",
+          "dark": {
+            "image": "./assets/images/splash-ink.png",
+            "backgroundColor": "#111111"
+          }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Codeshi uses the camera to scan the QR code that connects it to your computer, and to take a photo you attach.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Codeshi asks for Face ID before it merges, commits, pushes, undoes or changes settings on your computer."
+        }
+      ],
+      "react-native-quick-crypto",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Codeshi attaches the photos you choose to a message for your agent.",
+          "cameraPermission": "Codeshi uses the camera to scan the QR code that connects it to your computer, and to take a photo you attach.",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}

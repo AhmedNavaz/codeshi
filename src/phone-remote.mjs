@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { Readable, Writable } from 'node:stream';
 import { atomicJSON } from './patches.mjs';
-import { FirebasePhoneClient, firebaseConfig, token, roomKey, seal, open, MAX_PACKET, handoverCode, handoverMeeting, handoverKeys, handoverShared } from '../public/phone-firebase.mjs';
+import { FirebasePhoneClient, firebaseConfig, token, roomKey, seal, open, MAX_PACKET, handoverCode, handoverMeeting, handoverKeys, handoverShared, validSignKey, verifyChange } from '../public/phone-firebase.mjs';
 import { TRANSFER_ENCODING, conversationRoute, encodeConversation } from '../public/phone-transfer.mjs';
 import { pushSubscription } from './web-push.mjs';
 
@@ -12,22 +12,60 @@ const FIVE_MINUTES = 300_000, SESSION = 7 * 24 * 60 * 60_000, ACTIVE_WINDOW = 25
 const TOO_LATE = 'This was sent too long ago, so Codeshi didn’t run it. Check the conversation, then try again.';
 const RESTARTED = 'Codeshi restarted before it could answer. Check the conversation before trying again.';
 const fail = (message, status = 400) => { throw Object.assign(Error(message), { status }); };
-const allowedGet = new Set(['/api/projects', '/api/status', '/api/conversation', '/api/needs-you']);
-const allowedPost = new Set(['/api/tasks', '/api/tasks/plan', '/api/attachments']);
-export function phoneRemotePath(method, path) {
+// What a paired phone may ask the computer for (#207), at three levels:
+// - look: reading, by any paired device.
+// - act: everyday work, by any paired device, with the same checks as on the computer.
+// - change: merging, keeping or discarding a task's work, committing, pushing, undoing, raising limits, giving an agent
+//   full auto-approval and changing Settings. Only the Codeshi app can ask, signed with the key Face ID unlocks.
+// - terminal: typing in a terminal or the CLI tab. Allowed only in a session this phone opened or unlocked with Face ID,
+//   for as long as it keeps typing, up to TERMINAL_IDLE apart.
+// Anything else, such as remote access itself, signing in, typing in a terminal the phone hasn't unlocked, saving files,
+// adding folders or reading the computer's files outside a workspace, stays on the computer.
+const ID = '[\\da-f-]{36}', CONVERSATION = '[a-zA-Z0-9-]+';
+const ROUTES = [
+  ['GET', `^/api/(projects|status|conversation|conversation/brief|conversation/search|needs-you|recap|tasks|board|git|git/diff|files|files/preview|attachments/preview|commands|checkpoints|checkpoints/commit|memory|skills|budget|activity|preferences|notifications|handoff-preferences|permissions|accounts|computer|keep-awake|terminal|terminal/output)$`, 'look'],
+  ['GET', '^/api/providers/(codex|claude|gemini)/(account|usage|models)$', 'look'],
+  ['GET', `^/api/board/cards/${ID}/(comments|answer)$`, 'look'],
+  ['POST', '^/api/(tasks|tasks/plan|attachments|permissions|keep-awake|terminal/stop)$', 'act'],
+  ['POST', '^/api/terminal/(start|unlock)$', 'change'],
+  ['POST', '^/api/terminal/(input|resize)$', 'terminal'],
+  ['POST', `^/api/conversations/${CONVERSATION}/(messages|approval|answer|stop|provider|queue|steer|handoff|retry|continue|resume|routing|execution-policy|memory)$`, 'act'],
+  ['POST', `^/api/conversations/${CONVERSATION}/budget$`, 'change'],
+  ['POST', `^/api/tasks/${ID}/(review|check|resolve|start|close)$`, 'act'],
+  ['POST', `^/api/tasks/${ID}/(merge|keep|discard)$`, 'change'],
+  ['POST', '^/api/board/(cards|run|drafts|stop|schedules)$', 'act'],
+  ['POST', `^/api/board/cards/${ID}/(edit|move|remove|stop|accept|send-back|comment|uncomment|accept-comment|recheck|continue)$`, 'act'],
+  ['POST', `^/api/board/schedules/${ID}/(edit|pause|resume|run|dismiss|remove)$`, 'act'],
+  ['POST', '^/api/git/(stage|unstage|pull-request/preview)$', 'act'],
+  ['POST', '^/api/git/(commit|pull-request)$', 'change'],
+  ['POST', '^/api/commands/(start|stop|restart)$', 'act'],
+  ['POST', '^/api/checkpoints/preview$', 'act'],
+  ['POST', '^/api/checkpoints/apply$', 'change'],
+  ['POST', '^/api/(preferences|notifications|handoff-preferences)$', 'change'],
+].map(([method, pattern, level]) => ({ method, pattern: new RegExp(pattern), level }));
+// Settings a phone may change. Turning remote access off, setup and the computer's language stay on the computer.
+const PHONE_PREFERENCES = new Set(['defaults', 'verificationCadence', 'contextLimit', 'suggestions', 'experimental']);
+export function phoneRemoteRoute(method, path, body) {
   if (typeof path !== 'string' || path.length > 2000 || !path.startsWith('/') || path.startsWith('//') || /[#\\]/.test(path)) return null;
   const url = new URL(path, 'http://phone.local');
-  const allowed = method === 'GET' ? allowedGet.has(url.pathname) || /^\/api\/providers\/(codex|claude|gemini)\/(account|usage|models)$/.test(url.pathname)
-    : method === 'POST' && (allowedPost.has(url.pathname) || /^\/api\/conversations\/[a-zA-Z0-9-]+\/(messages|approval|answer|stop|provider|queue|steer|handoff|retry|continue|resume|routing|execution-policy)$/.test(url.pathname));
-  if (!allowed) return null;
+  const route = ROUTES.find(item => item.method === method && item.pattern.test(url.pathname));
+  if (!route) return null;
   if (url.pathname === '/api/conversation') url.searchParams.set('tail', String(Math.min(Math.max(Number(url.searchParams.get('tail')) || 40, 1), 100)));
-  return url.pathname + url.search;
+  if (url.pathname === '/api/preferences' && body !== undefined && (!body || typeof body !== 'object' || Object.keys(body).some(key => !PHONE_PREFERENCES.has(key)) || (body.experimental && 'remote' in body.experimental))) return null;
+  // Full auto-approval is more access, so choosing it is a change. Everything else about how an agent runs is act.
+  // Copying memory to AGENTS.md writes a file in your folder, so it's a change too.
+  const level = route.level === 'act' && ((/\/provider$/.test(url.pathname) && body?.approvalPolicy === 'auto') || (/\/memory$/.test(url.pathname) && body?.action === 'instructions-write')) ? 'change' : route.level;
+  return { path: url.pathname + url.search, level };
 }
+export function phoneRemotePath(method, path, body) { return phoneRemoteRoute(method, path, body)?.path || null; }
+const NEEDS_APP = 'Do this on the computer, or in the Codeshi app, which asks for Face ID.';
+// A terminal a phone opened or unlocked takes its typing until it has been quiet this long.
+const TERMINAL_IDLE = 15 * 60_000;
 
-// Invoke only the phone API subset, through the same handler as the local desktop. No new socket, localhost proxy,
-// caller-supplied headers, file paths, terminal access, microphone access or settings management is exposed.
+// Invoke only the routes above, through the same handler as the local desktop. No new socket, localhost proxy,
+// caller-supplied headers, terminal, microphone, file saving or remote access settings are exposed.
 export function phoneRemoteRequest({ handle, local }, input) {
-  const path = phoneRemotePath(input.method, input.path);
+  const path = phoneRemotePath(input.method, input.path, input.method === 'POST' ? input.body ?? {} : undefined);
   if (!path) return Promise.resolve({ status: 403, body: { error: 'This action is available only on the computer.' } });
   return new Promise((resolve, reject) => {
     const body = input.method === 'POST' ? Buffer.from(JSON.stringify(input.body ?? {})) : Buffer.alloc(0);
@@ -62,10 +100,11 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   const isActiveNow = room => room.state === 'active' && room.activeNow !== false && Boolean(room.lastSeenAt && now() - room.lastSeenAt < ACTIVE_WINDOW);
   const serializedRooms = () => [...rooms.values()]
     .filter(room => room.state === 'active' && !room.handoverFrom && room.secret && now() < room.expiresAt)
-    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, seen }) => ({
+    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, seen, signKey }) => ({
       id, secret, owner: owner || null, peer, name, code, state: 'active', expiresAt,
       lastSeenAt: lastSeenAt || null, approvedAt: approvedAt || null, deviceId: deviceId || null,
       ...(push ? { push } : {}),
+      ...(signKey ? { signKey } : {}),
       // IDs still inside their 30 seconds, so a request the phone sends again after a restart isn't run twice.
       seen: [...(seen || new Map())].filter(([, entry]) => entry.expiresAt > now()).map(([id, entry]) => [id, entry.expiresAt]),
     }));
@@ -96,7 +135,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       invite: invite && now() < invite.expiresAt ? { url: invite.url, qr: invite.qr, expiresAt: invite.expiresAt } : null,
       devices: [...rooms.values()].filter(room => room.state !== 'waiting' && !room.meetingFor).map(room => ({
         id: room.id, name: room.name, code: room.code, state: room.state, expiresAt: room.expiresAt,
-        lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push),
+        lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push), faceId: Boolean(room.signKey),
       })) };
   }
   // The page counts as open from what it sends while in front. Anything it sends while away or made before it said
@@ -208,6 +247,8 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         room.peer = envelope.uid; room.code = request.code;
         room.name = typeof request.name === 'string' && request.name.trim() ? request.name.trim().slice(0, 60) : 'Remote phone';
         room.deviceId = typeof request.deviceId === 'string' && /^[A-Za-z0-9_.:-]{8,128}$/.test(request.deviceId) ? request.deviceId : null;
+        // The app's Face ID key comes with the request you allow, so a change it signs later is from what you allowed.
+        room.signKey = validSignKey(request.signKey) ? request.signKey : null;
         for (const other of [...rooms.values()]) {
           if (other.id !== room.id && other.state === 'pending' && (other.peer === room.peer || (room.deviceId && other.deviceId === room.deviceId))) await remove(other);
         }
@@ -266,7 +307,17 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       // Acting from the open page answers anything held back for it.
       if (opened(room, request) && request.method === 'POST') room.held = null;
       try {
-        reply = { id: request.id, ...await phoneRemoteRequest({ handle, local }, request) };
+        const route = phoneRemoteRoute(request.method, request.path, request.method === 'POST' ? request.body ?? {} : undefined);
+        const terminal = route?.level === 'terminal' ? (room.terminals ||= new Map()).get(String(request.body?.id || '')) : null;
+        if (route?.level === 'change' && !(room.signKey && await verifyChange(room.signKey, room.id, request))) reply = { id: request.id, status: 403, body: { error: room.signKey ? 'Face ID didn’t confirm this, so nothing changed. Try again.' : NEEDS_APP, faceId: Boolean(room.signKey) } };
+        else if (route?.level === 'terminal' && !(terminal && terminal.until > now())) reply = { id: request.id, status: 403, body: { error: 'Unlock this terminal with Face ID in the Codeshi app to type in it.', terminalLocked: true } };
+        else {
+          if (terminal) terminal.until = now() + TERMINAL_IDLE;
+          reply = { id: request.id, ...await phoneRemoteRequest({ handle, local }, request) };
+          // A terminal opened or unlocked with Face ID takes this phone's typing from now on.
+          const session = route && reply.status >= 200 && reply.status < 300 && /^\/api\/terminal\/(start|unlock)$/.test(new URL(route.path, 'http://phone.local').pathname) ? reply.body?.session?.id || reply.body?.id : null;
+          if (typeof session === 'string') (room.terminals ||= new Map()).set(session, { until: now() + TERMINAL_IDLE });
+        }
         const view = request.method === 'GET' && conversationRoute(request.path);
         if (view && request.transfer?.encoding === TRANSFER_ENCODING && reply.status === 200 && Array.isArray(reply.body?.messages)) {
           const base = token(16), encoded = encodeConversation(reply.body, view, request.transfer.base, room.conversation, base);
@@ -395,7 +446,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
           code: typeof entry.code === 'string' ? entry.code : '',
           state: 'active', expiresAt: entry.expiresAt, lastSeenAt: entry.lastSeenAt || null,
           approvedAt: entry.approvedAt || null, deviceId: entry.deviceId || null,
-          push: pushSubscription(entry.push), activeNow: false, requests: 0,
+          push: pushSubscription(entry.push), signKey: validSignKey(entry.signKey) ? entry.signKey : null, activeNow: false, requests: 0,
           seen: new Map((Array.isArray(entry.seen) ? entry.seen : []).filter(row => Array.isArray(row) && /^[a-f0-9]{32}$/.test(row[0]) && Number.isFinite(row[1]) && row[1] > now()).slice(0, 128)
             .map(([id, expiresAt]) => [id, { expiresAt, reply: null, restarted: true }])),
         });

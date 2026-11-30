@@ -16,6 +16,8 @@ import { PATH_CANDIDATES, folderRoots, processDirectory, resolvePrinted } from '
 const require = createRequire(import.meta.url);
 export const SCROLLBACK = 256 * 1024;
 const INPUT_LIMIT = 64 * 1024;
+// What one read for a phone carries at most, so it fits in an encrypted relay packet with room to spare.
+const PHONE_OUTPUT = 192 * 1024;
 // Shells one workspace keeps open at once, and panes in one tab.
 export const MAX_SESSIONS = 8, MAX_PANES = 2;
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
@@ -228,6 +230,14 @@ export class TerminalSessions {
 
   // A view gets the scrollback it has not seen, then live output. A view that fell further behind than the scrollback
   // keeps is reset and gets all of it.
+  // What a phone reads instead of the stream (#207): the output after an offset, or the scrollback when that offset is
+  // gone, so polling over the relay resumes where it left off.
+  readSince(projectId, id, since) {
+    const session = this.session(projectId, id), start = session.offset - session.scrollback.length;
+    const known = Number.isSafeInteger(since) && since >= start && since <= session.offset;
+    const data = known ? session.scrollback.slice(since - start) : session.scrollback;
+    return { reset: !known, data: data.length > PHONE_OUTPUT ? data.slice(-PHONE_OUTPUT) : data, offset: session.offset, session: this.view(session) };
+  }
   subscribe(projectId, id, since, listener) {
     const session = this.session(projectId, id), start = session.offset - session.scrollback.length;
     const known = Number.isSafeInteger(since) && since >= start && since <= session.offset;
@@ -320,11 +330,15 @@ export function createTerminalRoutes({ registry, body, json, cli = null, session
   return {
     sessions,
     async route({ req, res, url }) {
-      const match = /^\/api\/terminal(?:\/(start|input|resize|stop|stream|paths))?$/.exec(url.pathname);
+      const match = /^\/api\/terminal(?:\/(start|input|resize|stop|stream|paths|output|unlock))?$/.exec(url.pathname);
       if (!match) return false;
       const projectId = url.searchParams.get('projectId');
       if (!projectId) fail('Select a workspace first.');
       if (!match[1]) { if (req.method !== 'GET') fail('Use GET to read the terminal.', 405); json(res, 200, sessions.state(projectId)); return true; }
+      if (match[1] === 'output') {
+        if (req.method !== 'GET') fail('Use GET to read the terminal.', 405);
+        json(res, 200, sessions.readSince(projectId, url.searchParams.get('id'), url.searchParams.has('since') ? Number(url.searchParams.get('since')) : null)); return true;
+      }
       if (match[1] === 'stream') {
         if (req.method !== 'GET') fail('Use GET to follow the terminal.', 405);
         const since = Number(req.headers['last-event-id'] ?? url.searchParams.get('since'));
@@ -345,6 +359,9 @@ export function createTerminalRoutes({ registry, body, json, cli = null, session
         : match[1] === 'input' ? sessions.write(projectId, input.id, input.data)
         : match[1] === 'resize' ? sessions.resize(projectId, input.id, input)
         : match[1] === 'paths' ? await sessions.paths(projectId, input.id, input.paths)
+        // A phone asks for this, confirmed with Face ID, before it may type in a session it didn't open (#207). It only
+        // says the session is there; src/phone-remote.mjs keeps the permission.
+        : match[1] === 'unlock' ? { session: sessions.view(sessions.session(projectId, input.id)) }
         : await sessions.stop(projectId, input.id);
       json(res, match[1] === 'start' ? 201 : 200, value ?? { session: null }); return true;
     },

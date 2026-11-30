@@ -5,6 +5,8 @@ import path from 'node:path';
 export function ignoredPackagePaths({platform=process.platform,arch=process.arch}={}) {
   return [/\.code-workspace$/,/^\/\.data(?:\/|$)/,/^\/docs(?:\/|$)/,/^\/\.github(?:\/|$)/,/^\/dist(?:\/|$)/,/^\/output(?:\/|$)/,/^\/test(?:\/|$)/,/^\/evals(?:\/|$)/,/^\/scripts(?:\/|$)/,/^\/\.git(?:\/|$)/,/^\/sharing\/\.data(?:\/|$)/,/^\/sharing\/(?:test|deploy)(?:\/|$)/,/^\/install\.(?:sh|ps1)$/,
     /^\/remote\/(?:dist|test)(?:\/|$)/,
+    // The phone app and its push sender are built and released on their own (#207).
+    /^\/(?:mobile|push-service)(?:\/|$)/,
     // Icon sources and the brand kit are build inputs; the app only reads its PNG icons at run time.
     /^\/assets\/(?:brand|AppIcon\.icon)(?:\/|$)/,/^\/assets\/(?:Assets\.car|social-preview\.png|icon(?:-dark)?\.svg)$/,/^\/node_modules\/@anthropic-ai\/claude-agent-sdk-[^/]+(?:\/|$)/,
     new RegExp(`^/node_modules/node-pty/(?:prebuilds/(?!${platform}-${arch}(?:/|$))[^/]+|deps|third_party|src|scripts|typings|binding\\.gyp)(?:/|$)`),/^\/node_modules\/node-pty\/.*\.pdb$/,/^\/node_modules\/node-addon-api(?:\/|$)/,/^\/node_modules\/@xterm\/.*\.map$/,

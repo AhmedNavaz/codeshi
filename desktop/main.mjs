@@ -197,6 +197,8 @@ else {
       text=relay.getText();
       appearance.set(relay.getAppearancePreference());
       keepAwake=createKeepAwake({registry:relay.registry,blocker:powerSaveBlocker,enabled:relay.getKeepAwakePreference(),save:relay.setKeepAwakePreference,onChange:state=>{awake=state.enabled;sendAll('relay:keep-awake-changed',state);updateMenu();scheduleStatus();}});
+      // A paired phone can read and turn Keep awake on or off too (#207).
+      relay.setKeepAwakeControl(keepAwake);
       // The same port as last time when it is free: the page keeps its saved state (the last workspace, drafts), which the
       // browser stores per address. A taken port falls back to any free one.
       const portFile=path.join(app.getPath('userData'),'last-port.json');

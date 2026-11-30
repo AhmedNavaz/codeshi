@@ -748,3 +748,25 @@ test('the page gets its language as /locale.js, from Settings or else the browse
   await post(`${url}/api/preferences`, { language: 'system' });
   assert.equal((await locale('en-US')).language, 'en');
 });
+
+test('the computer’s status and Keep awake for a phone: Keep awake works once the desktop app hands it over (#207)', async t => {
+  const { parsePmset } = await import('../src/computer-status.mjs');
+  assert.deepEqual(parsePmset("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t82%; discharging; 4:31 remaining present: true\n"), { percent: 82, charging: false, charged: false, plugged: false });
+  assert.deepEqual(parsePmset("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t64%; charging; 1:02 remaining present: true\n"), { percent: 64, charging: true, charged: false, plugged: true });
+  assert.equal(parsePmset("Now drawing from 'AC Power'\n"), null, 'A Mac without a battery has none.');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-computer-'));
+  const app = createRelayServer({ workspace: root, dataRoot: path.join(root, 'data') });
+  t.after(async () => { await app.close({ force: true }); fs.rmSync(root, { recursive: true, force: true }); });
+  app.server.listen(0, '127.0.0.1'); await once(app.server, 'listening');
+  const base = `http://127.0.0.1:${app.server.address().port}`, headers = { 'X-AI-Relay': '1', 'Content-Type': 'application/json', Origin: base };
+  const computer = await (await fetch(`${base}/api/computer`, { headers })).json();
+  assert.equal(typeof computer.name, 'string'); assert.equal(computer.platform, process.platform); assert.ok(computer.uptime > 0);
+  assert.deepEqual(computer.keepAwake, { supported: false, enabled: false, active: false });
+  assert.equal((await fetch(`${base}/api/keep-awake`, { method: 'POST', headers, body: JSON.stringify({ enabled: true }) })).status, 409);
+  const set = [];
+  app.setKeepAwakeControl({ getState: () => ({ enabled: set.at(-1) === true, active: false, runningCount: 0, error: null }), setEnabled: value => { set.push(value); return { enabled: value, active: false, runningCount: 0, error: null }; } });
+  assert.equal((await fetch(`${base}/api/keep-awake`, { method: 'POST', headers, body: JSON.stringify({ enabled: 'yes' }) })).status, 400);
+  assert.deepEqual(await (await fetch(`${base}/api/keep-awake`, { method: 'POST', headers, body: JSON.stringify({ enabled: true }) })).json(), { supported: true, enabled: true, active: false, runningCount: 0, error: null });
+  assert.deepEqual(set, [true]);
+  assert.equal((await (await fetch(`${base}/api/keep-awake`, { headers })).json()).enabled, true);
+});
