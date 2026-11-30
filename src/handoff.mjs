@@ -4,7 +4,10 @@ import { continuationRequest } from './context.mjs';
 import { accountStatus, listModels, providerUsage } from './providers.mjs';
 import { usualWindowSpend } from './usage-watch.mjs';
 import '../public/routing.js';
-import { limitState, windowApplies } from './resume.mjs';
+import { limitState, modelPhrase, windowApplies } from './resume.mjs';
+import { AccountRegistry, EXISTING } from './account-registry.mjs';
+// A broker without accounts of its own (one made for a test, say) has only the ones already signed in on this computer.
+const NO_ACCOUNTS = new AccountRegistry();
 
 // Budget-aware handoff (#17). While a cloud run works, its agent's plan usage is checked. Past the threshold, the
 // person is offered a switch to another connected agent with room, showing the destination, its model, billing and
@@ -38,23 +41,58 @@ export const highest = (usage, model) => {
   const windows = (usage?.available && Array.isArray(usage.windows) ? usage.windows : []).filter(row => !row.disabled && Number.isFinite(row.usedPercent) && windowApplies(row, model));
   return windows.reduce((top, row) => !top || row.usedPercent > top.usedPercent ? row : top, null);
 };
+const modelOf = row => row?.id || row?.model || row?.value || null;
+// Whether two names are one model: a catalog id and what the agent reported running (opus and claude-opus-5), or an
+// id with its thinking level on the end (gemini-4-argon-high).
+export const sameModel = (a, b) => {
+  const x = String(a || '').toLowerCase(), y = String(b || '').toLowerCase();
+  return Boolean(x && y) && (x === y || x.includes(y) || y.includes(x));
+};
+// Prefer subscription allowance, then the most room.
+const rank = value => (value.billingSource === 'subscription' ? 0 : 2000) + (value.quota === 'ok' ? 1000 - value.spendability : 1000);
+const levelsOf = row => row?.supportedEffortLevels || row?.supportedReasoningEfforts?.map(level => level.reasoningEffort) || [];
+// How a move names where it goes from and to: the agents, both accounts when it stays on one agent's model (#186), or both
+// models when it stays on one account (#198).
+const accountOf = side => side?.account?.id || EXISTING;
+export const moveNames = (from, to) => from?.provider && from.provider === to?.provider
+  ? accountOf(from) !== accountOf(to)
+    ? { from: from.account?.name || names[from.provider], to: to.account?.name || names[to.provider] }
+    : { from: modelPhrase(from.provider, from.modelName || from.model), to: modelPhrase(to.provider, to.modelName || to.model) }
+  : { from: from?.account?.name || names[from?.provider] || from?.provider || 'The agent', to: to?.account?.name || names[to?.provider] || to?.provider || 'another agent' };
+// An account as an offer and a move carry it: its ID and sign-in, and the name the conversation uses.
+const accountSide = (registry, provider, account) => account ? { id: account.accountId, revision: account.revision, name: registry.displayName(provider, account.accountId) } : null;
 
 export class HandoffMonitor {
   constructor(broker, { usage = providerUsage, account = accountStatus, models = listModels, localCatalog = null, preferences = () => ({ threshold: 90, automatic: false }), firstCheckMs = HANDOFF_FIRST_CHECK_MS, checkMs = HANDOFF_CHECK_MS } = {}) {
     Object.assign(this, { broker, usage, account, models, localCatalog, preferences, firstCheckMs, checkMs });
     this.timers = new Map(); this.closed = false;
   }
+  get accounts() { return this.broker.accounts || NO_ACCOUNTS; }
+  // An account's current descriptor from a descriptor or an ID; the one new tasks use when none is given.
+  descriptorFor(provider, account = null) {
+    const id = typeof account === 'string' ? account : account?.accountId || null;
+    return this.accounts.descriptor(provider, id && this.accounts.get(provider, id) ? id : this.accounts.defaultId(provider));
+  }
 
-  // Other parallel tasks actively running on the same agent across workspace lanes (#12).
-  activeTasksOn(provider, excludeRunId = null) {
+  // Other parallel tasks actively running on the same agent across workspace lanes (#12). accountId: only those on that
+  // account, since another account's allowance is its own (#186).
+  activeTasksOn(provider, excludeRunId = null, accountId = null) {
     const root = this.broker.main || this.broker;
     let count = 0;
     for (const broker of [root, ...(root.tasks?.openLanes() || [])]) {
       const running = broker.running;
-      if (running && running.id !== excludeRunId && running.provider === provider && !running.local && !running.stopped) count++;
+      if (running && running.id !== excludeRunId && running.provider === provider && !running.local && !running.stopped && (!accountId || (running.account?.accountId || EXISTING) === accountId)) count++;
     }
     return count;
   }
+  // An agent's accounts that are on, the one new tasks use first, then the order they were added: the stable order a tie
+  // between two accounts with the same room is broken by (#186).
+  accountOrder(provider) {
+    const registry = this.accounts, first = registry.defaultId(provider);
+    return [registry.get(provider, first), ...registry.enabled(provider).filter(entry => entry.id !== first)].filter(entry => entry?.enabled);
+  }
+  // Whether an account check lets a task go there: installed, signed in, and kept apart from the agent's other accounts.
+  signedIn(status, { positive = false } = {}) { return Boolean(status?.installed) && (positive ? status.authenticated === true : status.authenticated !== false) && status.isolation !== 'failed' && status.isolation !== 'unsupported'; }
 
   async verifiedLocalFallback({ needs = null } = {}) {
     const query = this.localCatalog || this.broker.localCatalog;
@@ -84,7 +122,7 @@ export class HandoffMonitor {
   scope(c, run) { return createHash('sha256').update(JSON.stringify([run.id, this.broker.workspaceSignature, c.context, this.broker.execution.current(c, run.taskId)?.revision])).digest('hex'); }
 
   // A reading that can't be saved must never get in the way of a handoff.
-  observe(c, provider, usage) { try { this.broker.observeQuota(c, provider, usage); } catch (error) { console.error('Codeshi could not save a usage reading:', error.message); } }
+  observe(c, provider, usage, account = null) { try { this.broker.observeQuota(c, provider, usage, account); } catch (error) { console.error('Codeshi could not save a usage reading:', error.message); } }
 
   // In Flow a routed run hands off by its mode, with no separate setting (#107, #128): Saver moves the task on early,
   // Ultra holds the strongest model longest, and all three move without asking. Other runs use Settings.
@@ -94,10 +132,10 @@ export class HandoffMonitor {
     if (!allowed) return { ...this.preferences(), automatic: false };
     return mode && FLOW_HANDOFF[mode] ? { threshold: FLOW_HANDOFF[mode], automatic: true, mode } : this.preferences();
   }
-  async modelRows(provider, limitMs = 5000) {
+  async modelRows(provider, limitMs = 5000, account = null) {
     let timer;
     try {
-      const result = await Promise.race([this.models(provider, this.broker.usageOptions(provider)), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Model lookup timed out.')), limitMs); timer.unref?.(); })]);
+      const result = await Promise.race([this.models(provider, this.broker.usageOptions(provider, account)), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Model lookup timed out.')), limitMs); timer.unref?.(); })]);
       const rows = result?.models || result?.data || result || [];
       return Array.isArray(rows) ? rows : [];
     } finally { clearTimeout(timer); }
@@ -108,72 +146,210 @@ export class HandoffMonitor {
       ? run.mode !== 'read' && (this.broker.workspaces.length <= 1 || account.capabilities?.additionalDirectories === true)
       : this.broker.workspaces.length <= 6;
   }
+  // The model a run is using: what its agent reported, else what it was started with, else what its usage report says
+  // is the default. Null when nothing says, and then no other model of the agent is offered, so a task can't be moved
+  // back onto the model that stopped it.
+  modelInUse(c, run, usage = null) {
+    const record = c.activeRun?.id === run.id ? c.activeRun : c.lastRun?.id === run.id ? c.lastRun : null;
+    return record?.effectiveModel || run.model || (c.provider === run.provider ? c.model : null) || usage?.defaultModel || null;
+  }
+  // What sibling() and otherAccount() need to know about a run. model is what it is running, for its limits; startModel is
+  // what it was started with, which another account starts with too.
+  onRun(c, run) {
+    return { provider: run.provider, account: run.account || null, model: this.modelInUse(c, run), startModel: run.model ?? null, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, mode: run.mode, approvalPolicy: run.approvalPolicy, local: Boolean(run.local) };
+  }
+  // Models that reached a limit during this task, which aren't tried again on the same account: those it ran on, and the
+  // one it is on now. Another account's allowance for the same model is its own (#186).
+  usedUpModels(c, run, { includeCurrent = true } = {}) {
+    const current = includeCurrent ? this.modelInUse(c, run) : null;
+    return [...(run.limitModels || []), ...(current ? [{ provider: run.provider, model: current, account: run.account?.accountId || EXISTING }] : [])];
+  }
+  // The accounts that reached a limit during this task: those it ran on, and the one it is on now.
+  usedUpAccounts(run) { return [...(run.limitAccounts || []), ...(run.account ? [{ provider: run.provider, id: run.account.accountId }] : [])]; }
+
+  // Another account of the agent a task is on, keeping its model, effort, access and approvals (#186). Only an account that
+  // is on, signed in, kept apart from the others, and has room for the model by its own fresh reading; never one that
+  // reached a limit during this task, nor one the agent reports as the same person as one that did. The one with the most
+  // room goes first, and a tie goes to the account new tasks use, then the order they were added. automatic: a move
+  // without asking, which needs a subscription. fit: Flow's test of room for a usual continuation, before a limit.
+  async otherAccount(c, on, { threshold = 90, action = 'manual', automatic = false, exhausted = [], fit = null } = {}) {
+    const registry = this.accounts, provider = on.provider;
+    if (on.local || !registry.multiple(provider) || !this.broker.availableProviders().includes(provider)) return null;
+    const current = on.account?.accountId || EXISTING, model = on.startModel ?? null, routing = globalThis.relayRouting;
+    const spent = new Set([current, ...exhausted.filter(entry => entry.provider === provider).map(entry => entry.id)]);
+    const sameAs = new Set([...spent].map(id => registry.get(provider, id)?.identity).filter(Boolean));
+    if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort: on.effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider })) return null;
+    let best = null;
+    for (const entry of this.accountOrder(provider)) {
+      if (spent.has(entry.id) || entry.identity && sameAs.has(entry.identity)) continue;
+      const account = registry.descriptor(provider, entry.id), options = this.broker.usageOptions(provider, account);
+      let status = null, usage = null;
+      try { status = await this.account(provider, { ...options, workspace: this.broker.workspace }); } catch { continue; }
+      if (!this.signedIn(status, { positive: true }) || !this.supportsWorkspace(provider, status, on) || automatic && status.billingSource !== 'subscription') continue;
+      if (status.identity && sameAs.has(status.identity)) continue;
+      try { usage = await this.usage(provider, options); } catch { continue; }
+      this.observe(c, provider, usage, account);
+      const quota = routing.assessQuota(usage, on.model || model, { threshold });
+      if (quota.state !== 'ok' || fit && !fit(usage, account)) continue;
+      const room = routing.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100));
+      if (!best || room > best.room) best = { account, status, quota, room };
+    }
+    if (!best) return null;
+    return { provider, account: accountSide(registry, provider, best.account), model, ...(on.model ? { modelName: on.model } : {}), ...(on.effort ? { effort: on.effort } : {}), mode: on.mode, approvalPolicy: on.approvalPolicy,
+      billingSource: best.status.billingSource || 'unknown', usedPercent: best.quota.usedPercent, quota: best.quota.state, quotaEvidence: best.quota };
+  }
+
+  // Another model of the agent a task is on, with room in every limit that applies to it (#198): its own weekly window
+  // and the windows the agent's models share, read separately. Only rated models are offered, the one nearest the
+  // current model's size first, a smaller one before a bigger one, and never past the task's allowed models, pin or
+  // limits. Normal offers it before any other agent, since it keeps the agent, account and billing you chose.
+  // on: { provider, model, effort, execution, taskId, mode, approvalPolicy }; action is the policy action it runs under.
+  async sibling(c, on, { threshold = 90, usedUp = [], action = 'manual' } = {}) {
+    const provider = on.provider;
+    if (!on.model || on.local || !this.broker.availableProviders().includes(provider)) return null;
+    const options = this.broker.usageOptions(provider, on.account), routing = globalThis.relayRouting, sizes = ['light', 'standard', 'deep'], accountId = on.account?.accountId || EXISTING;
+    let usage = null, rows = [];
+    try { [usage, rows] = await Promise.all([this.usage(provider, options), this.modelRows(provider, 5000, on.account)]); } catch { return null; }
+    this.observe(c, provider, usage, on.account);
+    const current = rows.find(row => sameModel(modelOf(row), on.model)), size = routing.modelTier(current || { id: on.model });
+    const tierOf = row => sizes.indexOf(routing.modelTier(row));
+    const picks = rows.flatMap(row => {
+      const model = modelOf(row);
+      if (!model || model === 'default' || row.hidden || !routing.modelTier(row) || sameModel(model, on.model) || usedUp.some(entry => entry.provider === provider && (entry.account || EXISTING) === accountId && sameModel(model, entry.model))) return [];
+      const saved = c.efforts?.[provider]?.[model], effort = saved ?? (on.effort && levelsOf(row).includes(on.effort) ? on.effort : null);
+      if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider })) return [];
+      const quota = routing.assessQuota(usage, model, { threshold });
+      return quota.state === 'ok' ? [{ row, model, effort, quota }] : [];
+    });
+    if (!picks.length) return null;
+    const base = size ? sizes.indexOf(size) : null;
+    const rank = pick => [base === null ? 0 : Math.abs(tierOf(pick.row) - base), base !== null && tierOf(pick.row) > base ? 1 : 0, routing.modelRating(pick.row)?.ultra ? 1 : 0, pick.row.isDefault ? 0 : 1, -(routing.bindingWindow(pick.quota)?.spendability ?? 0)];
+    const order = (a, b) => { const at = a.findIndex((value, index) => value !== b[index]); return at < 0 ? 0 : a[at] - b[at]; };
+    const best = picks.map(pick => [rank(pick), pick]).sort(([a], [b]) => order(a, b))[0][1];
+    let account = null;
+    try { account = await this.account(provider, { ...options, workspace: this.broker.workspace }); } catch { return null; }
+    if (!this.signedIn(account)) return null;
+    return { provider, ...(on.account ? { account: accountSide(this.accounts, provider, this.descriptorFor(provider, on.account)) } : {}), model: best.model, modelName: best.row.displayName || best.row.name || best.model, ...(best.effort ? { effort: best.effort } : {}),
+      mode: on.mode, approvalPolicy: on.approvalPolicy, billingSource: account.billingSource || 'unknown', usedPercent: best.quota.usedPercent, quota: best.quota.state, quotaEvidence: best.quota };
+  }
+  // A model's name as its agent lists it, for what the conversation says about a move.
+  async modelName(provider, model, account = null) {
+    if (!model) return null;
+    try { const row = (await this.modelRows(provider, 1500, account)).find(item => sameModel(modelOf(item), model)); return row?.displayName || row?.name || model; } catch { return model; }
+  }
   // atLimit: the run already stopped at its limit, so moving costs no more than waiting and the destination needs only
   // to be under the line. Before the limit, it also needs room under the line for a usual run (#12).
-  async routedDestination(c, run, exclude, { atLimit = false } = {}) {
-    const candidates = [], { mode, threshold } = this.policy(run);
+  // usedUp: models that reached a limit during this task. The agent the task is on is a candidate too, with only its
+  // other models (#198), so routing weighs them against other agents by its usual rules.
+  // exhausted: accounts that reached a limit during this task (#186). Another account of the agent the task is on, with
+  // the same model, comes before any of that: it changes nothing but whose allowance is used.
+  async routedDestination(c, run, exclude, { atLimit = false, usedUp = this.usedUpModels(c, run), exhausted = this.usedUpAccounts(run) } = {}) {
+    const candidates = [], { mode, threshold } = this.policy(run), routing = globalThis.relayRouting;
+    if (!exclude.includes(run.provider)) {
+      const on = this.onRun(c, run), tier = run.routing?.tier || null;
+      const fit = atLimit ? null : (usage, account) => routing.handoffFit(usage, on.model, { mode, current: false, tier, usual: usualWindowSpend(c, run.provider, account), activeTasks: this.activeTasksOn(run.provider, run.id, account.accountId) }).fits;
+      const other = await this.otherAccount(c, on, { threshold, automatic: true, exhausted, fit });
+      if (other) {
+        const reason = String(run.routing?.reason || '').split(' · ').filter(part => part && !/^Moved to another account/.test(part)).concat(`Moved to another account at its limit`).join(' · ').slice(0, 300);
+        return { ...other, billingSource: 'subscription', ...(run.routing ? { routing: { ...run.routing, reason } } : {}) };
+      }
+    }
     // Continue the original task, rather than classifying the synthetic "continue" prompt as a new request.
     const request = c.messages.find(message => message.role === 'user' && message.text !== continuationRequest &&
       (message.runId === run.taskId || c.taskOfRun?.[message.runId] === run.taskId)) || c.messages.find(message => message.role === 'user' && message.runId === run.id);
-    const outcomes = globalThis.relayRouting.measuredOutcomes?.(c?.runs) || null;
+    const outcomes = routing.measuredOutcomes?.(c?.runs) || null;
     const neededSkills = this.broker.skills?.neededForTask?.(c, { text: request?.text || '', relation: 'continuation' }) || [];
     const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
-    for (const provider of this.broker.availableProviders().filter(value => value !== run.provider && !exclude.includes(value))) {
-      const options = this.broker.usageOptions(provider);
-      let account, usage, models;
+    // One row for each agent, bound to one account (#186): the task's own for its agent, whose other models it can move
+    // to, and for any other agent the account new tasks use while it has confirmed room, else the one with the most room.
+    const read = async (provider, account) => {
+      const options = this.broker.usageOptions(provider, account), own = provider === run.provider;
+      let status, usage, models;
       try {
-        account = await this.account(provider, { bin: options.bin, workspace: this.broker.workspace, googleRoot: this.broker.googleRoot });
+        status = await this.account(provider, { ...options, workspace: this.broker.workspace });
         // Automatic moves need subscription billing and a runtime that can see this workspace's folders.
-        if (!account?.installed || account.authenticated === false || account.billingSource !== 'subscription' ||
-          !this.supportsWorkspace(provider, account, run)) continue;
+        if (!this.signedIn(status) || status.billingSource !== 'subscription' || !this.supportsWorkspace(provider, status, run)) return null;
         usage = await this.usage(provider, options);
-        this.observe(c, provider, usage);
-        models = await this.modelRows(provider);
-      } catch { continue; }
+        this.observe(c, provider, usage, account);
+        models = await this.modelRows(provider, 5000, account);
+      } catch { return null; }
       const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model }) && !this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider });
-      const allowedModels = models.map(row => row.id || row.model || row.value).filter(id => id && allowed(id));
-      if (models.length ? !allowedModels.length : !allowed(null)) continue;
-      const usualSpend = usualWindowSpend(c, provider);
-      const activeTasks = this.activeTasksOn(provider, run.id);
+      // On the task's own agent, only a model that hasn't reached a limit during the task, and only once it's known which
+      // model the task is on.
+      const using = own ? this.modelInUse(c, run, usage) : null;
+      if (own && (!using || !models.length)) return null;
+      const fresh = id => !own || !sameModel(id, using) && !usedUp.some(entry => entry.provider === provider && (entry.account || EXISTING) === account.accountId && sameModel(id, entry.model));
+      const allowedModels = models.map(row => row.id || row.model || row.value).filter(id => id && allowed(id) && fresh(id));
+      if (models.length ? !allowedModels.length : !allowed(null)) return null;
+      const usualSpend = usualWindowSpend(c, provider, account);
+      const activeTasks = this.activeTasksOn(provider, run.id, account.accountId);
       const nativeSkills = this.broker.nativeSkillsFor?.(c, provider) ?? false;
       const unsupportedSkills = this.broker.skills?.unsupportedFor?.(c, provider, { native: nativeSkills }) || [];
-      candidates.push({ provider, models, billingSource: account.billingSource, usage, eligible: true, images: this.broker.imageConnection?.(c, provider, account), ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) });
+      const quota = routing.assessQuota(usage, null, { threshold });
+      return { provider, account, models, billingSource: status.billingSource, usage, eligible: true, images: this.broker.imageConnection?.(c, provider, status), ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}), room: quota.state === 'ok' ? routing.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100)) : -1 };
+    };
+    for (const provider of this.broker.availableProviders().filter(value => !exclude.includes(value) && (value !== run.provider || !run.local))) {
+      if (provider === run.provider) { const row = await read(provider, this.descriptorFor(provider, run.account)); if (row) candidates.push(row); continue; }
+      let pick = null;
+      for (const entry of this.accountOrder(provider)) {
+        const row = await read(provider, this.accounts.descriptor(provider, entry.id));
+        if (!row) continue;
+        if (row.room >= 0 && entry.id === this.accounts.defaultId(provider)) { pick = row; break; }
+        if (!pick || row.room > pick.room) pick = row;
+      }
+      if (pick) candidates.push(pick);
     }
     const savedAssessment = run.routing?.assessment?.tier ? run.routing.assessment : null;
     const tier = savedAssessment?.tier || run.routing?.tier;
-    const baseReason = savedAssessment?.reason || String(run.routing?.reason || '').split(' · ').find(part => part && !/^(Moved at a handoff|Lower model Tier|Best available|Low remaining|Room under|Fits before)/.test(part)) || '';
+    const baseReason = savedAssessment?.reason || String(run.routing?.reason || '').split(' · ').find(part => part && !/^(Moved at a handoff|Moved to another account|Lower model Tier|Best available|Low remaining|Room under|Fits before)/.test(part)) || '';
     const assessment = savedAssessment || (['light', 'standard', 'deep'].includes(tier) ? { tier, ...(run.effort ? { effort: run.effort } : {}), ...(baseReason ? { reason: baseReason } : {}) } : null);
-    const needs = globalThis.relayRouting.taskNeeds(request?.attachments, {
+    const needs = routing.taskNeeds(request?.attachments, {
       ...(contextTokens >= 4000 ? { contextTokens } : {}),
       ...(neededSkills.length ? { skills: neededSkills } : {}),
     });
-    const choice = globalThis.relayRouting.route({ text: request?.text || '', attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates, quotaThreshold: threshold });
+    const choice = routing.route({ text: request?.text || '', attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ account, room, ...row }) => row), quotaThreshold: threshold });
     if (choice.error || choice.quota.state !== 'ok' || !atLimit && !choice.handoffLine?.fits) return null;
-    const { quota, bindingWindow, handoffLine, alternatives, assessment: _choiceAssessment, ...routing } = choice;
-    if (savedAssessment?.id && savedAssessment?.source) routing.assessment = savedAssessment;
-    return { provider: choice.provider, model: choice.model, effort: choice.effort, routing, mode: run.mode, approvalPolicy: run.approvalPolicy,
+    const { quota, bindingWindow, handoffLine, alternatives, assessment: _choiceAssessment, ...chosen } = choice;
+    if (savedAssessment?.id && savedAssessment?.source) chosen.assessment = savedAssessment;
+    const account = candidates.find(row => row.provider === choice.provider)?.account || null;
+    return { provider: choice.provider, ...(account ? { account: accountSide(this.accounts, choice.provider, account) } : {}), model: choice.model, ...(choice.modelName ? { modelName: choice.modelName } : {}), effort: choice.effort, routing: chosen, mode: run.mode, approvalPolicy: run.approvalPolicy,
       billingSource: 'subscription', usedPercent: quota.usedPercent, quota: quota.state, quotaEvidence: quota };
   }
-  async destination(c, run, exclude = [], { atLimit = false } = {}) {
-    if (this.policy(run).mode) return this.routedDestination(c, run, exclude, { atLimit });
-    const threshold = this.policy(run).threshold;
+  async destination(c, run, exclude = [], { atLimit = false, usedUp = this.usedUpModels(c, run), exhausted = this.usedUpAccounts(run) } = {}) {
+    if (this.policy(run).mode) return this.routedDestination(c, run, exclude, { atLimit, usedUp, exhausted });
+    const threshold = this.policy(run).threshold, registry = this.accounts;
+    if (!exclude.includes(run.provider)) {
+      // Another account of the same agent, with the same model, comes first (#186): nothing changes but whose allowance
+      // is used. Then another model of the same account (#198): the agent, account and billing you chose stay the same.
+      const other = await this.otherAccount(c, this.onRun(c, run), { threshold, exhausted });
+      if (other) return other;
+      const sibling = await this.sibling(c, this.onRun(c, run), { threshold, usedUp });
+      if (sibling) return sibling;
+    }
     let best = null;
     for (const provider of this.broker.availableProviders().filter(value => value !== run.provider && !exclude.includes(value))) {
-      const model = c.models[provider] || null, effort = c.efforts?.[provider]?.[model || 'default'] ?? null, options = this.broker.usageOptions(provider);
+      const model = c.models[provider] || null, effort = c.efforts?.[provider]?.[model || 'default'] ?? null;
       // Never offer a move the task's limits would refuse: the old agent is stopped before the new one starts (#87).
       if (!this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider })) continue;
-      let usage = null; try { usage = await this.usage(provider, options); } catch {}
-      this.observe(c, provider, usage);
-      const assessment = assessQuota(usage, model, { threshold });
-      if (assessment.state === 'exhausted' || assessment.state === 'near') continue;
-      let account = null; try { account = await this.account(provider, { bin: options.bin, workspace: this.broker.workspace, googleRoot: this.broker.googleRoot }); } catch {}
-      if (!account?.installed || account.authenticated === false || !this.supportsWorkspace(provider, account, run)) continue;
-      const binding = globalThis.relayRouting.bindingWindow(assessment);
-      const spendability = binding ? binding.spendability : Math.max(0, 100 - (assessment.usedPercent ?? 100));
-      const candidate = { provider, model, ...(effort ? { effort } : {}), mode: run.mode, approvalPolicy: run.approvalPolicy, billingSource: account.billingSource || 'unknown', usedPercent: assessment.usedPercent, quota: assessment.state, quotaEvidence: assessment, spendability };
+      // Each of the agent's accounts is judged by its own reading (#186). The one new tasks use goes while it has room;
+      // otherwise the one with the most.
+      let pick = null;
+      for (const entry of this.accountOrder(provider)) {
+        const account = registry.descriptor(provider, entry.id), options = this.broker.usageOptions(provider, account);
+        let usage = null; try { usage = await this.usage(provider, options); } catch {}
+        this.observe(c, provider, usage, account);
+        const assessment = assessQuota(usage, model, { threshold });
+        if (assessment.state === 'exhausted' || assessment.state === 'near') continue;
+        let status = null; try { status = await this.account(provider, { ...options, workspace: this.broker.workspace }); } catch {}
+        if (!this.signedIn(status) || !this.supportsWorkspace(provider, status, run)) continue;
+        const binding = globalThis.relayRouting.bindingWindow(assessment);
+        const spendability = binding ? binding.spendability : Math.max(0, 100 - (assessment.usedPercent ?? 100));
+        const candidate = { provider, ...(registry.multiple(provider) || entry.id !== EXISTING ? { account: accountSide(registry, provider, account) } : {}), model, ...(effort ? { effort } : {}), mode: run.mode, approvalPolicy: run.approvalPolicy, billingSource: status.billingSource || 'unknown', usedPercent: assessment.usedPercent, quota: assessment.state, quotaEvidence: assessment, spendability };
+        if (assessment.state === 'ok' && entry.id === registry.defaultId(provider)) { pick = candidate; break; }
+        if (!pick || rank(candidate) < rank(pick)) pick = candidate;
+      }
       // Prefer subscription allowance, then the agent with the highest spendability.
-      const rank = value => (value.billingSource === 'subscription' ? 0 : 2000) + (value.quota === 'ok' ? 1000 - value.spendability : 1000);
-      if (!best || rank(candidate) < rank(best)) best = candidate;
+      if (pick && (!best || rank(pick) < rank(best))) best = pick;
     }
     if (best) delete best.spendability;
     return best;
@@ -183,10 +359,16 @@ export class HandoffMonitor {
     const to = await this.destination(c, run);
     if (!to || this.broker.running !== run || !this.broker.execution.allows(c, run.execution, { action: 'manual' })) return null;
     const request = c.messages.find(message => message.runId === run.id && message.role === 'user');
+    // A move to another model of the same agent names both models, and leaves queued prompts as you wrote them (#198). A
+    // move to another account of the agent names both accounts, and takes the prompts queued for this one (#186).
+    const sameAgent = to.provider === run.provider, sameAccount = (to.account?.id || EXISTING) === (run.account?.accountId || EXISTING), model = this.modelInUse(c, run);
+    const named = sameAgent && sameAccount ? { model, modelName: await this.modelName(run.provider, model, run.account) } : {};
+    if (sameAgent && sameAccount && !to.modelName) to.modelName = await this.modelName(to.provider, to.model, run.account);
+    const from = run.account && (this.accounts.multiple(run.provider) || run.account.accountId !== EXISTING) ? accountSide(this.accounts, run.provider, run.account) : null;
     return {
       id: randomUUID(), createdAt: new Date().toISOString(), runId: run.id, execution: run.execution, scope: this.scope(c, run),
-      from: { provider: run.provider, usedPercent: usedWindow.usedPercent, window: usedWindow.label || null, resetsAt: usedWindow.resetsAt || null },
-      to, task: taskLine(request?.text), queue: this.broker.queue.cover(c, run.provider, to),
+      from: { provider: run.provider, ...(from ? { account: from } : {}), ...named, usedPercent: usedWindow.usedPercent, window: usedWindow.label || null, resetsAt: usedWindow.resetsAt || null },
+      to, task: taskLine(request?.text), queue: !sameAgent ? this.broker.queue.cover(c, run.provider, to) : sameAccount ? null : this.broker.queue.coverAccount(c, run.provider, run.account?.accountId || EXISTING, to),
     };
   }
 
@@ -201,15 +383,15 @@ export class HandoffMonitor {
   async check(run) {
     const { c } = run, preferences = this.policy(run);
     if (this.closed || this.broker.running !== run || run.handoffDismissed || run.handoff || c.handoffOffer || !(preferences.threshold > 0)) return;
-    let usage = null; try { usage = await this.usage(run.provider, this.broker.usageOptions(run.provider)); } catch {}
-    this.observe(c, run.provider, usage);
+    let usage = null; try { usage = await this.usage(run.provider, this.broker.usageOptions(run.provider, run.account)); } catch {}
+    this.observe(c, run.provider, usage, run.account);
     // The model the run is really using, which is known once it starts even when the agent's default was left selected.
-    const model = c.activeRun?.effectiveModel || c.model || usage?.defaultModel;
+    const model = c.activeRun?.effectiveModel || run.model || c.model || usage?.defaultModel;
     const top = highest(usage, model);
     if (preferences.mode) {
       // A routed run moves by the same test that chose it (#12): kept while it fits under its mode's line, so a task
       // started past the line because no other agent fitted isn't moved at its first check.
-      const fit = globalThis.relayRouting.handoffFit(usage, model, { mode: preferences.mode, current: true, tier: run.routing?.tier || null, usual: usualWindowSpend(c, run.provider), activeTasks: this.activeTasksOn(run.provider, run.id) });
+      const fit = globalThis.relayRouting.handoffFit(usage, model, { mode: preferences.mode, current: true, tier: run.routing?.tier || null, usual: usualWindowSpend(c, run.provider, run.account), activeTasks: this.activeTasksOn(run.provider, run.id, run.account?.accountId || null) });
       if (!top || fit.fits || !['near', 'exhausted'].includes(fit.quota.state)) return;
     } else {
       const assessment = assessQuota(usage, model, { threshold: preferences.threshold, now: Date.now(), tier: run.routing?.tier || null });
@@ -234,14 +416,18 @@ export class HandoffMonitor {
     }
     c.handoffOffer = offer;
     this.broker.emit('update', { conversationId: c.id });
-    this.broker.emit('notify', { conversationId: c.id, kind: 'handoff', title: 'Usage limit is close', body: `${names[run.provider]} has used ${Math.round(top.usedPercent)}% of its limit. Hand off to ${names[offer.to.provider]}?` });
+    const { from: leaving, to: going } = moveNames(offer.from, offer.to);
+    this.broker.emit('notify', { conversationId: c.id, kind: 'handoff', title: 'Usage limit is close', body: `${leaving} has used ${Math.round(top.usedPercent)}% of its limit. ${offer.to.provider === offer.from.provider ? 'Switch' : 'Hand off'} to ${going}?` });
+  }
+  // The same account and sign-in an offer was made for: still here, on, and not signed in or out since (#186).
+  sameAccount(provider, side) { return !side || this.accounts.current({ provider, accountId: side.id, revision: side.revision });
   }
 
   missed(c, run, offer, top, failure) {
     run.handoffMisses = (run.handoffMisses || 0) + 1;
     if (run.handoffMisses < 2 || run.handoffMissNoted) return;
     run.handoffMissNoted = true;
-    const from = names[run.provider], to = names[offer.to.provider];
+    const { from, to } = moveNames(offer.from, offer.to);
     const why = failure.why || String(failure.message || 'the move could not be confirmed').replace(/[.\s]+$/, '').replace(/^\w/, letter => letter.toLowerCase());
     this.broker.message(c, 'system', `${from} has used ${Math.round(top.usedPercent)}% of its ${top.label ? `${top.label} ` : ''}limit. Codeshi tried to hand the task to ${to}, but ${why}. ${from} keeps working, and Codeshi tries again at each usage check.`);
   }
@@ -255,17 +441,17 @@ export class HandoffMonitor {
       const fresh = top && !(automatic && this.policy(run).mode) ? await this.offer(c, run, top) : null;
       throw Object.assign(new Error(`${reason} Review the updated offer before switching.`), { status: 409, offer: fresh, why });
     };
-    const to = names[offer.to.provider];
+    const sameAgent = offer.to.provider === offer.from.provider, sameAccount = (offer.to.account?.id || EXISTING) === (offer.from.account?.id || EXISTING), to = moveNames(offer.from, offer.to).to;
     if (!run || run.id !== offer.runId || run.c !== c) await stale('The task changed since this offer was made.', 'the task changed while the move was checked');
     if (automatic && run.automaticReview) throw Object.assign(new Error('This build has an approved reviewer. Choose a handoff explicitly to cancel that review sequence.'), { status: 409 });
     if (this.scope(c, run) !== offer.scope) await stale('The task, its folders or the saved project context changed since this offer was made.', 'the task, its folders or the saved project context changed while the move was checked');
     // The person agreed to the prompts they were shown.
     if (queueDigest !== undefined && queueDigest !== (offer.queue?.digest ?? null)) await stale('The queued prompts changed since this offer was made.');
     const current = await this.destination(c, run);
-    if (!current || current.provider !== offer.to.provider || current.model !== offer.to.model || (current.effort ?? null) !== (offer.to.effort ?? null) || current.mode !== offer.to.mode || current.approvalPolicy !== offer.to.approvalPolicy || current.billingSource !== offer.to.billingSource) await stale(`${to} is no longer available with the same settings.`, `${to} no longer had room, or the same model and access, when it was about to start`);
+    if (!current || current.provider !== offer.to.provider || (current.account?.id ?? null) !== (offer.to.account?.id ?? null) || (current.account?.revision ?? null) !== (offer.to.account?.revision ?? null) || !this.sameAccount(offer.to.provider, offer.to.account) || current.model !== offer.to.model || (current.effort ?? null) !== (offer.to.effort ?? null) || current.mode !== offer.to.mode || current.approvalPolicy !== offer.to.approvalPolicy || current.billingSource !== offer.to.billingSource) await stale(`${to} is no longer available with the same settings.`, `${to} no longer had room, or the same model and access, when it was about to start`);
     if (automatic && current.quota !== 'ok') await stale(`${to}'s current allowance could not be confirmed.`, `${to}'s allowance could not be confirmed when it was about to start`);
     if (current.quota !== offer.to.quota) await stale(`${to}'s allowance reading changed.`, `${to}'s allowance reading changed when it was about to start`);
-    if (offer.to.billingSource !== 'subscription' && (automatic || billingConfirmed !== true)) throw Object.assign(new Error(`${names[offer.to.provider]} is not billed to a subscription. Confirm its charges separately to hand off.`), { status: 409, offer, billingRequired: true });
+    if (offer.to.billingSource !== 'subscription' && (automatic || billingConfirmed !== true)) throw Object.assign(new Error(`${to} is not billed to a subscription. Confirm its charges separately to hand off.`), { status: 409, offer, billingRequired: true });
 
     this.broker.execution.assert(c, offer.execution, { action: automatic ? 'handoff' : 'manual', provider: offer.to.provider, model: offer.to.model, effort: offer.to.effort });
     run.handoff = offer;
@@ -275,10 +461,19 @@ export class HandoffMonitor {
       this.broker.stop(c.id);
       await run.done;
       this.broker.execution.assert(c, offer.execution, { action: automatic ? 'handoff' : 'manual' });
-      const queue = await this.moveQueue(c, offer.from.provider, offer.to, { covered: offer.queue?.items || [], billingConfirmed: queueBillingConfirmed === true, verifyExecution: () => this.broker.execution.assert(c, offer.execution, { action: automatic ? 'handoff' : 'manual' }) });
-      this.broker.message(c, 'system', `${names[offer.from.provider]} was close to its usage limit, so ${automatic ? 'Codeshi handed' : 'you handed'} the task to ${names[offer.to.provider]}.${this.queueNote(queue, offer.from.provider, offer.to.provider)}`);
-      const result = this.broker.start(c, { provider: offer.to.provider, model: offer.to.model, ...(offer.to.effort ? { effort: offer.to.effort } : {}), ...(offer.to.routing ? { routing: offer.to.routing } : {}), mode: offer.to.mode, approvalPolicy: offer.to.approvalPolicy, fresh: true, text: continuationRequest, billingConfirmed: offer.to.billingSource !== 'subscription' && billingConfirmed === true, requestId: `handoff-${offer.id}` }, { execution: offer.execution, executionAction: automatic ? 'handoff' : 'manual' });
-      if (automatic) this.broker.emit('notify', { conversationId: c.id, kind: 'started', title: `Handed off to ${names[offer.to.provider]}`, body: `${names[offer.from.provider]} was close to its usage limit, so the task continues with ${names[offer.to.provider]}.` });
+      // Checked again before the destination starts: an account signed out, turned off or removed meanwhile gets nothing.
+      if (!this.sameAccount(offer.to.provider, offer.to.account)) throw Object.assign(new Error(`${to} was signed in or out, turned off or removed while the task stopped, so nothing was started on it. Send again to continue.`), { status: 409 });
+      const verifyExecution = () => this.broker.execution.assert(c, offer.execution, { action: automatic ? 'handoff' : 'manual' });
+      // Queued prompts stay as they are on a move to another model: routed ones are routed again when they run. A move
+      // to another account takes the ones queued for the account it left (#186).
+      const queue = !sameAgent ? await this.moveQueue(c, offer.from.provider, offer.to, { covered: offer.queue?.items || [], billingConfirmed: queueBillingConfirmed === true, verifyExecution })
+        : sameAccount ? { moved: 0, changed: 0, stayed: 0 } : await this.moveQueueAccount(c, offer.from.provider, offer.from.account?.id || EXISTING, offer.to, { covered: offer.queue?.items || [], billingConfirmed: queueBillingConfirmed === true, verifyExecution });
+      const moved = moveNames(offer.from, offer.to);
+      this.broker.message(c, 'system', sameAgent
+        ? `${moved.from} was close to its usage limit, so ${automatic ? 'Codeshi moved' : 'you moved'} the task to ${moved.to}, which still has room.${sameAccount ? '' : this.queueNote(queue, moved.from, moved.to, { named: true })}`
+        : `${moved.from} was close to its usage limit, so ${automatic ? 'Codeshi handed' : 'you handed'} the task to ${moved.to}.${this.queueNote(queue, offer.from.provider, offer.to.provider)}`);
+      const result = this.broker.start(c, { provider: offer.to.provider, ...(offer.to.account ? { account: offer.to.account.id } : {}), model: offer.to.model, ...(offer.to.effort ? { effort: offer.to.effort } : {}), ...(offer.to.routing ? { routing: offer.to.routing } : {}), mode: offer.to.mode, approvalPolicy: offer.to.approvalPolicy, fresh: true, text: continuationRequest, billingConfirmed: offer.to.billingSource !== 'subscription' && billingConfirmed === true, requestId: `handoff-${offer.id}` }, { execution: offer.execution, executionAction: automatic ? 'handoff' : 'manual', ...(sameAgent && !sameAccount ? { limitAccounts: this.usedUpAccounts(run) } : {}) });
+      if (automatic) { const named = moveNames(offer.from, offer.to); this.broker.emit('notify', { conversationId: c.id, kind: 'started', title: `${sameAgent ? 'Moved' : 'Handed off'} to ${named.to}`, body: `${named.from} was close to its usage limit, so the task continues with ${named.to}.` }); }
       return result;
     } finally {
       if (c.limitSwitching === switching) c.limitSwitching = null;
@@ -308,21 +503,41 @@ export class HandoffMonitor {
     try { return await this.broker.queue.move(c, { from, to, choose, ...options }); }
     catch (error) { console.error('Codeshi could not move the queued prompts:', error.message); return { moved: 0, changed: 0, stayed: 0 }; }
   }
-  // What the conversation says about the move, so nothing about the queue changes silently.
-  queueNote({ moved, changed, stayed }, from, to) {
+  // Moves the prompts queued for one account to another account of the same agent (#186). A failure leaves each prompt where
+  // it was and the move goes on.
+  async moveQueueAccount(c, provider, from, to, options = {}) {
+    try { return await this.broker.queue.moveAccount(c, { provider, from, to, ...options }); }
+    catch (error) { console.error('Codeshi could not move the queued prompts:', error.message); return { moved: 0, changed: 0, stayed: 0 }; }
+  }
+  // What the conversation says about the move, so nothing about the queue changes silently. named: from and to are already
+  // names (two accounts), not agents.
+  queueNote({ moved, changed, stayed }, from, to, { named = false } = {}) {
+    const name = value => named ? value : names[value];
     const parts = [];
-    if (moved) parts.push(`${plural(moved, 'queued prompt')} moved to ${names[to]}.`);
-    if (changed) parts.push(`${plural(changed, 'queued prompt')} changed after the offer, so ${changed === 1 ? 'it stays' : 'they stay'} with ${names[from]}.`);
-    if (stayed) parts.push(`${plural(stayed, 'queued prompt')} ${stayed === 1 ? 'stays' : 'stay'} with ${names[from]}, because ${names[to]}'s charges weren't accepted for ${stayed === 1 ? 'it' : 'them'}.`);
+    if (moved) parts.push(`${plural(moved, 'queued prompt')} moved to ${name(to)}.`);
+    if (changed) parts.push(`${plural(changed, 'queued prompt')} changed after the offer, so ${changed === 1 ? 'it stays' : 'they stay'} with ${name(from)}.`);
+    if (stayed) parts.push(`${plural(stayed, 'queued prompt')} ${stayed === 1 ? 'stays' : 'stay'} with ${name(from)}, because ${name(to)}'s charges weren't accepted for ${stayed === 1 ? 'it' : 'them'}.`);
     return parts.length ? ` ${parts.join(' ')}` : '';
   }
   // Continue with another agent after a limit. Without a separate yes to charges, only a subscription agent takes the prompts.
   async followContinue(c, from, run) {
     if (!c.queue.some(item => item.provider === from)) return;
-    const account = await this.account(run.provider, { bin: this.broker.usageOptions(run.provider).bin, workspace: this.broker.workspace, googleRoot: this.broker.googleRoot }).catch(() => null);
-    const to = { provider: run.provider, model: c.models[run.provider] || null, billingSource: account?.billingSource || 'unknown' };
+    const account = await this.account(run.provider, { ...this.broker.usageOptions(run.provider, run.account), workspace: this.broker.workspace }).catch(() => null);
+    const to = { provider: run.provider, ...(run.account ? { account: accountSide(this.accounts, run.provider, run.account) } : {}), model: c.models[run.provider] || null, billingSource: account?.billingSource || 'unknown' };
     const queue = await this.moveQueue(c, from, to);
     const note = this.queueNote(queue, from, run.provider).trim();
+    if (note) this.broker.message(c, 'system', note);
+    this.broker.emit('update', { conversationId: c.id });
+  }
+
+  // Continue on another account of the same agent after a limit (#186): your own move, so the prompts queued for the account
+  // that ran out follow it, except one you chose that account for.
+  async followContinueAccount(c, from, run) {
+    if (!c.queue.some(item => item.provider === run.provider && (item.account || EXISTING) === from && !item.accountPinned && !item.routing)) return;
+    const status = await this.account(run.provider, { ...this.broker.usageOptions(run.provider, run.account), workspace: this.broker.workspace }).catch(() => null);
+    const to = { provider: run.provider, account: accountSide(this.accounts, run.provider, run.account), billingSource: status?.billingSource || 'unknown' };
+    const queue = await this.moveQueueAccount(c, run.provider, from, to);
+    const note = this.queueNote(queue, this.accounts.displayName(run.provider, from), to.account.name, { named: true }).trim();
     if (note) this.broker.message(c, 'system', note);
     this.broker.emit('update', { conversationId: c.id });
   }
@@ -335,19 +550,22 @@ export class HandoffMonitor {
     return automatic === true && threshold > 0 && !this.closed && !run.stopped && !run.handoff && !run.review && !run.orchestrate && !run.local && !run.automaticReview && !run.resume;
   }
 
-  // Connected agents billed to a subscription, the only ones a task goes to without asking.
-  async subscriptionAgents() {
-    const rows = await Promise.all(this.broker.availableProviders().map(async provider => {
-      const account = await this.account(provider, { bin: this.broker.usageOptions(provider).bin, workspace: this.broker.workspace, googleRoot: this.broker.googleRoot }).catch(() => null);
-      return account?.installed && account.authenticated !== false && account.billingSource === 'subscription' ? provider : null;
-    }));
+  // Connected accounts billed to a subscription, the only ones a task goes to without asking: each agent's that are on and
+  // signed in (#186), as { provider, id, revision }.
+  async subscriptionAccounts() {
+    const rows = await Promise.all(this.broker.availableProviders().flatMap(provider => this.accountOrder(provider).map(async entry => {
+      const account = this.accounts.descriptor(provider, entry.id);
+      const status = await this.account(provider, { ...this.broker.usageOptions(provider, account), workspace: this.broker.workspace }).catch(() => null);
+      return this.signedIn(status) && status.billingSource === 'subscription' ? { provider, id: account.accountId, revision: account.revision } : null;
+    })));
     return rows.filter(Boolean);
   }
+  async subscriptionAgents() { return [...new Set((await this.subscriptionAccounts()).map(row => row.provider))]; }
 
   // When the limit resets, in words for the conversation: from the stop itself, or else from the agent's plan usage.
   async resetsAt(c, run) {
     let at = run.limitResetsAt || null;
-    if (!at) { try { at = limitState(await this.usage(run.provider, this.broker.usageOptions(run.provider)), c.lastRun?.effectiveModel || c.model).resetsAt; } catch {} }
+    if (!at) { try { at = limitState(await this.usage(run.provider, this.broker.usageOptions(run.provider, run.account)), this.modelInUse(c, run) || c.lastRun?.effectiveModel || c.model).resetsAt; } catch {} }
     const time = at ? new Date(at) : null;
     return time && Number.isFinite(time.getTime()) ? time.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : null;
   }
@@ -357,24 +575,40 @@ export class HandoffMonitor {
   // tried again, so a task can't bounce between two agents whose usage isn't reported.
   async continueAfterLimit(c, run) {
     const done = result => { c.limitSwitching = null; this.broker.emit('update', { conversationId: c.id }); return result; };
-    const from = names[run.provider], tried = [...(run.limitChain || []), run.provider];
+    // The agent the task is on stays a candidate for its other models (#198) once it's known which model stopped: that
+    // model joins the ones that reached a limit during the task, and none of them is tried again.
+    // Another account of the agent comes first, with the same model (#186): the accounts that reached a limit during the
+    // task aren't tried again, so a task can't go round between two accounts at their limits.
+    const using = this.modelInUse(c, run), usedUp = this.usedUpModels(c, run), exhausted = this.usedUpAccounts(run);
+    const tried = [...new Set([...(run.limitChain || []), ...(using || this.accounts.multiple(run.provider) ? [] : [run.provider])])];
+    const leaving = run.account && (this.accounts.multiple(run.provider) || run.account.accountId !== EXISTING) ? accountSide(this.accounts, run.provider, run.account) : null;
     try {
-      const [to, resets] = await Promise.all([this.destination(c, run, tried, { atLimit: true }), this.resetsAt(c, run)]);
+      const [to, resets] = await Promise.all([this.destination(c, run, tried, { atLimit: true, usedUp, exhausted }), this.resetsAt(c, run)]);
+      const sameAgent = to?.provider === run.provider, sameAccount = sameAgent && (to.account?.id || EXISTING) === (run.account?.accountId || EXISTING);
+      const named = sameAgent ? moveNames({ provider: run.provider, ...(leaving ? { account: leaving } : {}), model: using, modelName: sameAccount ? await this.modelName(run.provider, using, run.account) : using }, { ...to, modelName: to.modelName || (sameAccount ? await this.modelName(to.provider, to.model, run.account) : to.model) }) : null;
+      const from = named?.from || leaving?.name || names[run.provider];
       const limit = `${from} reached its usage limit${resets ? `, which resets ${resets}` : ''}`;
       // The person may have sent something while this was being worked out; theirs goes ahead.
       if (this.closed || this.broker.running || c.lastRun?.id !== run.id || !this.broker.execution.allows(c, run.execution, { action: 'handoff' })) return done(true);
       if (to?.billingSource === 'subscription' && to.quota === 'ok') {
         // Queued prompts wait for the run that takes over, as after any handoff.
         run.handoff = { atLimit: true };
-        const queue = await this.moveQueue(c, run.provider, to, { verifyExecution: () => this.broker.execution.assert(c, run.execution, { action: 'handoff' }) });
+        // Queued prompts stay as they are on a move to another model; routed ones are routed again when they run. A move to
+        // another account takes the ones queued for the account that ran out (#186).
+        const verifyExecution = () => this.broker.execution.assert(c, run.execution, { action: 'handoff' });
+        const queue = !sameAgent ? await this.moveQueue(c, run.provider, to, { verifyExecution }) : sameAccount ? { moved: 0, changed: 0, stayed: 0 } : await this.moveQueueAccount(c, run.provider, run.account?.accountId || EXISTING, to, { verifyExecution });
         // The person may have sent something while the prompts moved; theirs still goes ahead.
         if (this.closed || this.broker.running || c.lastRun?.id !== run.id || !this.broker.execution.allows(c, run.execution, { action: 'handoff' })) return done(true);
-        this.broker.message(c, 'system', `${limit}, so Codeshi handed the task to ${names[to.provider]}.${this.queueNote(queue, run.provider, to.provider)}`);
-        this.broker.start(c, { provider: to.provider, model: to.model, ...(to.effort ? { effort: to.effort } : {}), ...(to.routing ? { routing: to.routing } : {}), mode: to.mode, approvalPolicy: to.approvalPolicy, fresh: true, text: continuationRequest, requestId: `limit-${run.id}` }, { limitChain: tried, execution: run.execution, executionAction: 'handoff' });
-        this.broker.emit('notify', { conversationId: c.id, kind: 'started', title: `Handed off to ${names[to.provider]}`, body: `${from} reached its usage limit, so the task continues with ${names[to.provider]}.` });
+        const going = named?.to || to.account?.name || names[to.provider];
+        this.broker.message(c, 'system', sameAgent ? `${limit}, so Codeshi moved the task to ${going}, which still has room.${sameAccount ? '' : this.queueNote(queue, from, going, { named: true })}` : `${limit}, so Codeshi handed the task to ${going}.${this.queueNote(queue, run.provider, to.provider)}`);
+        // An agent left for another isn't tried again during the task; one whose other model or account took over still can be.
+        const limitChain = sameAgent ? tried : [...new Set([...tried, run.provider])];
+        this.broker.start(c, { provider: to.provider, ...(to.account ? { account: to.account.id } : {}), model: to.model, ...(to.effort ? { effort: to.effort } : {}), ...(to.routing ? { routing: to.routing } : {}), mode: to.mode, approvalPolicy: to.approvalPolicy, fresh: true, text: continuationRequest, requestId: `limit-${run.id}` }, { limitChain, limitModels: usedUp, limitAccounts: exhausted, execution: run.execution, executionAction: 'handoff' });
+        this.broker.emit('notify', { conversationId: c.id, kind: 'started', title: `${sameAgent ? 'Moved' : 'Handed off'} to ${going}`, body: `${from} reached its usage limit, so the task continues with ${going}.` });
         return done(true);
       }
-      const [providers, localFallback] = await Promise.all([this.subscriptionAgents(), this.verifiedLocalFallback()]);
+      const [accounts, localFallback] = await Promise.all([this.subscriptionAccounts(), this.verifiedLocalFallback()]);
+      const providers = [...new Set(accounts.map(row => row.provider))];
       if (this.closed || this.broker.running || c.lastRun?.id !== run.id || !this.broker.execution.allows(c, run.execution, { action: 'handoff' })) return done(true);
       if (localFallback) c.localFallback = { ...localFallback, runId: run.id };
       if (!providers.length) {
@@ -385,9 +619,10 @@ export class HandoffMonitor {
         }
         return done(false);
       }
-      this.broker.resume.schedule(c, { providers, execution: run.execution, mode: run.mode, approvalPolicy: run.approvalPolicy, limited: providers, requireQuota: true, routing: run.routing || null });
+      this.broker.resume.schedule(c, { providers, accounts, execution: run.execution, mode: run.mode, approvalPolicy: run.approvalPolicy, limited: providers, requireQuota: true, routing: run.routing || null, usedUp });
       const localNote = localFallback ? ` A verified local model (${localFallback.models[0].name || localFallback.models[0].id || localFallback.models[0].model}) is also ready in Continue locally.` : '';
-      this.broker.message(c, 'system', `${limit}, and no other agent has confirmed room, so the task waits for a fresh allowance reading after a reset.${localNote}`);
+      const others = [this.accounts.multiple(run.provider) ? 'account' : null, using ? 'model' : null].filter(Boolean);
+      this.broker.message(c, 'system', `${limit}, and no other agent${others.length ? ` or ${others.join(' or ')}` : ''} has confirmed room, so the task waits for a fresh allowance reading after a reset.${localNote}`);
       this.broker.emit('notify', { conversationId: c.id, kind: 'waiting', title: 'Waiting for a reset', body: `${from} reached its usage limit and no other agent has room. Codeshi will continue when one does.` });
       return done(true);
     } catch (error) {
@@ -395,6 +630,21 @@ export class HandoffMonitor {
       console.error('Codeshi could not continue after a usage limit:', error.message);
       return done(false);
     }
+  }
+
+  // After a limit stops a run that doesn't move on by itself, as in Normal, Continue suggests another model of the same
+  // agent with room (#198). It's for that run only, and nothing starts until you choose it.
+  // Another account of the agent, with the same model, is suggested first (#186).
+  async suggestAfterLimit(c, run) {
+    if (this.closed || run.review || run.local || run.orchestrate) return null;
+    const using = this.modelInUse(c, run), on = this.onRun(c, run);
+    const to = await this.otherAccount(c, on, { threshold: 95, exhausted: this.usedUpAccounts(run) }).catch(() => null)
+      || (using ? await this.sibling(c, on, { threshold: 95, usedUp: this.usedUpModels(c, run) }).catch(() => null) : null);
+    if (this.closed || c.lastRun?.id !== run.id || this.broker.running?.c === c) return null;
+    const moving = to && (to.account?.id || EXISTING) !== (run.account?.accountId || EXISTING);
+    c.limitSuggestion = to ? { runId: run.id, provider: to.provider, ...(moving ? { account: to.account } : {}), model: to.model, modelName: moving ? null : to.modelName, effort: to.effort ?? null, billingSource: to.billingSource, from: { model: using, modelName: await this.modelName(run.provider, using, run.account), ...(moving && run.account ? { account: accountSide(this.accounts, run.provider, run.account) } : {}) } } : null;
+    this.broker.emit('update', { conversationId: c.id });
+    return c.limitSuggestion;
   }
 
   dismiss(c, offerId) {

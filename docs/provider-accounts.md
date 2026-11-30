@@ -1,6 +1,6 @@
 # Multiple provider accounts and quota aware continuation
 
-Design proposal for [#186](https://github.com/AhmedNavaz/codeshi/issues/186). This describes proposed behavior and implementation requirements; multi-account support is not implemented by this change.
+Design for [#186](https://github.com/AhmedNavaz/codeshi/issues/186). It shipped in [1.1.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.1.0), covered by tests with stand-in agents; [Implementation status](#implementation-status) at the end says what was built, how it reads this design, and what is still unverified.
 
 ## Proposed behavior
 
@@ -103,3 +103,19 @@ Write regression tests against current upstream with fake providers and temporar
 - Current Codeshi `src/antigravity.mjs` sets `GEMINI_HOME` under the Google root and removes competing API credential variables. Its runtime/profile separation needs to be made explicit for multiple accounts.
 
 These observations establish the design constraints; supported-version checks and credential-isolation tests are implementation acceptance criteria, not completed verification.
+
+## Implementation status
+
+Shipped in 1.1.0, covered by automated tests with stand-in agents and temporary profiles. No real sign-in, real account or real model was used.
+
+**Where it is.** `src/account-registry.mjs` keeps the registry in `accounts.json` beside `projects.json`. It holds opaque IDs, names, on or off, the account for new tasks, revisions, the identity hash, and which accounts are in use. `src/account-environment.mjs` builds each added account's environment. `src/account-routes.mjs` serves `/api/accounts` and the `?account=` form of `/api/providers/<agent>/…`. `public/accounts.js` keeps the app's side, and Settings, the model menu, offers, Continue, waits, run details, the phone and the terminal show it. `src/providers.mjs`, `src/provider-worker.mjs`, `src/cli-probe.mjs`, `src/antigravity.mjs`, `src/broker.mjs`, `src/handoff.mjs`, `src/resume.mjs`, `src/prompt-queue.mjs`, `src/routing-assessment.mjs`, `src/run-checks.mjs` and `src/usage-watch.mjs` take an account descriptor. Task and Plan lanes share the registry.
+
+**How this design was read.**
+
+- *Isolation is checked by behaviour, not by version.* Before an added account's first sign-in, its agent must report it signed out with the empty profile. Claude Code must also report the profile folder it was given as its config folder. Anything else is an isolation failure, and the account isn't kept. On this Mac, Claude Code 2.1.312 and Codex 0.165.0 both pass with an empty profile. That Codex is older than the 0.167.2 cited below, so the check stands in for the version requirement.
+- *Identity.* Codex and Claude report an email and Google's Antigravity connection doesn't. Only a hash of it is kept, never the email. A different person seen later advances the revision. Accounts with the same identity are marked as sharing limits and aren't tried again in a chain that one of them ended. An account without a reported identity, such as Google's, is judged only by its own fresh reading. Automatic moves already require one.
+- *The account a message uses.* It is the one chosen in the model menu for that conversation, else the one the conversation is on, else **Use for new tasks**. A conversation keeps its account when **Use for new tasks** changes.
+- *Readings* of the existing account stay under the agent's name; an added account's are kept under `<agent>@<id>`. Old usage history reads as the existing account's.
+- *Run records* carry `account: { id, revision }` on the submission and `account`/`accountRevision` on the session record. The live run keeps them as `accountId`/`accountRevision`, since its `account` field already holds the agent's sign-in status. Journals without them are the existing account's.
+
+**Still to check.** Real sign-ins and sign-outs of a second Claude, Codex and Google account. That includes Claude's macOS keychain entry for an added folder, and whether Antigravity reports an email. A real move between two accounts near and at a limit. Windows, where none of this has been tried. Task drafts started from the task bar use the lane's own account choice: the conversation's, else **Use for new tasks**. They take no account chosen in the model menu.

@@ -133,6 +133,8 @@ test('phone pairing requires a one-use code and desktop approval; credentials ne
   assert.equal(JSON.stringify(f.access.status()).includes(paired.cookie.split('=')[1]), false, 'Desktop device lists omit session credentials.');
   assert.equal((await fetch(`${f.url}/api/phone`, { headers: { Cookie: paired.cookie } })).status, 403);
   assert.equal((await post(`${f.url}/api/phone`, { action: 'invite' }, { Cookie: paired.cookie })).status, 403);
+  // Accounts are managed on the computer (#186).
+  for (const route of ['/api/accounts/codex', '/api/accounts/codex/a0123456789abcdef/remove', '/api/providers/claude/disconnect', '/api/providers/codex/connect?account=a0123456789abcdef']) assert.equal((await post(`${f.url}${route}`, {}, { Cookie: paired.cookie })).status, 403, route);
   assert.deepEqual(await (await fetch(`${f.url}/api/voice`, { headers: { Cookie: paired.cookie } })).json(), { supported: false });
   assert.equal((await post(`${f.url}/api/voice/start`, {}, { Cookie: paired.cookie })).status, 403, 'A phone must not turn on the computer microphone.');
   assert.equal(f.calls.length, 1);

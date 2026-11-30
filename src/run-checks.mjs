@@ -134,17 +134,18 @@ export class RunChecks {
       if (provider === 'gemini' && isAntigravityACP(options.bin)) continue;
       let account, usage, models;
       try {
-        account = await this.broker.handoff.account(provider, { bin: options.bin, workspace: this.broker.workspace, googleRoot: this.broker.googleRoot });
-        if (!account?.installed || account.authenticated === false || account.billingSource !== 'subscription') continue;
+        // The account a run on this agent would use (#186): its sign-in, usage and models are read as one.
+        account = await this.broker.handoff.account(provider, { ...options, workspace: this.broker.workspace });
+        if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.billingSource !== 'subscription') continue;
         usage = await this.usage(provider, options);
-        this.broker.observeQuota(c, provider, usage);
-        models = await this.broker.handoff.modelRows(provider);
+        this.broker.observeQuota(c, provider, usage, options.account);
+        models = await this.broker.handoff.modelRows(provider, 5000, options.account);
       } catch { continue; }
       const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'review', provider, model }) && !this.broker.budget.refusal(c, { task: { id: taskId, relation: 'review' }, provider, model, previousProvider: run.provider });
       const allowedModels = models.map(row => row.id || row.model || row.value).filter(id => id && allowed(id));
       if (models.length ? !allowedModels.length : !allowed(null)) continue;
-      const usualSpend = usualWindowSpend(c, provider);
-      const activeTasks = this.broker.handoff?.activeTasksOn?.(provider, run.id) || 0;
+      const usualSpend = usualWindowSpend(c, provider, options.account);
+      const activeTasks = this.broker.handoff?.activeTasksOn?.(provider, run.id, options.account?.accountId || null) || 0;
       candidates.push({ provider, models, billingSource: 'subscription', usage, eligible: true, ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}) });
     }
     if (!candidates.length || this.closed || this.broker.running || c.lastRun?.id !== run.id) return false;
@@ -224,9 +225,11 @@ export class RunChecks {
   // left would expire unused, so the retry goes ahead as a running task would stay (#153).
   async limited(c, run, step) {
     let usage = null;
-    try { usage = await this.usage(step.provider, this.broker.usageOptions(step.provider)); } catch { return `${names[step.provider]}'s allowance could not be checked`; }
+    // The account the retry would run on: the task's own for its agent (#186).
+    const account = step.provider === run.provider ? run.account || null : null;
+    try { usage = await this.usage(step.provider, this.broker.usageOptions(step.provider, account)); } catch { return `${names[step.provider]}'s allowance could not be checked`; }
     const routing = globalThis.relayRouting, mode = routing.normalizeMode(run.routing.mode);
-    const fit = routing.handoffFit(usage, step.model, { mode, current: step.provider === run.provider, tier: step.tier || run.routing.tier || null, usual: usualWindowSpend(c, step.provider), activeTasks: this.broker.handoff?.activeTasksOn?.(step.provider, run.id) || 0 });
+    const fit = routing.handoffFit(usage, step.model, { mode, current: step.provider === run.provider, tier: step.tier || run.routing.tier || null, usual: usualWindowSpend(c, step.provider, account), activeTasks: this.broker.handoff?.activeTasksOn?.(step.provider, run.id) || 0 });
     if (fit.fits) return null;
     const quota = fit.quota;
     if (quota.state === 'unknown' || quota.state === 'stale') return `${names[step.provider]}'s allowance is ${quota.state}`;

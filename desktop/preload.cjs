@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld('relayDesktop', Object.freeze({
     return () => ipcRenderer.removeListener('relay:menu-command', listener);
   },
   // Try it in Settings › Alerts: the real banner, Dock badge and bounce for one moment ('attention', 'finished' or
-  // 'stopped'), and the pill under the menu bar with an example line.
+  // 'stopped'), and the status pill where it goes, with an example line.
   tryAlert: moment => ipcRenderer.invoke('relay:alert:try', { moment }),
   tryPill: () => ipcRenderer.invoke('relay:pill:try'),
   setMenuState: state => ipcRenderer.send('relay:menu-state', state),
@@ -55,6 +55,9 @@ contextBridge.exposeInMainWorld('relayDesktop', Object.freeze({
   // is picked there comes back here. closePreviews closes a workspace's windows showing the given addresses.
   openPreview: input => ipcRenderer.invoke('relay:preview:open', input),
   closePreviews: input => ipcRenderer.invoke('relay:preview:close', input),
+  // Show in Finder (File Explorer on Windows) for a file of the workspace a terminal printed (#161): { projectId,
+  // folderId, relative }. The app checks it is inside that folder.
+  revealFile: input => ipcRenderer.invoke('relay:reveal-file', input),
   // Workspaces in windows of their own (#203). claimWorkspace({ projectId, initial }) asks before this window shows a
   // workspace and answers { elsewhere: true } when another window shows it, which then comes forward instead.
   claimWorkspace: input => ipcRenderer.invoke('relay:window:claim', input),

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ME98Vd/3WYyLHRtulDJ5pSzCTvgk/M4ya+R4tG4aHwU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-MKXmBovDrp4nuiNpuiAJ+FY2CF5QHxAdt3nCydwXe3c='">
 <title>Codeshi alert</title>
 <style>
   /* Codeshi's Paper and Ink colours (public/editor-theme.css), with the seal's vermilion for the mark. */
@@ -27,16 +27,19 @@
   #dismiss { flex: none; width: 26px; height: 26px; border: 0; border-radius: 13px; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
   #dismiss:hover, #open:hover strong { color: var(--text); }
   #dismiss:hover { background: var(--hover); }
-  @media (prefers-reduced-motion: no-preference) { #alert:not([hidden]):not([data-kind="progress"]) { animation: drop .18s ease-out; } @keyframes drop { from { transform: translateY(-6px); opacity: 0; } } }
-  /* Progress while agents work (#75): a quieter, one-line pill that may stay on screen for a long time, so it has no
-     blur to redraw, and a plain dot on its シ. */
-  [data-kind="progress"]#alert { min-height: 38px; padding: 3px 4px 3px 12px; border-radius: 19px; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 3px 12px rgba(0, 0, 0, .14); }
-  [data-kind="progress"] #open { gap: 8px; }
-  [data-kind="progress"] .mark, [data-kind="progress"] .mark-shi { width: 18px; height: 18px; }
-  [data-kind="progress"] .text { display: flex; align-items: baseline; gap: 8px; }
-  [data-kind="progress"] strong { flex: 0 1 auto; font-weight: 500; }
-  [data-kind="progress"] span.body { flex: 0 3 auto; min-width: 72px; }
-  [data-kind="progress"] #dismiss { width: 24px; height: 24px; border-radius: 12px; }
+  @media (prefers-reduced-motion: no-preference) { #alert:not([hidden]):not([data-pill]) { animation: drop .18s ease-out; } @keyframes drop { from { transform: translateY(-6px); opacity: 0; } } }
+  /* The status pill (#75, #156): a quieter, one-line pill that may stay on screen for a long time, so it has no blur
+     to redraw, and a plain dot on its シ, in the attention colour when something needs you. It can be dragged. */
+  [data-pill]#alert { min-height: 38px; padding: 3px 4px 3px 12px; border-radius: 19px; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 3px 12px rgba(0, 0, 0, .14); }
+  [data-pill] #open { gap: 8px; }
+  [data-pill] .mark, [data-pill] .mark-shi { width: 18px; height: 18px; }
+  [data-pill] .text { display: flex; align-items: baseline; gap: 8px; }
+  [data-pill] strong { flex: 0 1 auto; font-weight: 500; }
+  [data-pill][data-kind="attention"] strong { font-weight: 600; }
+  [data-pill] span.body { flex: 0 3 auto; min-width: 72px; }
+  [data-pill] #dismiss { width: 24px; height: 24px; border-radius: 12px; }
+  [data-kind="attention"] .mark::after { background: var(--attention); }
+  .dragging #open, .dragging #open:hover strong { cursor: grabbing; color: inherit; }
 </style>
 </head>
 <body>
@@ -45,25 +48,52 @@
   <button id="dismiss" type="button" aria-label="Dismiss" title="Dismiss">×</button>
 </div>
 <script>
-  const alert = document.getElementById('alert');
+  const alert = document.getElementById('alert'), openButton = document.getElementById('open'), dismiss = document.getElementById('dismiss');
+  let pill = false;
   window.relayOverlay.onAlert(value => {
-    const progress = value.kind === 'progress';
+    pill = value.pill === true;
     alert.dataset.kind = value.kind || '';
-    // Progress changes often and is routine, so it is never announced; an alert is.
-    if (progress) alert.removeAttribute('role'); else alert.setAttribute('role', 'alert');
+    if (pill) alert.dataset.pill = ''; else delete alert.dataset.pill;
+    // The pill changes often and is routine, so it is never announced; an alert is.
+    if (pill) alert.removeAttribute('role'); else alert.setAttribute('role', 'alert');
     document.getElementById('title').textContent = value.projectName ? `${value.title} · ${value.projectName}` : value.title;
     document.getElementById('body').textContent = value.body || (value.kind === 'approval' ? 'Open Codeshi to review the request.' : '');
-    document.getElementById('open').setAttribute('aria-label', progress ? `${value.title}${value.body ? `, ${value.body}` : ''}. Open in Codeshi.` : `${value.title}${value.projectName ? ` in ${value.projectName}` : ''}. Open in Codeshi.`);
+    openButton.setAttribute('aria-label', pill ? `${value.title}${value.body ? `, ${value.body}` : ''}. Open in Codeshi.` : `${value.title}${value.projectName ? ` in ${value.projectName}` : ''}. Open in Codeshi.`);
     alert.hidden = false;
   });
-  // A press in the panel can bring Codeshi forward, which takes the panel away before the click completes. So the
+  // A press in the alert panel can bring Codeshi forward, which takes the panel away before the click completes. So the
   // press itself acts; the click that may follow it is ignored, and a click with no press (a screen reader's) acts.
-  let pressed = 0;
-  for (const [id, act] of [['open', () => window.relayOverlay.open()], ['dismiss', () => window.relayOverlay.dismiss()]]) {
-    const button = document.getElementById(id);
-    button.addEventListener('pointerdown', event => { if (event.button !== 0) return; pressed = Date.now(); act(); });
-    button.addEventListener('click', () => { if (Date.now() - pressed > 1000) act(); });
-  }
+  // The pill is held while it is pressed: moved, it is dragged and stays where it is let go; let go in place, it opens.
+  let pressed = 0, drag = null, frame = 0;
+  const move = () => { frame = 0; if (drag?.moved) window.relayOverlay.move(drag.dx, drag.dy); };
+  openButton.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    pressed = Date.now();
+    if (!pill) { window.relayOverlay.open(); return; }
+    drag = { id: event.pointerId, x: event.screenX, y: event.screenY, dx: 0, dy: 0, moved: false };
+    try { openButton.setPointerCapture(event.pointerId); } catch { /* It still opens on release. */ }
+    window.relayOverlay.press();
+  });
+  openButton.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag.dx = event.screenX - drag.x; drag.dy = event.screenY - drag.y;
+    if (!drag.moved && Math.hypot(drag.dx, drag.dy) < 4) return;
+    drag.moved = true; alert.classList.add('dragging');
+    if (!frame) frame = requestAnimationFrame(move);
+  });
+  const end = (event, cancelled) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const { moved, dx, dy } = drag;
+    drag = null; pressed = Date.now(); alert.classList.remove('dragging');
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    if (moved) window.relayOverlay.place(dx, dy); else if (cancelled) window.relayOverlay.release(); else window.relayOverlay.open();
+  };
+  openButton.addEventListener('pointerup', event => end(event, false));
+  openButton.addEventListener('pointercancel', event => end(event, true));
+  openButton.addEventListener('lostpointercapture', event => end(event, true));
+  openButton.addEventListener('click', () => { if (Date.now() - pressed > 1000) window.relayOverlay.open(); });
+  dismiss.addEventListener('pointerdown', event => { if (event.button !== 0) return; pressed = Date.now(); window.relayOverlay.dismiss(); });
+  dismiss.addEventListener('click', () => { if (Date.now() - pressed > 1000) window.relayOverlay.dismiss(); });
 </script>
 </body>
 </html>

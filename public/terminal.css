@@ -18,6 +18,23 @@
 .terminal-menu-path { overflow: hidden; color: var(--faint); font: 11px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .terminal-capture::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--terminal-capture-icon) center / contain no-repeat; mask: var(--terminal-capture-icon) center / contain no-repeat; }
 .terminal-menu.terminal-context { position: fixed; top: 0; right: auto; left: 0; min-width: 190px; }
+/* A link or file path's menu (#161): the whole address or path, wrapped, then what can be done with it and each
+   item's shortcut. */
+.terminal-menu.terminal-link-menu { position: fixed; top: 0; right: auto; left: 0; z-index: 60; min-width: 250px; max-width: min(440px, calc(100vw - 8px)); }
+.terminal-link-head { display: flex; align-items: flex-start; gap: 4px; margin: 0 0 4px; padding: 4px 2px 6px 9px; border-bottom: 1px solid var(--border); }
+.terminal-link-target { flex: 1; min-width: 0; max-height: 6.2em; overflow: auto; padding-top: 2px; color: var(--text-strong); font: 11.5px/1.45 var(--mono); overflow-wrap: anywhere; user-select: text; }
+.terminal-link-copy { flex: none; width: 22px; height: 22px; }
+.terminal-link-copy::before { content: ""; width: 13px; height: 13px; background: currentColor; -webkit-mask: var(--icon-copy) center / contain no-repeat; mask: var(--icon-copy) center / contain no-repeat; }
+.terminal-link-copy:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+.terminal-link-action { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.terminal-link-icon { flex: none; width: 14px; height: 14px; background: var(--muted); -webkit-mask: var(--terminal-link-icon) center / contain no-repeat; mask: var(--terminal-link-icon) center / contain no-repeat; }
+.terminal-link-icon[data-icon="globe"] { --terminal-link-icon: var(--icon-globe); }
+.terminal-link-icon[data-icon="window"] { --terminal-link-icon: var(--icon-window); }
+.terminal-link-icon[data-icon="file"] { --terminal-link-icon: var(--icon-file); }
+.terminal-link-icon[data-icon="folder"] { --terminal-link-icon: var(--icon-folder); }
+.terminal-link-icon[data-icon="copy"] { --terminal-link-icon: var(--icon-copy); }
+.terminal-link-action:hover .terminal-link-icon, .terminal-link-action:focus-visible .terminal-link-icon { background: var(--text); }
+.terminal-link-keys { margin-left: auto; padding-left: 18px; color: var(--faint); font: 11px var(--font); white-space: nowrap; }
 .terminal-split::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--terminal-split-icon) center / contain no-repeat; mask: var(--terminal-split-icon) center / contain no-repeat; }
 .terminal-restart { height: 24px; margin-right: 4px; background: var(--accent); color: var(--on-accent); }
 .terminal-restart:hover:enabled { background: var(--accent-strong); }

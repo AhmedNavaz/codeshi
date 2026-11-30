@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { commandEnvironment } from './resolve-binary.mjs';
+import { PATH_CANDIDATES, folderRoots, processDirectory, resolvePrinted } from './terminal-paths.mjs';
 
 // The workspace terminal (#7, #70): interactive shells in pseudo-terminals from node-pty, each started in an attached
 // folder. A workspace keeps several: each opens as a tab of its own, or as the second pane of a tab split side by side
@@ -87,8 +88,8 @@ export function windowsCliLaunch({ file, args = [], env = {} }, shellEnv = proce
 }
 
 export class TerminalSessions {
-  constructor({ registry, pty = null, shell = loginShell(), stopGrace = 1500, tree = processTree, flushMs = 8, platform = process.platform, endTree = endProcessTree, cli = null } = {}) {
-    this.registry = registry; this.ptyImpl = pty; this.shell = shell; this.stopGrace = stopGrace; this.tree = tree; this.flushMs = flushMs; this.platform = platform; this.endTree = endTree; this.cli = cli;
+  constructor({ registry, pty = null, shell = loginShell(), stopGrace = 1500, tree = processTree, flushMs = 8, platform = process.platform, endTree = endProcessTree, cli = null, directoryOf = processDirectory } = {}) {
+    this.registry = registry; this.ptyImpl = pty; this.shell = shell; this.stopGrace = stopGrace; this.tree = tree; this.flushMs = flushMs; this.platform = platform; this.endTree = endTree; this.cli = cli; this.directoryOf = directoryOf;
     // Every session, by its own id; each knows its workspace, its tab and its place in that tab.
     // Tabs keep the order they opened in, counted rather than timed so two opened at once keep theirs.
     this.sessions = new Map(); this.closing = false; this.opened = 0;
@@ -236,6 +237,24 @@ export class TerminalSessions {
     return () => session.listeners.delete(listener);
   }
 
+  // Which of the paths a session printed are files of its workspace (#161), each answered in place: its folder, its
+  // place there and its full path, or null. The shell's own folder comes before the workspace's other folders.
+  async paths(projectId, id, list) {
+    const session = this.session(projectId, id), project = this.registry.get(projectId);
+    if (!Array.isArray(list)) fail('Send the paths to check as a list.');
+    const roots = folderRoots(project), own = roots.find(item => item.folder.id === session.folderId)?.root;
+    const here = session.kind === 'shell' && session.status === 'running' ? await this.directory(session) : null;
+    const bases = [...new Set([here, session.cwd, own, ...roots.map(item => item.root)].filter(Boolean))];
+    return { paths: list.slice(0, PATH_CANDIDATES).map(raw => resolvePrinted(raw, { roots, bases })) };
+  }
+  // Asked again at most once a second, since pointing along a line asks for each line.
+  async directory(session) {
+    if (session.here && Date.now() - session.here.at < 1000) return session.here.value;
+    const value = await Promise.resolve(this.directoryOf(session.pid, this.platform)).catch(() => null);
+    session.here = { at: Date.now(), value };
+    return value;
+  }
+
   // Ends the shell and everything it started: the shell gets a hangup, as when a terminal window closes, and its
   // processes are asked to stop, then stopped.
   async stop(projectId, id) {
@@ -301,7 +320,7 @@ export function createTerminalRoutes({ registry, body, json, cli = null, session
   return {
     sessions,
     async route({ req, res, url }) {
-      const match = /^\/api\/terminal(?:\/(start|input|resize|stop|stream))?$/.exec(url.pathname);
+      const match = /^\/api\/terminal(?:\/(start|input|resize|stop|stream|paths))?$/.exec(url.pathname);
       if (!match) return false;
       const projectId = url.searchParams.get('projectId');
       if (!projectId) fail('Select a workspace first.');
@@ -325,6 +344,7 @@ export function createTerminalRoutes({ registry, body, json, cli = null, session
       const value = match[1] === 'start' ? sessions.start(projectId, input)
         : match[1] === 'input' ? sessions.write(projectId, input.id, input.data)
         : match[1] === 'resize' ? sessions.resize(projectId, input.id, input)
+        : match[1] === 'paths' ? await sessions.paths(projectId, input.id, input.paths)
         : await sessions.stop(projectId, input.id);
       json(res, match[1] === 'start' ? 201 : 200, value ?? { session: null }); return true;
     },

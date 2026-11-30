@@ -545,10 +545,13 @@
   }
   function handoffCard(offer) {
     const article = card(), charges = offer.to.billingSource !== 'subscription', queued = offer.queue;
-    const head = node('header', 'card-head'); head.append(glyph(offer.from.provider), node('h2', '', `${name(offer.from.provider)} has used ${Math.round(offer.from.usedPercent)}% of its ${offer.from.window ? `${offer.from.window} ` : ''}limit`));
+    // A move to another model of the same agent names both models (#198).
+    // A move to another account of the same agent names both accounts (#186).
+    const same = offer.from.provider === offer.to.provider, otherAccount = same && (offer.from.account?.id || 'existing') !== (offer.to.account?.id || 'existing'), nameOf = (provider, id, fallback) => fallback || modelName(modelRows(provider).find(row => modelId(row) === id) || { id });
+    const head = node('header', 'card-head'); head.append(glyph(offer.from.provider), node('h2', '', `${otherAccount ? offer.from.account?.name || name(offer.from.provider) : same && offer.from.model ? nameOf(offer.from.provider, offer.from.model, offer.from.modelName) : offer.from.account?.name || name(offer.from.provider)} has used ${Math.round(offer.from.usedPercent)}% of its ${offer.from.window ? `${offer.from.window} ` : ''}limit`));
     article.append(head);
-    const model = offer.to.model ? modelName(modelRows(offer.to.provider).find(row => modelId(row) === offer.to.model) || { id: offer.to.model }) : '';
-    let detail = `Hand off to ${name(offer.to.provider)}${model ? ` · ${model}` : ''} to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, '')}”` : ' this task'}. ${offer.to.mode === 'read' ? 'Read only' : 'Can edit files'}, ${offer.to.approvalPolicy === 'auto' ? 'full auto-approval' : 'asks before changes'}.`;
+    const model = offer.to.model ? nameOf(offer.to.provider, offer.to.model, offer.to.modelName) : '';
+    let detail = `${otherAccount ? `Switch to ${offer.to.account?.name || name(offer.to.provider)}, another ${name(offer.to.provider)} account with room, keeping ${model || 'the same model'},` : same ? `Switch to ${model || 'another model'}, another ${name(offer.to.provider)} model with room,` : `Hand off to ${offer.to.account?.name || name(offer.to.provider)}${model ? ` · ${model}` : ''}`} to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, '')}”` : ' this task'}. ${offer.to.mode === 'read' ? 'Read only' : 'Can edit files'}, ${offer.to.approvalPolicy === 'auto' ? 'full auto-approval' : 'asks before changes'}.`;
     if (offer.to.quota === 'unknown') detail += ' It doesn’t report its usage, so it may be near a limit.';
     if (offer.to.quota === 'stale') detail += ' Its usage reading is out of date.';
     if (queued?.count) detail += ` ${queued.count} queued prompt${queued.count === 1 ? ' moves' : 's move'} with it.`;
@@ -558,7 +561,7 @@
     const billing = charges ? tick(offer.to.billingSource === 'api' ? `Accept charges: ${name(offer.to.provider)} bills your API account.` : `Accept possible charges: ${name(offer.to.provider)}’s billing could not be confirmed.`) : null;
     const queueBilling = queued?.billingRequired ? tick(`Also accept charges for ${queued.count} queued prompt${queued.count === 1 ? '' : 's'}. Without this, ${queued.count === 1 ? 'it stays' : 'they stay'} with ${name(offer.from.provider)}.`) : null;
     const respond = accept => attempt(async () => { try { await api(endpoint('handoff'), { body: { offerId: offer.id, accept, billingConfirmed: accept && billing?.checked === true, queueBillingConfirmed: accept && queueBilling?.checked === true, queueDigest: queued?.digest ?? null } }); } finally { await refreshConversation(); } });
-    const go = button('Hand off', () => respond(true), 'big primary'), row = node('div', 'card-actions');
+    const go = button(same ? 'Switch model' : 'Hand off', () => respond(true), 'big primary'), row = node('div', 'card-actions');
     if (billing) { go.disabled = true; billing.addEventListener('change', () => { go.disabled = !billing.checked; }); }
     row.append(button('Not now', () => respond(false), 'big'), go); article.append(row);
     return article;
@@ -575,11 +578,14 @@
   function continueCard() {
     const c = S.c, previous = c.lastRun, provider = S.settings.provider;
     const alternative = AGENTS.find(item => item !== provider && available(item) && !signedOut(item) && !charged(item));
-    const target = previous?.errorCategory === 'quota' && previous.provider === provider && alternative ? alternative : provider;
+    // Another model of the same agent with room comes first after a model's own limit (#198).
+    const sibling = previous?.id && previous.errorCategory === 'quota' && c.limitSuggestion?.runId === previous.id && available(c.limitSuggestion.provider) && !signedOut(c.limitSuggestion.provider) ? c.limitSuggestion : null;
+    const target = sibling ? sibling.provider : previous?.errorCategory === 'quota' && previous.provider === provider && alternative ? alternative : provider;
     const line = node('div', 'stopped');
     line.append(node('span', '', STOPPED_BECAUSE[previous?.errorCategory] || 'The previous run did not finish.'));
     if (previous?.errorCategory === 'quota') line.append(button('Wait for a reset', () => attempt(() => waitForReset()), 'small-button'));
-    const go = button(target === provider ? 'Continue' : `Continue with ${name(target)}`, () => attempt(() => continueRun(target, go)), 'small-button');
+    const siblingName = sibling?.account ? sibling.account.name : sibling ? sibling.modelName || modelName(modelRows(sibling.provider).find(row => modelId(row) === sibling.model) || { id: sibling.model }) : '';
+    const go = button(sibling ? `Continue with ${siblingName}` : target === provider ? 'Continue' : `Continue with ${name(target)}`, () => attempt(() => continueRun(target, go, sibling)), 'small-button');
     line.append(go);
     return line;
   }
@@ -588,13 +594,16 @@
     const c = S.c; if (!c?.id || S.draft || isRunning() || c.resume || c.limitSwitching || ['review', 'plan'].includes(c.lastRun?.purpose)) return false;
     return ['incomplete', 'interrupted'].includes(c.status) || S.messages.at(-1)?.role === 'error';
   }
-  async function continueRun(provider, control) {
+  async function continueRun(provider, control, sibling = null) {
     if (!await billingAllowed(provider)) return;
     if (control) control.disabled = true;
-    const same = provider === S.settings.provider, model = same ? S.settings.model : S.c.models?.[provider] || '', effort = same ? S.settings.effort : S.c.efforts?.[provider]?.[model || 'default'] ?? null;
+    const same = provider === S.settings.provider;
+    const model = sibling ? sibling.model : same ? S.settings.model : S.c.models?.[provider] || '';
+    const effort = sibling ? sibling.effort ?? S.c.efforts?.[provider]?.[model] ?? null : same ? S.settings.effort : S.c.efforts?.[provider]?.[model || 'default'] ?? null;
     try {
       await S.savedChain;
-      await api(endpoint('continue'), { body: { provider, mode: S.settings.mode, approvalPolicy: S.settings.approvalPolicy, requestId: L.requestId(crypto), model: model || undefined, effort, billingConfirmed: charged(provider) } });
+      // Another account of the agent, when that's what Codeshi suggested (#186).
+      await api(endpoint('continue'), { body: { provider, ...(sibling?.account ? { account: sibling.account.id } : {}), mode: S.settings.mode, approvalPolicy: S.settings.approvalPolicy, requestId: L.requestId(crypto), model: model || undefined, effort, billingConfirmed: charged(provider) } });
       pinned = true;
     } catch (error) { if (control) control.disabled = false; throw error; } finally { await refreshConversation(); }
   }

@@ -18,9 +18,15 @@ const MERGE_MS = 60_000, SAVE_MS = 60_000, SNOOZE_MS = 15 * 60_000, DAY_MS = 86_
 export const REMINDER_MINUTES = [30, 45, 60, 90, 120];
 export const defaultActivityPreferences = Object.freeze({ track: true, statusBar: true, reminders: true, every: 60 });
 const COUNTS = ['prompts', 'runs', 'tokens', 'cards', 'groups', 'merges', 'games'];
+// Each day also keeps every workspace's share (#199): its working time and what was done in it. Games and breaks are
+// yours, not a workspace's, so only the day itself has them.
+const WORKSPACE_COUNTS = ['prompts', 'runs', 'tokens', 'cards', 'groups', 'merges'];
+export const WORKSPACE_ID = /^[a-f0-9]{16}$/;
+const workspaceOf = detail => typeof detail?.workspace === 'string' && WORKSPACE_ID.test(detail.workspace) ? detail.workspace : null;
 
 // What happened, reported from anywhere in the app: a prompt you sent, a run's tokens, a card done, a merge, a game.
-// With no store listening (tests, the codeshi command) a note goes nowhere.
+// detail.workspace names the workspace it happened in. With no store listening (tests, the codeshi command) a note goes
+// nowhere.
 export const activityEvents = new EventEmitter();
 activityEvents.setMaxListeners(50);
 export function noteActivity(kind, value = 1, detail = null) {
@@ -62,8 +68,17 @@ const daysIn = key => { const [year, month] = key.split('-').map(Number); return
 // The night after 11 pm runs until 4 am, so a reminder at 1 am belongs to the evening before.
 const nightKey = ms => dayKey(new Date(ms).getHours() < 4 ? ms - 5 * 3_600_000 : ms);
 
-const emptyDay = () => ({ work: [], stretches: [], prompts: 0, runs: 0, tokens: 0, agents: {}, cards: 0, groups: 0, merges: 0, games: 0 });
+const emptyDay = () => ({ work: [], stretches: [], prompts: 0, runs: 0, tokens: 0, agents: {}, cards: 0, groups: 0, merges: 0, games: 0, workspaces: {} });
+// A workspace's share of a day: ms is its working time, which can be part of a span when several workspaces shared it,
+// and spans are when it had any, for the day's timeline.
+const emptyShare = () => ({ ms: 0, spans: [], prompts: 0, runs: 0, tokens: 0, agents: {}, cards: 0, groups: 0, merges: 0 });
 const length = spans => spans.reduce((sum, [start, end]) => sum + Math.max(0, end - start), 0);
+// Adds [from, until] to a list of spans, joined to the one before it when they touch.
+function join(list, from, until) {
+  const last = list.at(-1);
+  if (last && from >= last[0] && from - last[1] <= MERGE_MS) last[1] = Math.max(last[1], until);
+  else list.push([from, until]);
+}
 const overlaps = (a, b) => a[0] <= b[1] && b[0] <= a[1];
 
 // One day in numbers. Breaks, the longest stretch and lunch only look at stretches you worked in, so an hour with
@@ -84,6 +99,16 @@ export function summarizeDay(key, day = emptyDay()) {
     firstAt: work[0]?.[0] ?? null, lastAt: work.at(-1)?.[1] ?? null, spans: work.map(span => [...span]),
     prompts: day.prompts || 0, runs: day.runs || 0, tokens: day.tokens || 0, agents: { ...day.agents },
     cards: day.cards || 0, groups: day.groups || 0, merges: day.merges || 0, games: day.games || 0,
+  };
+}
+// One workspace's day, in the same shape. It has no breaks, stretches or games, which belong to the day.
+export function summarizeWorkspaceDay(key, share = emptyShare()) {
+  const spans = share.spans || [];
+  return {
+    date: key, activeMs: Math.round(share.ms || 0), breaks: 0, longestMs: 0, lunch: false, rhythm: false,
+    firstAt: spans[0]?.[0] ?? null, lastAt: spans.at(-1)?.[1] ?? null, spans: spans.map(span => [...span]),
+    prompts: share.prompts || 0, runs: share.runs || 0, tokens: share.tokens || 0, agents: { ...share.agents },
+    cards: share.cards || 0, groups: share.groups || 0, merges: share.merges || 0, games: 0,
   };
 }
 
@@ -119,7 +144,8 @@ export function badgesFor(days) {
     return { id, value, target, earnedOn };
   });
 }
-export function monthSummary(key, summaries) {
+// A month's days and totals. Badges are yours, so a workspace's month has none.
+export function monthSummary(key, summaries, { badges = true } = {}) {
   const days = summaries.filter(day => day.date.startsWith(key + '-')), totals = { activeMs: 0, daysWorked: 0, breaks: 0, longestMs: 0, agents: {} };
   for (const name of COUNTS) totals[name] = 0;
   for (const day of days) {
@@ -128,7 +154,7 @@ export function monthSummary(key, summaries) {
     for (const name of COUNTS) totals[name] += day[name];
     for (const [agent, tokens] of Object.entries(day.agents)) totals.agents[agent] = (totals.agents[agent] || 0) + tokens;
   }
-  return { month: key, length: daysIn(key), days, totals, badges: badgesFor(days) };
+  return { month: key, length: daysIn(key), days, totals, badges: badges ? badgesFor(days) : [] };
 }
 
 function readStore(file) {
@@ -138,29 +164,63 @@ function readStore(file) {
     // A file that can't be read is kept beside a fresh one, so nothing is lost by starting again.
     if (error.code !== 'ENOENT') try { fs.renameSync(file, `${file}.unreadable-${Date.now()}`); } catch { /* Starting fresh anyway. */ }
   }
-  const store = { version: 1, days: {}, reminders: {}, announced: [] };
+  const store = emptyStore(null);
   if (!saved || typeof saved !== 'object') return store;
   const spans = list => Array.isArray(list) ? list.filter(span => Array.isArray(span) && span.length === 2 && span.every(Number.isFinite) && span[1] >= span[0]).map(span => [span[0], span[1]]) : [];
+  const positive = value => Number.isFinite(value) && value > 0 ? value : 0;
+  const agents = (into, from) => { for (const [agent, tokens] of Object.entries(from && typeof from === 'object' ? from : {})) if (/^[a-z]{2,20}$/.test(agent) && positive(tokens)) into[agent] = tokens; };
   for (const [key, day] of Object.entries(saved.days || {})) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !day || typeof day !== 'object') continue;
     const clean = emptyDay(); clean.work = spans(day.work); clean.stretches = spans(day.stretches);
-    for (const name of COUNTS) clean[name] = Number.isFinite(day[name]) && day[name] > 0 ? day[name] : 0;
-    for (const [agent, tokens] of Object.entries(day.agents || {})) if (/^[a-z]{2,20}$/.test(agent) && Number.isFinite(tokens) && tokens > 0) clean.agents[agent] = tokens;
+    for (const name of COUNTS) clean[name] = positive(day[name]);
+    agents(clean.agents, day.agents);
+    for (const [id, share] of Object.entries(day.workspaces && typeof day.workspaces === 'object' ? day.workspaces : {})) {
+      if (!WORKSPACE_ID.test(id) || !share || typeof share !== 'object') continue;
+      const value = emptyShare(); value.ms = positive(share.ms); value.spans = spans(share.spans);
+      for (const name of WORKSPACE_COUNTS) value[name] = positive(share[name]);
+      agents(value.agents, share.agents);
+      clean.workspaces[id] = value;
+    }
     store.days[key] = clean;
   }
   if (saved.reminders && typeof saved.reminders === 'object') store.reminders = saved.reminders;
   if (Array.isArray(saved.announced)) store.announced = saved.announced.filter(item => typeof item === 'string');
+  if (positive(saved.workspacesSince)) store.workspacesSince = saved.workspacesSince;
   return store;
 }
+// workspacesSince: when workspaces began to be counted. Days before it have totals only, saved before #199.
+const emptyStore = since => ({ version: 1, days: {}, reminders: {}, announced: [], workspacesSince: since });
 
-export function createActivity({ file, now = Date.now, working = () => false, preferences = () => defaultActivityPreferences }) {
+// workspaces lists the workspaces you have, and busyWorkspaces those with an agent working; working says whether any is.
+export function createActivity({ file, now = Date.now, working = () => false, workspaces = () => [], busyWorkspaces = () => [], preferences = () => defaultActivityPreferences }) {
   let store = readStore(file), dirty = false, timer = null, prunedFor = null;
-  // What the last report said: when your last input was, and whether you were working with Codeshi then.
-  let input = null, engaged = false;
+  // What the last report said: when your last input was, whether you were working with Codeshi then, and which
+  // workspaces the time since goes to, each with its part.
+  let input = null, engaged = false, share = {};
   const prefs = () => activityPreferences({ activity: preferences() });
 
   function save() { clearTimeout(timer); timer = null; if (!dirty) return; dirty = false; try { atomicJSON(file, store); } catch (error) { console.error('Codeshi could not save activity:', error.message); } }
   const later = () => { dirty = true; if (!timer) { timer = setTimeout(save, SAVE_MS); timer.unref?.(); } };
+  if (!store.workspacesSince) { store.workspacesSince = now(); later(); }
+  const listed = read => { try { const value = read(); return Array.isArray(value) ? value.filter(id => typeof id === 'string' && WORKSPACE_ID.test(id)) : []; } catch { return []; } };
+  // Where working time goes: while Codeshi is in front, to the workspace open in the window; otherwise, or with none
+  // open, shared between the workspaces whose agents are working. Time with neither counts for the day only.
+  function attribution(workspace, focused) {
+    if (focused && typeof workspace === 'string' && listed(workspaces).includes(workspace)) return { [workspace]: 1 };
+    const busy = [...new Set(listed(busyWorkspaces))];
+    return Object.fromEntries(busy.map(id => [id, 1 / busy.length]));
+  }
+  // Gives [start, end] to the workspaces in parts, split at midnight.
+  function give(start, end, parts) {
+    const ids = Object.keys(parts);
+    if (!ids.length || end <= start) return;
+    for (let from = start; ;) {
+      const until = Math.min(end, nextMidnight(from)), shares = day(dayKey(from)).workspaces;
+      for (const id of ids) { const entry = shares[id] ||= emptyShare(); entry.ms += (until - from) * parts[id]; join(entry.spans, from, until); }
+      if (until >= end) break;
+      from = until;
+    }
+  }
   // Only this month and last month are kept.
   function prune(t) {
     const month = monthKey(t);
@@ -177,9 +237,8 @@ export function createActivity({ file, now = Date.now, working = () => false, pr
   function add(kind, start, end) {
     let from = start;
     for (;;) {
-      const until = Math.min(end, nextMidnight(from)), list = day(dayKey(from))[kind], last = list.at(-1);
-      if (last && from >= last[0] && from - last[1] <= MERGE_MS) last[1] = Math.max(last[1], until);
-      else list.push([from, until]);
+      const until = Math.min(end, nextMidnight(from));
+      join(day(dayKey(from))[kind], from, until);
       if (until >= end) break;
       from = until;
     }
@@ -201,37 +260,51 @@ export function createActivity({ file, now = Date.now, working = () => false, pr
   }
   const present = t => input !== null && t - input < IDLE_MS;
   // Today's working time, with the time since your last input while it is still counting.
+  // The time since your last input that is still counting today, not yet added to the day.
+  function pending(t) {
+    const last = lastStretch(t);
+    if (!engaged || !present(t) || !last) return 0;
+    return Math.max(0, Math.min(t, last[1] + IDLE_MS) - Math.max(last[1], dayStart(t)));
+  }
   function activeToday(t) {
-    const today = store.days[dayKey(t)], counted = today ? length(today.work) : 0, last = lastStretch(t);
-    if (!engaged || !present(t) || !last) return counted;
-    return counted + Math.max(0, Math.min(t, last[1] + IDLE_MS) - Math.max(last[1], dayStart(t)));
+    const today = store.days[dayKey(t)];
+    return (today ? length(today.work) : 0) + pending(t);
   }
 
-  function beat({ idleMs = 0, focused = false } = {}) {
+  // workspace is the one open in the window that reports.
+  function beat({ idleMs = 0, focused = false, workspace = null } = {}) {
     const t = now();
-    if (!prefs().track) { input = null; engaged = false; return live(); }
+    if (!prefs().track) { input = null; engaged = false; share = {}; return live(); }
     prune(t);
     const idle = Number.isFinite(idleMs) ? Math.min(Math.max(0, idleMs), 7 * DAY_MS) : 0, at = t - idle;
     let busy = false; try { busy = Boolean(working()); } catch { /* Counted as not working. */ }
-    const here = t - at < IDLE_MS, using = focused === true || busy, last = lastStretch(t);
+    const here = t - at < IDLE_MS, using = focused === true || busy, last = lastStretch(t), next = attribution(workspace, focused === true);
     if (here) {
       if (last && at >= last[1] && at - last[1] < IDLE_MS) {
-        if (at > last[1]) { const from = last[1]; add('stretches', from, at); if (using || engaged) add('work', from, at); later(); }
+        if (at > last[1]) {
+          const from = last[1]; add('stretches', from, at);
+          // The time up to this input goes where the last report said, as it was counting; the first time, where this one does.
+          if (using || engaged) { add('work', from, at); give(from, at, engaged && Object.keys(share).length ? share : next); }
+          later();
+        }
       } else if (!last || at - last[1] >= IDLE_MS) { add('stretches', at, at); later(); }
     }
-    input = Math.max(at, input ?? at); engaged = here && using;
+    input = Math.max(at, input ?? at); engaged = here && using; share = engaged ? next : {};
     return live();
   }
 
   function note({ kind, value = 1, detail = null } = {}) {
     if (!prefs().track) return;
     const t = now(); prune(t);
-    const today = day(dayKey(t));
+    const today = day(dayKey(t)), workspace = workspaceOf(detail), counted = ['prompts', 'cards', 'groups', 'merges'].includes(kind);
+    // The workspace it happened in counts it too. Games are yours, so they have none.
+    const shares = workspace && (kind === 'run' || counted) ? [today, today.workspaces[workspace] ||= emptyShare()] : [today];
     if (kind === 'run') {
-      today.runs++;
       const tokens = Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-      if (tokens) { today.tokens += tokens; const agent = typeof detail?.provider === 'string' && /^[a-z]{2,20}$/.test(detail.provider) ? detail.provider : 'other'; today.agents[agent] = (today.agents[agent] || 0) + tokens; }
-    } else if (['prompts', 'cards', 'groups', 'merges', 'games'].includes(kind)) today[kind]++;
+      const agent = typeof detail?.provider === 'string' && /^[a-z]{2,20}$/.test(detail.provider) ? detail.provider : 'other';
+      for (const entry of shares) { entry.runs++; if (tokens) { entry.tokens += tokens; entry.agents[agent] = (entry.agents[agent] || 0) + tokens; } }
+    } else if (counted) for (const entry of shares) entry[kind]++;
+    else if (kind === 'games') today.games++;
     else return;
     later();
   }
@@ -286,21 +359,32 @@ export function createActivity({ file, now = Date.now, working = () => false, pr
       stretchMs: here && start !== null ? t - start : 0,
       // How long until the next break reminder, after Later or OK moved it; null while you're away.
       breakInMs: here && start !== null ? Math.max(nextBreak(start, settings), snoozed) - t : null,
+      // Which workspaces the time counting now goes to, each with its part, so a workspace's time can move between reports.
+      workspaceParts: engaged && here ? { ...share } : {},
       reminder: reminder(t), announce: unannounced(t) };
   }
-  // The whole view: today, and every day of this month and last month with their totals and badges.
-  function view() {
-    const t = now(), current = live(), all = summaries(), month = monthKey(t), last = previousMonth(month);
-    const today = all.find(item => item.date === current.today);
-    if (today && current.tracking) today.activeMs = current.activeMs;
-    return { ...current, months: [monthSummary(month, all), monthSummary(last, all)] };
+  // The whole view: today, and every day of this month and last month with their totals and badges. With a workspace,
+  // its own days and totals, without badges, from when workspaces began to be counted.
+  function view({ workspace = null } = {}) {
+    if (workspace !== null && (typeof workspace !== 'string' || !WORKSPACE_ID.test(workspace))) throw Object.assign(new Error('Choose a workspace, or all of them.'), { status: 400 });
+    const t = now(), current = live(), month = monthKey(t), last = previousMonth(month), since = store.workspacesSince;
+    if (!workspace) {
+      const all = summaries(), today = all.find(item => item.date === current.today);
+      if (today && current.tracking) today.activeMs = current.activeMs;
+      return { ...current, workspace: null, workspacesSince: since, months: [monthSummary(month, all), monthSummary(last, all)] };
+    }
+    const days = Object.entries(store.days).filter(([, value]) => value.workspaces?.[workspace]).map(([key, value]) => summarizeWorkspaceDay(key, value.workspaces[workspace])).sort((a, b) => a.date.localeCompare(b.date));
+    const today = days.find(item => item.date === current.today), part = current.tracking ? current.workspaceParts[workspace] || 0 : 0;
+    if (today && part) today.activeMs = Math.round(today.activeMs + pending(t) * part);
+    else if (!today && part && pending(t)) days.push({ ...summarizeWorkspaceDay(current.today), activeMs: Math.round(pending(t) * part) });
+    return { ...current, workspace, workspacesSince: since, months: [monthSummary(month, days, { badges: false }), monthSummary(last, days, { badges: false })] };
   }
   function seen({ ids = [] } = {}) {
     const month = monthKey(now());
     for (const id of Array.isArray(ids) ? ids : []) if (BADGES.some(badge => badge.id === id) && !store.announced.includes(`${month}:${id}`)) store.announced.push(`${month}:${id}`);
     later(); return live();
   }
-  function clear() { store = { version: 1, days: {}, reminders: {}, announced: [] }; input = null; engaged = false; dirty = true; save(); return view(); }
+  function clear() { store = emptyStore(now()); input = null; engaged = false; share = {}; dirty = true; save(); return view(); }
 
   const listener = event => { try { note(event); } catch (error) { console.error('Codeshi could not count activity:', error.message); } };
   activityEvents.on('note', listener);

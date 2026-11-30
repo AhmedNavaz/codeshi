@@ -210,9 +210,9 @@
     if (mac && typeof alertState.progressPill === 'boolean') {
       host.append(node('h3','While agents work','setup-section-title'));
       const row = node('div',undefined,'setup-alert-live'), words = node('span',undefined,'setup-alert-live-text');
-      words.append(node('strong','Pill under the menu bar'),node('span','While you’re in another app, a small pill says what agents are doing, such as “Codex · Editing”. It makes no sound.'));
+      words.append(node('strong','Status pill'),node('span','While you’re in another app, a small pill under the menu bar says what needs you or what agents are doing, such as “Codex · Editing”. It makes no sound, and you can drag it anywhere.'));
       const show = button('Show the pill',()=>kit.showPill(),'secondary-button setup-alert-show');
-      const toggle = node('input',undefined,'settings-switch'); toggle.type = 'checkbox'; toggle.setAttribute('role','switch'); toggle.checked = alertState.progressPill; toggle.setAttribute('aria-label','Pill under the menu bar');
+      const toggle = node('input',undefined,'settings-switch'); toggle.type = 'checkbox'; toggle.setAttribute('role','switch'); toggle.checked = alertState.progressPill; toggle.setAttribute('aria-label','Status pill');
       toggle.addEventListener('change',()=>perform(async()=>{await saveAlerts({progressPill:toggle.checked});if(revision===version)render();}));
       row.append(words,show,toggle); host.append(row);
     }

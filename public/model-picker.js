@@ -42,7 +42,9 @@
   function label() {
     const state = api.getState(), local = state.localSelections?.[state.projectId], actual = local ? 'local' : state.provider, auto = routing();
     // While routing is on, the button shows the mode instead of a model and opens Routing in the Agents panel.
-    $('picked-agent').textContent = auto ? 'Routing' : names[actual];
+    // With several accounts for the agent, the button names the one the next message uses (#186).
+    const accounts = window.relayAccounts, account = !auto && actual !== 'local' && accounts?.multiple(actual) ? accounts.name(actual, accounts.effective(actual)) : null;
+    $('picked-agent').textContent = auto ? 'Routing' : account || names[actual];
     $('picked-model').textContent = auto ? window.relayRouting?.modeNames[auto.mode] || t('Auto') : local?.model || (state.model ? modelName(selectedRow(state.provider) || { id: state.model }) : t('Default'));
     $('picked-agent-icon').className = 'agent-icon ' + (auto ? 'auto ' + (window.relayRouting?.normalizeMode?.(auto.mode) || 'smart') : actual === 'local' ? 'codex' : actual);
     trigger.classList.toggle('routing', Boolean(auto));
@@ -137,6 +139,7 @@
           section.push(more);
         }
         if (!rows.length && !query) note.textContent = provider === 'local' ? t('No downloaded models') : t('No models reported');
+        section.push(...accountRows(provider));
       }
       if (query && !section.length) continue;
       host.append(header, ...section);
@@ -145,6 +148,29 @@
     if (!shown) host.append(node('p', query ? t('No models match your search.') : t('No agents are connected yet.'), 'picker-empty'));
     navRows().forEach((row, index) => { row.dataset.index = String(index); row.id = 'picker-row-' + index; row.addEventListener('mouseenter', () => highlight(index, false)); });
     highlight(Math.min(Math.max(active, 0), navRows().length - 1), false);
+  }
+
+  // The agent's accounts, under its models, for the agent in use when it has more than one that is on (#186). Choosing one
+  // is for the next message in this conversation; the server checks it again before anything runs.
+  function accountRows(provider) {
+    const state = api.getState(), accounts = window.relayAccounts;
+    if (query || purpose || provider !== state.provider || state.localSelections?.[scope] || !accounts) return [];
+    const on = accounts.entries(provider).filter(entry => entry.enabled);
+    if (on.length < 2) return [];
+    const current = accounts.effective(provider), heading = node('div', t('Account'), 'picker-subsection');
+    heading.setAttribute('role', 'presentation');
+    return [heading, ...on.map(entry => {
+      const selected = entry.id === current, row = node('button', undefined, 'picker-row account-choice');
+      row.type = 'button'; row.dataset.nav = 'true'; row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(selected)); row.setAttribute('aria-pressed', String(selected));
+      const signedIn = accounts.status(provider, entry.id)?.authenticated;
+      row.title = signedIn === false ? t('Sign in to this account in Settings first.') : entry.default ? t('Used for new tasks') : '';
+      const check = node('span', undefined, 'picker-row-check'); check.setAttribute('aria-hidden', 'true');
+      // The agent heads the section, so a row names only the account, as Settings does.
+      const name = entry.label || (entry.managed ? entry.name : t('This computer’s sign-in'));
+      row.append(node('span', name, 'picker-row-name'), node('span', signedIn === false ? t('Sign in') : entry.default ? t('Default') : '', 'picker-row-tag'), check);
+      row.addEventListener('click', () => { accounts.choose(provider, entry.id); label(); render(); });
+      return row;
+    })];
   }
 
   // Arrow keys move a highlight through the rows while focus stays in the search field.

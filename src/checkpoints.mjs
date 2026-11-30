@@ -17,6 +17,8 @@ const regular = entry => !entry || /^100(644|755)$/.test(entry.mode);
 const same = (x, y) => (!x && !y) || Boolean(x && y && x.oid === y.oid && x.mode === y.mode);
 const binary = buffer => buffer.subarray(0, 8000).includes(0);
 export const ACTIONS = ['remove', 'restore', 'merge', 'recreate'];
+const COPY_MOVED = 'This task’s copy took in newer files from your folder after this checkpoint, so restoring it could take them back out of your folder when you merge. Undo one message’s changes instead.';
+const COPY_MOVED_SHORT = 'The task’s copy took in newer files from your folder since this checkpoint. Undo one message’s changes instead.';
 // Not os.devNull: Git for Windows refuses its \\.\nul and every command then fails, so no checkpoint would be saved.
 const NOTHING = '/dev/null';
 
@@ -82,6 +84,13 @@ export class RunCheckpoints {
   close() { this.closed = true; return this.chain; }
 
   folders() { return this.broker.workspaceFolders; }
+  // In a task's copy (#88), the commit its changes are measured from, saved with each snapshot. When the copy takes in newer
+  // files from the folder, that commit moves, and a snapshot from before it can't be restored: the merge would then take
+  // those files back out of the folder. Undoing one run's changes only takes that run's edits out, so it stays available.
+  copyBase() { return this.broker.copyBase?.() || null; }
+  // What a restore changed, as its note says: a task changes only its own files.
+  place() { return this.broker.copyBase ? 'this task’s files' : 'the workspace'; }
+  copyMoved(folders) { const base = this.copyBase(); return Boolean(base && folders.some(item => item.copyBase !== base)); }
   async store(folder) {
     const gitDir = path.join(this.root, `${folder.id}.git`);
     if (this.ready.has(gitDir)) return gitDir;
@@ -102,7 +111,7 @@ export class RunCheckpoints {
   }
 
   async captureFolder(folder, ref, timeout) {
-    const base = { folderId: folder.id, path: folder.path };
+    const copyBase = this.copyBase(), base = { folderId: folder.id, path: folder.path, ...(copyBase ? { copyBase } : {}) };
     try {
       const gitDir = await this.store(folder), run = (args, options = {}) => git(args, { gitDir, workTree: folder.path, timeout, ...options });
       // Only this process uses the store, so a lock left behind is from an interrupted snapshot.
@@ -185,6 +194,7 @@ export class RunCheckpoints {
       const current = this.folders();
       if (folders.length !== current.length || folders.some(item => !current.some(folder => folder.id === item.folderId && folder.path === item.path))) fail('The workspace folders changed since this checkpoint. Restore is unavailable.', 409);
       if (folders.some(item => !item.commit)) fail('This checkpoint did not save every folder. Choose another checkpoint.', 409);
+      if (this.copyMoved(folders)) fail(COPY_MOVED, 409);
       return { runId: saved ? target.id : rewind.runId, before: folders, restore: true, checkpointAt: saved?.at || rewind.at, checkpointKind: saved ? 'run' : rewind.target.kind === 'checkpoint' ? 'restore' : 'undo' };
     }
     if (target.kind === 'run') {
@@ -341,7 +351,7 @@ export class RunCheckpoints {
       for (const store of savedStores) await git(['update-ref', `refs/throughline/rewinds/${id}/before`, store.now.commit], { gitDir: store.gitDir });
       // Record recovery before the first write. If Codeshi stops mid-restore, Timeline can still restore these files.
       if (plan.pair.restore) this.broker.record(c, { type: 'rewind', id, target, runId: plan.pair.runId, pending: true,
-        folders: plan.current.map(item => ({ folderId: item.folderId, path: item.path, before: { commit: item.commit, skipped: item.skipped || [] }, after: { commit: null } })), counts: {}, left: [] });
+        folders: plan.current.map(item => ({ folderId: item.folderId, path: item.path, before: { commit: item.commit, skipped: item.skipped || [], ...(item.copyBase ? { copyBase: item.copyBase } : {}) }, after: { commit: null } })), counts: {}, left: [] });
       try {
         for (const file of work) { await this.put(folderOf.get(file.folderId), file.gitDir, file.path, file.result); done.push(file); }
       } catch (error) {
@@ -357,7 +367,8 @@ export class RunCheckpoints {
       const after = await this.capture(`rewinds/${id}/after`);
       const folders = savedStores.map(store => {
         const saved = after.find(item => item.folderId === store.folder.id);
-        return { folderId: store.folder.id, path: store.folder.path, before: { commit: store.now.commit, ...(store.now.skipped ? { skipped: store.now.skipped } : {}) }, after: { commit: saved?.commit || null, ...(saved?.skipped ? { skipped: saved.skipped } : {}) } };
+        const kept = entry => ({ ...(entry?.skipped ? { skipped: entry.skipped } : {}), ...(entry?.copyBase ? { copyBase: entry.copyBase } : {}) });
+        return { folderId: store.folder.id, path: store.folder.path, before: { commit: store.now.commit, ...kept(store.now) }, after: { commit: saved?.commit || null, ...kept(saved) } };
       });
       const counts = Object.fromEntries(ACTIONS.map(action => [action, work.filter(file => file.action === action).length]));
       const left = plan.files.filter(file => ['conflict', 'skip'].includes(file.action)).map(({ folderId, path: where, reason }) => ({ folderId, path: where, reason }));
@@ -365,7 +376,7 @@ export class RunCheckpoints {
       this.broker.record(c, { type: 'rewind', id, target, runId: plan.pair.runId, folders, counts, left: left.slice(0, 200), noteId });
       if (talk) { const result = await this.rewindConversation(c, target, plan, talk, id, work.length, left.length, noteId); await this.prune(c); return { id, counts, left, ...result }; }
       this.broker.message(c, 'system', plan.pair.restore
-        ? `Restored the workspace to the checkpoint ${target.phase} ${plan.pair.checkpointKind === 'run' ? agentName(run) + '’s step' : plan.pair.checkpointKind === 'restore' ? 'a workspace restore' : 'an undo or redo'}. Changed ${plural(work.length, 'file')}.${left.length ? ` Left ${plural(left.length, 'file')} as they are; review the Timeline for details.` : ''} The conversation is kept. Earlier messages describe historical files; inspect the current files before continuing. A recovery checkpoint is available in Timeline.`
+        ? `Restored ${this.place()} to the checkpoint ${target.phase} ${plan.pair.checkpointKind === 'run' ? agentName(run) + '’s step' : plan.pair.checkpointKind === 'restore' ? 'a workspace restore' : 'an undo or redo'}. Changed ${plural(work.length, 'file')}.${left.length ? ` Left ${plural(left.length, 'file')} as they are; review the Timeline for details.` : ''} The conversation is kept. Earlier messages describe historical files; inspect the current files before continuing. A recovery checkpoint is available in Timeline.`
         : note({ redo: target.kind === 'rewind', run, counts, work, left, multi: this.folders().length > 1 }), run?.provider || c.provider, noteId);
       await this.prune(c);
       return { id, counts, left };
@@ -378,7 +389,7 @@ export class RunCheckpoints {
     const run = c.runs?.find(item => item.id === plan.pair.runId), point = `${target.phase} ${plan.pair.checkpointKind === 'run' ? agentName(run) + '’s step' : plan.pair.checkpointKind === 'restore' ? 'a workspace restore' : 'an undo or redo'}`;
     const id = randomUUID();
     this.broker.record(c, { type: 'conversation_rewind', id, restoreId, fromId: talk.fromId, count: talk.count });
-    this.broker.message(c, 'system', `${files ? `Restored the workspace and the conversation to the checkpoint ${point}. Changed ${plural(files, 'file')}.${left ? ` Left ${plural(left, 'file')} as they are; review the Timeline for details.` : ''}` : `Rewound the conversation to the checkpoint ${point}. The files already matched it.`} ${plural(talk.count, 'later message')} ${talk.count === 1 ? 'is' : 'are'} folded away and no longer part of this conversation; they stay in the saved history. Every agent starts a fresh session from here. Inspect the current files before continuing.${restoreId ? ' A recovery checkpoint for the files is available in Timeline.' : ''}`, run?.provider || c.provider, noteId);
+    this.broker.message(c, 'system', `${files ? `Restored ${this.place()} and the conversation to the checkpoint ${point}. Changed ${plural(files, 'file')}.${left ? ` Left ${plural(left, 'file')} as they are; review the Timeline for details.` : ''}` : `Rewound the conversation to the checkpoint ${point}. The files already matched it.`} ${plural(talk.count, 'later message')} ${talk.count === 1 ? 'is' : 'are'} folded away and no longer part of this conversation; they stay in the saved history. Every agent starts a fresh session from here. Inspect the current files before continuing.${restoreId ? ' A recovery checkpoint for the files is available in Timeline.' : ''}`, run?.provider || c.provider, noteId);
     return { conversation: { id, count: talk.count, ...(talk.prompt ? { prompt: talk.prompt } : {}) } };
   }
 
@@ -386,9 +397,10 @@ export class RunCheckpoints {
   timeline(c) {
     const entries = [], current = this.folders(), summary = this.summary(c);
     const point = (id, phase, folders, at) => {
-      const available = folders?.length === current.length && folders?.length > 0 && folders.every(item => item.commit && current.some(folder => folder.id === item.folderId && folder.path === item.path));
+      const saved = folders?.length === current.length && folders?.length > 0 && folders.every(item => item.commit && current.some(folder => folder.id === item.folderId && folder.path === item.path));
+      const moved = saved && this.copyMoved(folders), available = saved && !moved;
       return { target: { kind: 'checkpoint', id, phase }, at, available: Boolean(available),
-        ...(!available ? { reason: folders?.some(item => !item.commit) ? 'Not every folder was saved.' : 'Workspace folders changed since this checkpoint.' } : {}) };
+        ...(!available ? { reason: moved ? COPY_MOVED_SHORT : folders?.some(item => !item.commit) ? 'Not every folder was saved.' : 'Workspace folders changed since this checkpoint.' } : {}) };
     };
     const rootMessageOf = (run, message, isContinuation) => isContinuation
       ? (c.messages?.find(m => m.role === 'user' && !/^\s*Continue the unfinished task from this shared conversation/i.test(m.text || '') && (m.runId === run.taskId || c.taskOfRun?.[m.runId] === run.taskId || m.runId === run.parentRunId)) || null)
@@ -430,7 +442,9 @@ export class RunCheckpoints {
         ? (c.messages?.find(m => m.role === 'user' && !/^\s*Continue the unfinished task from this shared conversation/i.test(m.text || '') && (m.runId === run.taskId || c.taskOfRun?.[m.runId] === run.taskId || m.runId === run.parentRunId))?.runId || null)
         : null;
       const beforeRunId = rootRunId && rootRunId !== runId && c.snapshots?.[rootRunId]?.before ? rootRunId : null;
-      result[runId] = { files: saved.files, ...(undo ? { undone: undo.id } : {}), ...(beforeRunId ? { beforeRunId } : {}) };
+      // Undo and remove from chat restores the checkpoint before the message, which a task's copy may have moved past.
+      const moved = this.copyMoved(c.snapshots?.[beforeRunId || runId]?.before?.folders || []);
+      result[runId] = { files: saved.files, ...(undo ? { undone: undo.id } : {}), ...(beforeRunId ? { beforeRunId } : {}), ...(moved ? { beforeReason: COPY_MOVED_SHORT } : {}) };
     }
     return result;
   }

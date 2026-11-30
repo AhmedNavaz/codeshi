@@ -41,13 +41,6 @@
 
   // The terminal's colours and font follow the window's, as the bottom panel's terminal does.
   function theme() { return window.relayTerminal?.theme?.() || {}; }
-  const opens = url => !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
-  async function openLink(event, term, uri) {
-    if (event.button !== 0 || term.hasSelection()) return;
-    let url = null; try { url = new URL(uri); } catch { /* Not an address. */ }
-    if (!url || !opens(url)) return;
-    try { if (window.relayDesktop?.openExternal) await window.relayDesktop.openExternal(url.href); else window.open(url.href, '_blank', 'noopener,noreferrer'); } catch { /* The link stays as text. */ }
-  }
 
   // A terminal for the workspace's tab, made before the command starts so it starts at the size it will show.
   function terminalFor(id) {
@@ -56,9 +49,12 @@
     const host = document.createElement('div'); host.className = 'cli-host'; host.dataset.projectId = id; host.hidden = true;
     (window.relayTabs ? surfaceFor(id).container : hosts).append(host);
     const font = (typeof getComputedStyle === 'function' && getComputedStyle(document.documentElement).getPropertyValue('--mono').trim()) || 'Menlo, monospace';
-    const term = new Terminal({ cursorBlink: true, fontFamily: font, fontSize: 13, lineHeight: 1.2, scrollback: 10000, allowProposedApi: false, macOptionIsMeta: false, theme: theme(), linkHandler: { activate: (event, uri) => openLink(event, term, uri), allowNonHttpProtocols: false } });
+    // Links, and the file paths an agent's reply names, open from the same menu as in the terminal (#161).
+    let links = null;
+    const term = new Terminal({ cursorBlink: true, fontFamily: font, fontSize: 13, lineHeight: 1.2, scrollback: 10000, allowProposedApi: false, macOptionIsMeta: false, theme: theme(), linkHandler: { activate: (event, uri) => links?.handler(event, uri), allowNonHttpProtocols: false } });
     const fit = new FitAddon();
-    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => openLink(event, term, uri))); term.open(host);
+    links = window.relayTerminalLinks?.attach({ term, session: () => entry.session?.id, projectId: () => id, say: text => say(text, id), hover: text => { host.title = text; }, files: true }) || null;
+    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri))); term.open(host);
     Object.assign(entry, { term, fit, host, stream: null, queue: '', sending: false, resizeTimer: null });
     // Option+Enter and Shift+Enter start a new line in the message, as in a terminal that reports them.
     term.attachCustomKeyEventHandler?.(event => {

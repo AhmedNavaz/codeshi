@@ -1441,6 +1441,45 @@ test('a subtask keeps its card, conversation and slot across a handoff, and a fa
   });
 });
 
+test('a card with no subtasks keeps who started it and who finished it after a handoff, through a restart and in its export (#97)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, ['a'], { policy: { maxConcurrent: 2 } });
+  const card = env.add({ title: 'Build checkout', column: 'ready', agent: { provider: 'codex', model: 'gpt-6.1-sol' } });
+  scriptMatch(env, 'Build checkout', { behavior: 'hold', text: 'Checkout done.' });
+  const { tasks } = env.board.run(env.c, { ids: [card.id] }), task = env.task(tasks[card.id]);
+  await until(() => env.lane(task.id)?.broker.running, 'the card’s run');
+  const lane = env.lane(task.id), handoff = lane.broker.handoff;
+  assert.equal(env.board.list(env.c).find(item => item.id === card.id).taskState.by, undefined, 'One agent so far says nothing more than its agent.');
+  handoff.preferences = () => ({ threshold: 90, automatic: false });
+  handoff.usage = async provider => ({ available: true, checkedAt: new Date().toISOString(), windows: [{ id: 'primary', label: '5-hour', usedPercent: provider === 'codex' ? 96 : 10, resetsAt: new Date(Date.now() + 3600000).toISOString() }] });
+  handoff.account = async provider => ({ installed: provider !== 'gemini', authenticated: true, billingSource: 'subscription' });
+  handoff.models = async () => ({ models: [{ id: 'haiku', displayName: 'Haiku' }] });
+  await handoff.check(lane.broker.running);
+  await lane.broker.acceptHandoff(lane.c, { offerId: lane.c.handoffOffer.id });
+  await until(() => env.card(card.id).column === 'review', 'Review');
+  const handed = [{ provider: 'codex', model: 'gpt-6.1-sol', effort: null }, { provider: 'claude', model: null, effort: null, why: 'handoff' }];
+  const attempt = env.card(card.id).attempts.at(-1);
+  assert.deepEqual([attempt.provider, attempt.by], ['claude', handed], 'The run names Claude, which finished it, and keeps Codex, which started it.');
+  assert.deepEqual(env.board.list(env.c).find(item => item.id === card.id).taskState.by, handed);
+  assert.match(env.board.markdown(env.c), /^- Done by: Codex \(gpt-6\.1-sol\), then Claude after a handoff$/m);
+  // After a restart its task's conversation isn't open, and what was saved with the run says it.
+  await env.reopen();
+  assert.equal(env.lane(task.id), undefined);
+  assert.deepEqual(env.board.list(env.c).find(item => item.id === card.id).taskState.by, handed);
+  assert.deepEqual(env.card(card.id).attempts.at(-1).by, handed);
+});
+
+test('who worked on a card counts a move to another model, a retry, a follow-up and a repair, and leaves out reviews, conflict resolving and context refreshes (#97, #198)', async t => {
+  const env = setup(t);
+  const workers = (runs, laterRuns = []) => { const id = `t-${Math.random()}`; env.broker.tasks.lanes.set(id, { c: { runs } }); try { return env.board.workers({ id, laterRuns }); } finally { env.broker.tasks.lanes.delete(id); } };
+  const run = (id, provider, model, extra = {}) => ({ id, provider, model, effort: null, ...extra });
+  assert.equal(workers([run('1', 'gemini', 'argon')]), null, 'One worker is said by the run’s own agent and model.');
+  assert.equal(workers([run('1', 'gemini', 'argon'), run('2', 'gemini', 'argon', { relation: 'continuation' }), run('3', 'gemini', null)]), null, 'A fresh session on the same model, or a run that doesn’t name its model, isn’t a change.');
+  assert.deepEqual(workers([run('1', 'gemini', null), run('2', 'gemini', 'argon'), run('3', 'gemini', 'neon', { relation: 'continuation' })]), [{ provider: 'gemini', model: 'argon', effort: null }, { provider: 'gemini', model: 'neon', effort: null, why: 'model' }], 'A model learned later fills in the one before; another model of the agent is a model switch.');
+  assert.deepEqual(workers([run('1', 'codex', 'sol'), run('2', 'codex', 'sol', { relation: 'review', review: { id: 'r' } }), run('3', 'claude', 'opus', { relation: 'retry', retryOf: '1' }), run('4', 'codex', 'sol'), run('5', 'gemini', 'neon'), run('6', 'claude', 'opus'), run('7', 'codex', 'luna')], [{ runId: '4', kind: 'follow-up' }, { runId: '5', kind: 'resolve' }, { runId: '6', kind: 'repair' }, { runId: '7', kind: 'rereview' }]).map(item => [item.provider, item.why || null]),
+    [['codex', null], ['claude', 'retry'], ['codex', 'follow-up'], ['claude', 'repair']], 'Reviews, a second review and conflict resolving aren’t the card’s work.');
+  assert.equal(workers(Array.from({ length: 12 }, (_, index) => run(String(index), index % 2 ? 'codex' : 'claude', null))).length, 8, 'Only the last eight changes are kept.');
+});
+
 test('splits run side by side, each with its own line, up to Tasks at once (#162)', { skip: scriptCLIs }, async t => {
   const env = setup(t);
   env.broker.budget.setPolicy(env.c, { maxConcurrent: 2 });

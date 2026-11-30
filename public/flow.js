@@ -384,7 +384,13 @@
     const split = (c.splitRuns || []).findLast?.(run => run.status === 'working'), last = running ? null : c.lastRun || null, done = steps.filter(step => step.status === 'done').length;
     const agent = run => agentName(run?.provider, run?.connection === 'local' || run?.local === true);
     view.queue = (c.queue || []).length; view.paused = Boolean(c.queuePaused); view.waitsForSlot = Boolean(c.queueWaitsForSlot);
-    if (c.handoffOffer) { const offer = c.handoffOffer; view.notices.push({ text: `${agentName(offer.from.provider)} has used ${Math.round(offer.from.usedPercent)}% of its limit. Hand off to ${agentName(offer.to.provider)}${offer.to?.billingSource !== 'subscription' ? ' and accept its charges' : ''} in the chat.`, label: 'Show', run: showLatest }); }
+    if (c.handoffOffer) {
+      // A move within one agent names the two models (#198).
+      const offer = c.handoffOffer, same = offer.from.provider === offer.to.provider, name = (provider, model, fallback) => fallback || (model ? window.relayModelPicker?.modelName?.(provider, model) || model : agentName(provider));
+      view.notices.push({ text: same
+        ? `${name(offer.from.provider, offer.from.model, offer.from.modelName)} has used ${Math.round(offer.from.usedPercent)}% of its limit. Switch to ${name(offer.to.provider, offer.to.model, offer.to.modelName)}${offer.to?.billingSource !== 'subscription' ? ' and accept its charges' : ''} in the chat.`
+        : `${agentName(offer.from.provider)} has used ${Math.round(offer.from.usedPercent)}% of its limit. Hand off to ${agentName(offer.to.provider)}${offer.to?.billingSource !== 'subscription' ? ' and accept its charges' : ''} in the chat.`, label: 'Show', run: showLatest });
+    }
     if (plan?.chip === 'Plan waiting') view.notices.push({ text: plan.text, label: 'Open plan', run: () => window.relayPlanView?.open?.() });
     else if (plan?.board) view.notices.push({ text: plan.text, label: 'Open the Plan', run: () => window.relayBoard?.open?.() });
     if (approvals.length) {
@@ -585,8 +591,8 @@
     if (state.projectId !== tasksProjectId) { tasksAll = false; tasksProjectId = state.projectId; }
     if (cardOff('tasks')) { headline(card, { shown: false }); card.signature = null; card.body.replaceChildren(); card.foot.replaceChildren(); card.tools.replaceChildren(); return; }
     const tasks = visibleTasks(state);
-    // A Plan's cards and the Plan chat run as tasks too, but they're followed and read on the Plan, so they share one row
-    // here that opens the Plan view instead of keeping the Plan chat or a card inside Flow.
+    // A Plan's cards and the Plan chat run as tasks too, but a Plan's work stays in the Plan (#191), so they share one row
+    // here that opens the Plan's Run view instead of keeping the Plan chat or a card inside Flow.
     const isPlanTask = task => Boolean(task && !task.managed && (task.board || task.purpose === 'plan-chat'));
     const planChatTask = tasks.find(task => task.purpose === 'plan-chat') || null;
     const planOpen = tasks.filter(task => task.board && (['doing', 'review'].includes(task.cardColumn) || task.id === state.taskId || task.approvals > 0));
@@ -672,12 +678,13 @@
       list.append(row({ key: task.id, title: label, visual, word, sub: [doing || who, several ? task.folderName : ''].filter(Boolean).join(' · '), badge: task.approvals || 0, here: !state.taskDraft && state.taskId === task.id, onOpen: () => selectTask(task.id), openLabel: `Open “${label}”` }));
     }
     if (planOpen.length || planChatTask) {
-      const targetId = (planChatTask && (planChatTask.approvals > 0 || state.taskId === planChatTask.id)) ? planChatTask.id
-        : (state.taskId && planOpen.some(task => task.id === state.taskId)) ? state.taskId
-          : (planOpen.find(task => task.approvals > 0)?.id || (planOpen.length === 1 ? planOpen[0].id : null));
+      // The line opens the Plan's Run view (#191), on the card that needs you when one does. The Plan chat asking for an
+      // approval opens in Draft, where that chat is.
+      const chatAsks = Boolean(planChatTask && (planChatTask.approvals > 0 || state.taskId === planChatTask.id));
+      const targetId = chatAsks ? planChatTask.id : planOpen.find(task => task.approvals > 0)?.id || null;
       const word = planNeeds ? (planNeeds === 1 ? 'Needs approval' : `${planNeeds} approvals`) : planWorking ? `${planWorking} working` : planReview ? `${planReview} to review` : planWaiting ? `${planWaiting} waiting` : planOpen.length ? plural(planOpen.length, 'card') : 'Chat';
       const sub = [planWorking && planNeeds ? `${planWorking} working` : '', planWaiting && (planWorking || planNeeds) ? `${planWaiting} waiting` : '', planReview && (planWorking || planNeeds) ? `${planReview} to review` : ''].filter(Boolean).join(' · ');
-      list.append(row({ key: 'plan', title: 'Plan', visual: planNeeds ? 'approval' : planWorking ? 'working' : planReview ? 'review' : 'waiting', word, sub, badge: planNeeds, here: false, onOpen: () => { if (peeking) closePeek(); return window.relayBoard?.openTask?.(targetId ?? null) ?? window.relayBoard?.open?.(); }, openLabel: 'Open the Plan to follow its cards and read their results' }));
+      list.append(row({ key: 'plan', title: 'Plan', visual: planNeeds ? 'approval' : planWorking ? 'working' : planReview ? 'review' : 'waiting', word, sub, badge: planNeeds, here: false, onOpen: () => { if (peeking) closePeek(); return chatAsks ? window.relayBoard?.openTask?.(targetId) : window.relayBoard?.openRun?.(targetId) ?? window.relayBoard?.open?.(); }, openLabel: chatAsks ? 'Open the Plan chat, which needs you' : 'Open the Plan’s Run view to follow its cards and read their results' }));
     }
     for (const { task, about } of tasksAll ? own : own.slice(0, TASKS_SHOWN)) {
       const provider = (task.status === 'running' && task.runningProvider) || task.provider, running = task.status === 'running', actions = []; let end = null;
@@ -769,7 +776,8 @@
     const files = groups.flatMap(group => group.files.map(file => ({ repo: group.repo, file }))), clipped = groups.some(group => group.repo.changesClipped), noGit = Boolean(git) && !repos.length;
     const totals = files.length ? window.relayGit.totals(files.map(entry => entry.file)) : { added: 0, removed: 0 };
     const changed = groups.reduce((sum, group) => sum + group.total, 0), folderCount = folderEntries.length, hasAny = Boolean(files.length || folderCount);
-    const locked = running || !window.relayRewind || Boolean(state.taskId), lockHint = running ? 'Available when the current run finishes' : state.taskId ? 'Open the workspace chat to undo its runs' : '';
+    // In a task, its runs undo in its own copy or folder (#88).
+    const locked = running || !window.relayRewind, lockHint = running ? 'Available when the current run finishes' : '';
     const fallback = !hasAny && noGit ? runs.slice(0, 5) : [];
     const labelParts = [];
     if (changed) labelParts.push(`${plural(changed, 'file')} changed`);
@@ -781,7 +789,7 @@
     card.signature = signature;
     const body = card.body; body.replaceChildren(); card.foot.replaceChildren();
     card.state.replaceChildren(...(changed ? [totals.added ? node('span', 'diff-added', `+${totals.added}`) : '', totals.removed ? node('span', 'diff-removed', `−${totals.removed}`) : ''].filter(Boolean) : folderCount ? [document.createTextNode(plural(folderCount, 'untracked folder'))] : [document.createTextNode(git && !fallback.length ? (latest?.undone ? 'Undone' : 'None') : '')]));
-    card.tools.replaceChildren(...(runs.length && !state.taskId && window.relayTimeline?.open ? [toolButton('history', 'Timeline: every checkpoint, to look at or restore', () => window.relayTimeline.open())] : []));
+    card.tools.replaceChildren(...(runs.length && window.relayTimeline?.open ? [toolButton('history', 'Timeline: every checkpoint, to look at or restore', () => window.relayTimeline.open())] : []));
     if (hasAny) {
       const list = node('div', 'flow-files'), showRepoHead = repos.length > 1 || groups.length > 1;
       if (groups.length) {

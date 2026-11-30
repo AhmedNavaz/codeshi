@@ -98,6 +98,13 @@ label.settings-row { cursor: pointer; }
 .settings-code { max-height: 240px; margin: 10px 0; padding: 12px; overflow: auto; border-radius: 4px; background: var(--code-bg); color: var(--muted); font: 11px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-row-feedback { order: 3; flex-basis: 100%; display: grid; justify-items: start; gap: 8px; padding-top: 8px; font-size: 12px; color: var(--muted); }
+/* Several accounts for one agent (#186): an added account sits under its agent's row, and names stay on their line. */
+.settings-account-added { margin-left: 18px; border-left: 2px solid var(--border); }
+.settings-account .settings-row-label { overflow-wrap: anywhere; }
+.settings-badge { display: inline-flex; align-items: center; height: var(--control-md); padding: 0 8px; border-radius: 5px; background: var(--surface-input); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.settings-input { flex: 1 1 180px; min-width: 0; max-width: 280px; height: var(--control-md); padding: 0 9px; border: 1px solid var(--input-border); border-radius: 5px; background: var(--surface-input); color: var(--text); font: 12px var(--font); }
+.settings-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.settings-details .settings-rows { margin: 4px 0 12px; }
 .settings-dialog .segmented { max-width: 100%; }
 .settings-dialog .segmented button { cursor: pointer; }
 .settings-dialog .segmented button:disabled { opacity: .5; cursor: default; }

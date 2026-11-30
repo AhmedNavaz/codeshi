@@ -2,6 +2,7 @@ import { runGemini } from './gemini.mjs';
 import { spawn } from 'node:child_process';
 import { runCodex, runClaude, classifyError } from './providers.mjs';
 import { withBinaryPath } from './resolve-binary.mjs';
+import { accountEnvironment } from './account-environment.mjs';
 // The desktop app runs this worker as Node through its Electron binary. Agents and the commands they run must not
 // inherit that setting, or an Electron app they start (such as Codeshi itself, run from source) runs as plain
 // Node and fails.
@@ -33,7 +34,8 @@ process.on('message', async message => {
   const config = message.config;
   try {
     if (config.transport === 'cli') {
-      const child = spawn(config.bin, config.args, { cwd: config.workspace, env: withBinaryPath(config.bin), shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+      // The account's own environment (#186): the server's for the existing account, an added account's profile otherwise.
+      const child = spawn(config.bin, config.args, { cwd: config.workspace, env: withBinaryPath(config.bin, accountEnvironment(config.account)), shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdout.pipe(process.stdout); child.stderr.pipe(process.stderr);
       child.on('error', error => { send({ type: 'failure', message: error.message, category: classifyError(error) }); process.exitCode = 1; });
       // Piped output can still be queued, and disconnecting exits the worker, so wait until it is written.

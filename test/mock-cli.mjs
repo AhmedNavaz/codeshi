@@ -13,7 +13,9 @@ const context = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
 const config = JSON.parse(fs.readFileSync('.mock-scenarios.json', 'utf8'));
 // A key starting with ~ matches any request that contains the rest of it, for prompts Codeshi puts together from parts.
 const scenario = config[context.currentRequest] || Object.entries(config).find(([key]) => key.startsWith('~') && String(context.currentRequest).includes(key.slice(1)))?.[1] || {};
-fs.appendFileSync('.mock-captures.jsonl', `${JSON.stringify({ provider, args: process.argv.slice(2), prompt, context, cwd: process.cwd(), electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null })}\n`);
+// Which account's profile the agent was started with (#186), and whether a key that could sign it in as someone else got through.
+const account = { codexHome: process.env.CODEX_HOME ?? null, claudeConfig: process.env.CLAUDE_CONFIG_DIR ?? null, secureStorage: process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? null, openaiKey: process.env.OPENAI_API_KEY ?? null, anthropicKey: process.env.ANTHROPIC_API_KEY ?? null };
+fs.appendFileSync('.mock-captures.jsonl', `${JSON.stringify({ provider, args: process.argv.slice(2), prompt, context, cwd: process.cwd(), electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null, account })}\n`);
 
 // Split JSON records across writes, and leave one final event unterminated. This
 // exercises the production parser rather than calling its event handler directly.

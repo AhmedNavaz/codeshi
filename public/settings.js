@@ -110,6 +110,14 @@
     exportUsageBtn.id = 'settings-export-usage';
     exportUsageBtn.disabled = !api().getState().projectId || !window.relayLimits?.exportUsage;
     kit.row(usage, { label: t('Export task usage'), description: t('Save this workspace’s task times, agents, token totals and test results as JSON, with your requests and commands left out so it can be shared.'), keywords: 'export task usage ledger json without prompts share report', control: exportUsageBtn });
+    // What a plain click on a link or file path in a terminal does (#161): show its menu, or do its first item at once.
+    const links = window.relayTerminalLinks;
+    if (links) {
+      const terminal = kit.group(host, t('Terminal'));
+      const select = kit.select(terminal, { label: t('Clicking a link or file path'), description: t('In the terminal and the CLI tab. The menu shows the whole address or path, with Copy, Open in Codeshi and the other choices. {keys} always opens a link in your browser, or a file in Codeshi, at once.', { keys: links.keys[0] }), keywords: 'terminal link url address file path click menu open browser preview finder copy cli',
+        options: [['menu', t('Shows a menu')], ['open', t('Opens it at once')]], value: links.clickMode(), onChange: value => links.setClickMode(value) });
+      select.id = 'settings-terminal-click';
+    }
     const bridge = window.relayDesktop;
     if (bridge?.getKeepAwake && bridge?.setKeepAwake) {
       const work = kit.group(host, t('While agents work'));
@@ -282,14 +290,38 @@
     if (typeof usage.utilization === 'number') return t('{percent}% used', { percent: Math.round(usage.utilization * 100) });
     return t('Usage in the details');
   }
-  function accountState() { const state = api().getState(); return JSON.stringify([state.accounts, state.accountChecks, state.accountsChecking, state.usage]); }
+  // What the page shows, so it redraws only when something in it changed: the existing accounts the app checks, and every
+  // added account (#186).
+  const accountsModule = () => window.relayAccounts;
+  function accountState() {
+    const state = api().getState(), A = accountsModule();
+    return JSON.stringify([state.accounts, state.accountChecks, state.accountsChecking, state.usage, A ? ['codex', 'claude', 'gemini'].map(provider => A.entries(provider).map(entry => [entry, A.status(provider, entry.id), A.usage(provider, entry.id), A.checking(provider, entry.id), A.lastCheck(provider, entry.id)])) : null]);
+  }
   // Checks run in the background; the row shows progress at once and redraws when the answer arrives.
-  function recheck() { api().refreshAccounts({ force: true }).catch(() => {}); render('accounts'); }
+  function recheck() { api().refreshAccounts({ force: true }).catch(() => {}); accountsModule()?.refresh({ force: true }).catch(() => {}); render('accounts'); }
+  // What is using an account, as the server says it.
+  const useName = what => ({ 'a run': t('a run'), 'a sign-in': t('a sign-in'), 'a routing check': t('a routing check') })[what] || what;
+  // An added account works only through a connection that keeps its sign-in apart: Claude Code, Codex, and Google's own
+  // Antigravity connection, not the Gemini CLI.
+  // A sign-in's note and link, kept by account across redraws until the account is signed in or ten minutes pass.
+  const signInNotes = new Map();
+  function signInNote(row, provider, id, signedIn) {
+    const at = `${provider}:${id}`, saved = signInNotes.get(at);
+    if (!saved || signedIn || Date.now() - saved.at > 10 * 60 * 1000) { signInNotes.delete(at); return; }
+    const feedback = node('div', undefined, 'settings-row-feedback'); feedback.setAttribute('role', 'status');
+    feedback.append(node('span', saved.message));
+    if (saved.url) feedback.append(kit.button(t('Open sign-in page'), () => openExternal(saved.url), 'primary'));
+    feedback.append(kit.button(t('Dismiss'), () => { signInNotes.delete(at); feedback.remove(); }));
+    row.append(feedback);
+  }
+  const keepNote = (provider, id, result, fallback = null) => { const url = result?.authUrl || result?.url || null; signInNotes.set(`${provider}:${id}`, { at: Date.now(), url, message: fallback || result?.message || (url ? t('Open the provider’s sign-in page to finish, then refresh.') : t('Finish signing in in the provider’s window, then refresh.')) }); };
+  const canAdd = (provider, account) => Boolean(account?.installed) && (provider !== 'gemini' || account.source === 'antigravity-acp' || account.authMode === 'google-oauth');
   function accounts(host) {
-    const state = api().getState(), rows = kit.group(host, t('Agent accounts'), t('Codeshi uses the accounts already signed in on this computer. Models and reasoning effort are chosen in the message box.'));
+    const state = api().getState(), A = accountsModule(), rows = kit.group(host, t('Agent accounts'), t('Codeshi uses the accounts already signed in on this computer. Add another account of the same agent to keep working when one runs out: Codeshi moves the task to it before handing off to another agent. Models and reasoning effort are chosen in the message box.'));
     accountSignature = accountState();
     for (const provider of ['codex', 'claude', 'gemini']) {
       const account = state.accounts?.[provider], check = state.accountChecks?.[provider] || {}, checking = Boolean(state.accountsChecking?.[provider]), guide = installGuides[provider];
+      const several = Boolean(A?.multiple(provider)), existing = A?.get(provider, 'existing');
       const refresh = kit.button('', recheck, 'settings-icon-button settings-refresh'); refresh.append(node('span', t('Refresh status'), 'sr-only')); refresh.title = t('Refresh status'); refresh.disabled = checking;
       const status = checking ? t('Checking…') : !account ? check.failure === 'timeout' ? t('Check timed out') : t('Status unavailable') : accountLabel(account);
       const tone = checking ? '' : !account ? 'warning' : account.authenticated === true ? 'positive' : account.installed ? 'warning' : '';
@@ -301,12 +333,17 @@
         if (account.authenticated !== true) controls.push(kit.button(t('Connect account'), () => connect(provider, row), 'primary'));
         if (provider === 'gemini' && account.source !== 'antigravity-acp') controls.push(installButton());
         controls.push(kit.button(t('Usage & limits'), () => { modal.close(); window.relayUsage?.open(provider); }));
+        if (several) controls.push(...defaultControls(provider, existing, account.authenticated === true));
+        if (A && canAdd(provider, account)) controls.push(kit.button(t('Add account'), () => askToAdd(provider, row)));
       }
-      const row = kit.row(rows, { label: providerName(provider), keywords: `${provider} account sign in connect usage plan billing`, control: [...controls, refresh] });
-      row.classList.add('settings-account'); row.dataset.provider = provider;
+      // With several accounts, the one on this computer is named too, so it can be told apart.
+      const label = several ? `${providerName(provider)} · ${existing?.label || t('This computer’s sign-in')}` : providerName(provider);
+      const row = kit.row(rows, { label, keywords: `${provider} account accounts add another sign in connect usage plan billing`, control: [...controls, refresh] });
+      row.classList.add('settings-account'); row.dataset.provider = provider; row.dataset.account = 'existing';
       const text = row.querySelector('.settings-row-text'), line = node('span', undefined, 'settings-row-description');
       const dot = node('span', status, `settings-status ${tone}`); line.append(dot); if (summary) line.append(document.createTextNode(` · ${summary}`)); text.append(line);
       if (account && check.failure) text.append(node('span', check.failure === 'timeout' ? t('The last check timed out at {failed}, so this shows the result from {checked}.', { failed: date(check.failedAt), checked: date(check.checkedAt) }) : t('The last check failed at {failed}, so this shows the result from {checked}.', { failed: date(check.failedAt), checked: date(check.checkedAt) }), 'settings-row-description warning'));
+      if (existing?.duplicate) text.append(node('span', t('{agent} reports the same person signed in as another account here, so the two share their limits.', { agent: providerName(provider) }), 'settings-row-description warning'));
       // The details: what Codeshi knows about the account, and the actions you need less often.
       const details = kit.details(row, t('Details')), facts = node('dl', undefined, 'settings-facts'), fact = (label, value) => { const item = node('div'); item.append(node('dt', label), node('dd', value)); facts.append(item); };
       if (account?.installed) {
@@ -315,6 +352,7 @@
         if (state.conversation?.lastRun?.provider === provider && state.conversation.lastRun.effectiveModel) fact(t('Last used'), state.conversation.lastRun.effectiveModel);
       }
       fact(t('Last checked'), date(check.checkedAt) || t('Not yet')); details.append(facts);
+      if (several) details.append(nameForm(provider, existing));
       if (account && !account.installed && guide.command) details.append(node('pre', guide.command, 'settings-code'));
       if (provider === 'gemini' && account?.installed) details.append(node('p', account.message || t('Gemini connects through Google Antigravity. Models and usage limits come from your Google account.'), 'settings-note'));
       const more = node('div', undefined, 'settings-actions');
@@ -322,11 +360,93 @@
       if (account?.authenticated === true) more.append(kit.button(t('Disconnect account'), async () => { await api().post(`/api/providers/${provider}/disconnect`); recheck(); }, 'danger'));
       if (more.childNodes.length) details.append(more);
       if (account) { const raw = kit.details(details, t('Technical details')); raw.append(node('pre', JSON.stringify(account, null, 2), 'settings-code')); }
+      // The agent's added accounts, right after its own row.
+      for (const entry of A ? A.entries(provider).filter(item => item.managed) : []) addedRow(rows, provider, entry);
     }
     const billing = kit.group(host, t('Billing'));
     kit.toggle(billing, { label: t('Allow API and unconfirmed billing'), description: t('For this session, let runs use an account billed by API usage, or one whose billing can’t be confirmed. Subscription accounts don’t need this.'), keywords: 'api charges cost billing accept', checked: window.relayBillingConfirmed === true, onChange: value => { window.relayBillingConfirmed = value; window.dispatchEvent(new CustomEvent('relay-billing')); } });
     const about = kit.details(host, t('About account connections'));
     kit.note(about, t('Sign-in uses each provider’s own flow, and credentials stay with the provider; Codeshi never switches you to API billing by itself. Codex read-only uses its own sandbox, and Claude and the Gemini CLI connection restrict their tools. Antigravity coding uses its own approvals and workspace trust, so choose Codex or Claude for read-only work. Managed runs turn off project hooks where supported; administrator policy may still apply.'));
+    kit.note(about, t('Each added account keeps its sign-in in a folder of its own inside Codeshi’s data folder, and signs in through the agent’s own sign-in. Codeshi checks that a new account starts signed out before you sign in, and won’t use one the agent doesn’t keep apart from your other sign-ins. Added Claude accounts sign in to a Claude subscription. A task moves to another account only where it could already hand off: Normal asks first, and Flow moves it by itself only to a subscription with confirmed room.'));
+  }
+  // An account action, then the page as it is afterwards: a redraw asked for while the action ran was skipped.
+  const then = work => async () => { await work(); render('accounts'); };
+  // "Used for new tasks", or the button that makes it so. Only a signed-in account can be chosen.
+  function defaultControls(provider, entry, signedIn) {
+    if (!entry) return [];
+    if (entry.default) { const badge = node('span', t('Used for new tasks'), 'settings-badge'); return [badge]; }
+    if (!entry.enabled || !signedIn) return [];
+    return [kit.button(t('Use for new tasks'), then(() => accountsModule().update(provider, entry.id, { default: true })))];
+  }
+  // A name for an account, so two of one agent can be told apart. Empty goes back to the name Codeshi gives it.
+  function nameForm(provider, entry) {
+    const form = node('div', undefined, 'settings-actions'), input = node('input', undefined, 'settings-input');
+    input.type = 'text'; input.maxLength = 60; input.value = entry?.label || ''; input.placeholder = t('Name, such as Work or Personal');
+    input.setAttribute('aria-label', t('Account name'));
+    form.append(input, kit.button(t('Save name'), then(() => accountsModule().update(provider, entry.id, { label: input.value }))));
+    return form;
+  }
+  // One added account: its name, sign-in, plan and usage, the actions you need often, and the rest in its details.
+  function addedRow(rows, provider, entry) {
+    const A = accountsModule(), account = A.status(provider, entry.id), use = A.usage(provider, entry.id), checking = A.checking(provider, entry.id), last = A.lastCheck(provider, entry.id);
+    const apart = !account || (account.isolation !== 'failed' && account.isolation !== 'unsupported');
+    const status = !entry.enabled ? t('Turned off') : checking ? t('Checking…') : !account ? last.failure ? t('Status unavailable') : t('Not checked yet') : !apart ? t('Not kept apart') : accountLabel(account);
+    const tone = !entry.enabled || checking ? '' : !account || !apart ? 'warning' : account.authenticated === true ? 'positive' : 'warning';
+    const signedIn = apart && account?.authenticated === true;
+    const summary = account && apart && account.installed ? [account.planType || account.subscriptionType ? t('{plan} plan', { plan: String(account.planType || account.subscriptionType).replace(/[_-]/g, ' ') }) : '', signedIn ? billingLabel(account) : '', signedIn ? usageLabel(account.usage, use) : ''].filter(Boolean).join(' · ') : '';
+    const controls = [];
+    if (entry.enabled && apart && account?.installed && account.authenticated !== true) controls.push(kit.button(t('Sign in'), () => signIn(provider, entry.id, row), 'primary'));
+    controls.push(...defaultControls(provider, entry, signedIn));
+    const refresh = kit.button('', () => A.check(provider, entry.id, { force: true }), 'settings-icon-button settings-refresh'); refresh.append(node('span', t('Refresh status'), 'sr-only')); refresh.title = t('Refresh status'); refresh.disabled = checking;
+    const row = kit.row(rows, { label: entry.name, keywords: `${provider} account added another sign in usage`, control: [...controls, refresh] });
+    row.classList.add('settings-account', 'settings-account-added'); row.dataset.provider = provider; row.dataset.account = entry.id;
+    const text = row.querySelector('.settings-row-text'), line = node('span', undefined, 'settings-row-description');
+    line.append(node('span', status, `settings-status ${tone}`)); if (summary) line.append(document.createTextNode(` · ${summary}`)); text.append(line);
+    if (account && !apart) text.append(node('span', account.error || t('{agent} didn’t keep this account’s sign-in apart from your others, so Codeshi won’t use it.', { agent: providerName(provider) }), 'settings-row-description warning'));
+    if (last.failure) text.append(node('span', t('The last check failed at {failed}.', { failed: date(last.failedAt) }), 'settings-row-description warning'));
+    if (entry.duplicate) text.append(node('span', t('{agent} reports the same person signed in as another account here, so the two share their limits.', { agent: providerName(provider) }), 'settings-row-description warning'));
+    if (entry.inUse) text.append(node('span', t('In use by {what}.', { what: useName(entry.inUse) }), 'settings-row-description'));
+    const details = kit.details(row, t('Details')), facts = node('dl', undefined, 'settings-facts'), fact = (label, value) => { const item = node('div'); item.append(node('dt', label), node('dd', value)); facts.append(item); };
+    if (signedIn) { fact(t('Billing'), billingLabel(account)); fact(t('Usage'), usageLabel(account.usage, use)); }
+    fact(t('Last checked'), date(last.checkedAt) || t('Not yet')); details.append(facts, nameForm(provider, entry));
+    const switches = node('div', undefined, 'settings-rows');
+    kit.toggle(switches, { label: t('Use this account'), description: t('When it’s off, nothing runs on it, and tasks don’t move to it.'), checked: entry.enabled, onChange: value => perform(then(() => A.update(provider, entry.id, { enabled: value }))) });
+    details.append(switches);
+    const more = node('div', undefined, 'settings-actions');
+    if (entry.signingIn) more.append(kit.button(t('Cancel sign-in'), then(async () => { await A.cancelSignIn(provider, entry.id); signInNotes.delete(`${provider}:${entry.id}`); await A.refresh({ force: true }); })));
+    if (signedIn) more.append(kit.button(t('Sign out'), then(() => A.signOut(provider, entry.id)), 'danger'));
+    // Removing signs the account out first and deletes only its own folder. It asks once more before doing it.
+    const remove = kit.button(t('Remove account'), async () => {
+      if (remove.dataset.confirm !== 'true') { remove.dataset.confirm = 'true'; remove.textContent = t('Remove, and sign it out'); remove.setAttribute('aria-describedby', note.id); return; }
+      await A.remove(provider, entry.id); render('accounts');
+    }, 'danger');
+    const note = node('p', t('Removing signs this account out of {agent} and deletes its folder in Codeshi. Your conversations stay.', { agent: providerName(provider) }), 'settings-note'); note.id = `settings-remove-${provider}-${entry.id}`;
+    more.append(remove); details.append(more, note);
+    signInNote(row, provider, entry.id, signedIn);
+  }
+  // Adding an account: a name, then the agent's own sign-in in your browser.
+  function askToAdd(provider, row) {
+    row.querySelector('.settings-row-feedback')?.remove();
+    const feedback = node('div', undefined, 'settings-row-feedback'), form = node('div', undefined, 'settings-actions'), input = node('input', undefined, 'settings-input');
+    input.type = 'text'; input.maxLength = 60; input.placeholder = t('Name, such as Work or Personal'); input.setAttribute('aria-label', t('Name for the new {agent} account', { agent: providerName(provider) }));
+    feedback.append(node('span', t('Codeshi makes an empty profile for the new account, checks that {agent} keeps it apart from your other sign-ins, then opens {agent}’s sign-in.', { agent: providerName(provider) })));
+    const add = kit.button(t('Add and sign in'), async () => {
+      const result = await accountsModule().add(provider, input.value);
+      // The note goes on the new account's row, which the redraw below adds.
+      keepNote(provider, result.account.id, result.login, result.loginError ? t('The account was added, but its sign-in didn’t open: {reason}. Sign in from its row.', { reason: result.loginError }) : null);
+      feedback.remove();
+      await accountsModule().refresh({ force: true });
+      render('accounts');
+    }, 'primary');
+    form.append(input, add, kit.button(t('Cancel'), () => feedback.remove()));
+    feedback.append(form); row.append(feedback); input.focus?.();
+  }
+  async function signIn(provider, id, row) {
+    const result = await accountsModule().signIn(provider, id);
+    keepNote(provider, id, result);
+    row.querySelector('.settings-row-feedback')?.remove();
+    signInNote(row, provider, id, false);
+    accountsModule().refresh({ force: false }).catch(() => {});
   }
   // Downloading Google's connection takes a moment, so its button says so until it is done.
   function installButton() {
@@ -386,7 +506,7 @@
     page = HEADINGS[heading] || ALIASES[next] || (PAGES.some(([id]) => id === next) ? next : 'general');
     search.value = ''; error.hidden = true;
     // Opening Settings checks again any account whose last check is old or failed, in the background.
-    if (!modal.open) { modal.showModal(); keepAwake = null; handoff = null; api().refreshAccounts({ force: false }).catch(() => {}); renderAll(); } else show();
+    if (!modal.open) { modal.showModal(); keepAwake = null; handoff = null; api().refreshAccounts({ force: false }).catch(() => {}); window.relayAccounts?.refresh({ force: false }).catch(() => {}); renderAll(); } else show();
     if (heading) [...sections[page].querySelectorAll('h3')].find(item => item.textContent === t(heading))?.scrollIntoView?.({ block: 'start' }); // i18n-ignore: each heading is translated where it is drawn
   }
 
@@ -398,6 +518,6 @@
   $('relay-settings')?.addEventListener('click', () => open('general'));
   // Keep awake can change from the status bar, the menus or the menu bar status while Settings is open.
   window.relayDesktop?.onKeepAwakeChanged?.(state => { keepAwake = state; const box = $('settings-keep-awake'); if (box) box.checked = state.enabled === true; });
-  window.addEventListener('relay-state', () => { if (modal.open && !busy && sections.accounts && accountSignature !== accountState()) render('accounts'); });
+  window.addEventListener('relay-state', () => { if (modal.open && !busy && sections.accounts && accountSignature !== accountState() && !sections.accounts.querySelector('.settings-row-feedback .settings-input, .settings-input:focus')) render('accounts'); });
   window.relaySettings = { open, close: () => modal.close(), isOpen: () => modal.open, kit };
 })();

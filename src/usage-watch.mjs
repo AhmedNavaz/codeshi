@@ -40,6 +40,10 @@ export function observeRunSize(c, run) {
   if (!partial) { seen.tokens = [...seen.tokens, tokens].slice(-BASELINE_RUNS); seen.count++; }
 }
 
+// Where an account's readings are kept (#186): the existing account under the agent's name, as before, and an added one
+// under its own key, so readings from two accounts are never compared as one limit moving.
+export const quotaKey = (provider, account = null) => { const id = typeof account === 'string' ? account : account?.accountId || null; return !id || id === 'existing' ? provider : `${provider}@${id}`; };
+const runAccount = run => run.account || 'existing';
 export function observeReading(c, provider, reading) {
   c.quotaHistory ||= {};
   c.quotaHistory[provider] = [...(c.quotaHistory[provider] || []), reading].slice(-READINGS_KEPT);
@@ -64,10 +68,12 @@ function limitMoves(readings, run, { includeScoped = false } = {}) {
   return { after, moves };
 }
 
-// What the agent usually spends on a run in each quota window, worked out from recorded per-run window moves (#128).
-export function usualWindowSpend(c, provider) {
-  const readings = (c?.quotaHistory?.[provider] || []).filter(reading => Number.isFinite(Date.parse(reading.observedAt))).sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
-  const runs = (c?.runs || []).filter(item => item.provider === provider && !item.local && item.endedAt && (!item.status || item.status === 'complete'));
+// What the agent usually spends on a run in each quota window, worked out from recorded per-run window moves (#128). Each
+// account has its own readings and runs (#186): a move to another account is neither a rise nor a drop.
+export function usualWindowSpend(c, provider, account = null) {
+  const id = (typeof account === 'string' ? account : account?.accountId) || 'existing';
+  const readings = (c?.quotaHistory?.[quotaKey(provider, id)] || []).filter(reading => Number.isFinite(Date.parse(reading.observedAt))).sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
+  const runs = (c?.runs || []).filter(item => item.provider === provider && runAccount(item) === id && !item.local && item.endedAt && (!item.status || item.status === 'complete'));
   if (!readings.length || !runs.length) return null;
   const byWindowList = {}, byTierList = { standard: [], deep: [] }, shortList = [], weeklyList = [];
   const seen = runs.map(item => limitMoves(readings, item, { includeScoped: true }));
@@ -96,8 +102,8 @@ export function usualWindowSpend(c, provider) {
 // or moves at least twice as far. A new reset period starts over. Runs close together can share their readings, and then
 // the move is told once, for the latest of them.
 function withLargeMoves(c, run) {
-  const readings = (c.quotaHistory?.[run.provider] || []).filter(reading => Number.isFinite(Date.parse(reading.observedAt))).sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
-  const runs = c.runs.filter(item => item.provider === run.provider && !item.local && item.endedAt), seen = runs.map(item => limitMoves(readings, item)), told = new Map();
+  const readings = (c.quotaHistory?.[quotaKey(run.provider, runAccount(run))] || []).filter(reading => Number.isFinite(Date.parse(reading.observedAt))).sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
+  const runs = c.runs.filter(item => item.provider === run.provider && runAccount(item) === runAccount(run) && !item.local && item.endedAt), seen = runs.map(item => limitMoves(readings, item)), told = new Map();
   let result = [];
   runs.forEach((item, index) => {
     const { after, moves } = seen[index];

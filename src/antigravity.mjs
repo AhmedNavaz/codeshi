@@ -5,6 +5,7 @@ import { GeminiClient } from './acp-client.mjs';
 import { commandEnvironment, withBinaryPath } from './resolve-binary.mjs';
 import { googleRelay, relayEnvironment } from './google-relay.mjs';
 import { cleanQuestions } from './agent-questions.mjs';
+import { identityOf } from './account-registry.mjs';
 
 export const isAntigravityACP = bin => /^(?:agy_acp_server(?:\.par|\.exe)?|antigravity-acp)$/i.test(path.basename(bin || ''));
 export const antigravityReadOnly = 'Antigravity does not expose a verified read-only mode through this connection. Choose Edit with approvals, or use Codex or Claude for read-only work.';
@@ -82,9 +83,12 @@ export function prepareSkillHome(googleRoot, profile, folder) {
   linkProfile(home, profile);
   return home;
 }
+// googleProfile: where one Google account keeps its sign-in (#186), laid out like the Google folder: profile/, and homes/
+// for runs with skills. The existing account's is the Google folder itself; an added account has its own, and the runtime
+// installed in the Google folder is shared by all of them.
 export function antigravityInvocation(config) {
   if (config.mode === 'read') throw new Error(antigravityReadOnly);
-  const root = config.googleRoot || defaultGoogleRoot(), profile = path.join(root, 'profile');
+  const root = config.googleProfile || config.googleRoot || defaultGoogleRoot(), profile = path.join(root, 'profile');
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const home = config.skills?.folder ? prepareSkillHome(root, profile, config.skills.folder) : profile;
   // The runtime starts the agent's commands without a login shell, so they see only this PATH. An app opened from Finder
@@ -140,6 +144,11 @@ export function antigravityAccount(session) {
   const tier = session?._meta?.antigravity?.tier;
   return { authenticated: true, authMode: 'google-oauth', billingSource: tier?.id && tier?.name ? 'subscription' : 'unknown', ...(tier?.name ? { planType: String(tier.name).slice(0, 120) } : {}) };
 }
+// Which Google account a session is, kept only as a hash, when the runtime says (#186). Only an account check reports it.
+export function antigravityIdentity(session) {
+  const meta = session?._meta?.antigravity;
+  return identityOf('gemini', meta?.email || meta?.user?.email || meta?.account?.email);
+}
 
 const connections = new Map(), activeClients = new Set();
 export function closeGoogleConnections() {
@@ -148,8 +157,8 @@ export function closeGoogleConnections() {
   for (const client of activeClients) client.close();
   activeClients.clear();
 }
-export function createGoogleMetadataClient({ bin, googleRoot, relay }, clientFactory) {
-  const options = antigravityInvocation({ bin, googleRoot, mode: 'edit', relay });
+export function createGoogleMetadataClient({ bin, googleRoot, googleProfile, relay }, clientFactory) {
+  const options = antigravityInvocation({ bin, googleRoot, googleProfile, mode: 'edit', relay });
   const cwd = path.join(options.env.GEMINI_HOME, 'metadata'); fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const client = clientFactory({ bin, cwd, ...options });
   activeClients.add(client);
@@ -170,7 +179,8 @@ export async function googleMetadata(options, clientFactory = options => new Gem
       const model = session.configOptions?.find(option => option.id === 'model');
       const effort = session.configOptions?.find(option => ['thinking_level', 'thought_level'].includes(option.id));
       const models = leaves(model?.options).filter(row => typeof row.value === 'string').map(row => ({ id: row.value, model: row.value, displayName: row.name || row.value, description: row.description || '', isDefault: row.value === model.currentValue, supportedReasoningEfforts: leaves(effort?.options).map(row => ({ reasoningEffort: row.value, description: row.name || row.value })) }));
-      return { installed: true, available: true, version: initialized.agentInfo.version, ...antigravityAccount(session), models, capabilities, source: 'antigravity-acp', manualSelection: false };
+      const identity = antigravityIdentity(session);
+      return { installed: true, available: true, version: initialized.agentInfo.version, ...antigravityAccount(session), ...(identity ? { identity } : {}), models, capabilities, source: 'antigravity-acp', manualSelection: false };
     } catch (error) {
       if (!/authenticat|sign.?in|login/i.test(error.message)) throw googleConnectionError(error, log());
       return { installed: true, available: true, version: initialized.agentInfo.version, authenticated: false, authMode: 'google-oauth', billingSource: 'unknown', models: [], capabilities, source: 'antigravity-acp', manualSelection: false, message: 'Sign in with Google to see the models available to your Antigravity account.' };
@@ -179,7 +189,7 @@ export async function googleMetadata(options, clientFactory = options => new Gem
   finally { activeClients.delete(client); client.close(); }
 }
 export async function connectGoogle(options, clientFactory = options => new GeminiClient(options)) {
-  const key = options.googleRoot || defaultGoogleRoot();
+  const key = options.googleProfile || options.googleRoot || defaultGoogleRoot();
   const current = connections.get(key); if (current) return { started: true, nativeFlow: true, authUrl: current.url, message: 'Google sign-in is already open. Complete it in your browser, then refresh status.' };
   const { client } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
   try {
@@ -201,7 +211,7 @@ export async function connectGoogle(options, clientFactory = options => new Gemi
   } catch (error) { activeClients.delete(client); client.close(); connections.delete(key); throw error; }
 }
 export async function disconnectGoogle(options, clientFactory = options => new GeminiClient(options)) {
-  const current = connections.get(options.googleRoot || defaultGoogleRoot()); current?.client.close(); connections.delete(options.googleRoot || defaultGoogleRoot());
+  const key = options.googleProfile || options.googleRoot || defaultGoogleRoot(), current = connections.get(key); current?.client.close(); connections.delete(key);
   const { client } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
   try { const initialized = await initializeAntigravity(client); if (!initialized.agentCapabilities?.auth?.logout) throw new Error('Manage sign-out in the native Antigravity client.'); await client.request('logout'); return { disconnected: true }; }
   finally { activeClients.delete(client); client.close(); }

@@ -18,6 +18,7 @@ const every = value => Object.fromEntries(MOMENTS.map(moment => [moment, value])
 // a system notification unless `panel` shows it near the top of the screen instead. `progressPill` keeps a small
 // pill under the menu bar while agents work (#75), whichever way banners show and with or without the menu bar
 // status. A new installation turns it on; one from before it existed keeps it off until turned on.
+// `pillOverFullScreen` keeps that pill over full-screen apps too (#156). It is off until turned on, new installation or not.
 export const alertDefaults = Object.freeze({
   banner: Object.freeze({ on: true, ...every(true), panel: false }),
   sound: Object.freeze({ on: false, ...every(true), volume: 70, background: false }),
@@ -27,7 +28,10 @@ export const alertDefaults = Object.freeze({
   phone: Object.freeze({ on: true, ...every(true) }),
   statusItem: true,
   progressPill: false,
+  pillOverFullScreen: false,
 });
+// The switches that are a single on or off, apart from the ways of alerting.
+const SWITCHES = { statusItem: 'Turn the status icon on or off.', progressPill: 'Turn the progress pill on or off.', pillOverFullScreen: 'Turn the pill over full-screen apps on or off.' };
 const copy = value => ({ ...value, ...Object.fromEntries(CHANNELS.map(channel => [channel, { ...value[channel] }])) });
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
 
@@ -54,8 +58,7 @@ export function alertPreferences(saved = {}) {
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) continue;
     for (const [key, item] of Object.entries(saved)) if (valid(channel, key, item)) result[channel][key] = item;
   }
-  if (typeof value.statusItem === 'boolean') result.statusItem = value.statusItem;
-  if (typeof value.progressPill === 'boolean') result.progressPill = value.progressPill;
+  for (const key of Object.keys(SWITCHES)) if (typeof value[key] === 'boolean') result[key] = value[key];
   return result;
 }
 
@@ -63,14 +66,13 @@ export function alertPreferences(saved = {}) {
 export function mergeAlertPreferences(current, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) fail('Alert settings must be an object.');
   for (const [key, value] of Object.entries(patch)) {
-    if (key === 'statusItem') { if (typeof value !== 'boolean') fail('Turn the status icon on or off.'); continue; }
-    if (key === 'progressPill') { if (typeof value !== 'boolean') fail('Turn the progress pill on or off.'); continue; }
+    if (Object.hasOwn(SWITCHES, key)) { if (typeof value !== 'boolean') fail(SWITCHES[key]); continue; }
     if (!CHANNELS.includes(key)) fail('Unknown alert setting.');
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Alert settings must be an object.');
     for (const [name, item] of Object.entries(value)) if (!valid(key, name, item)) fail(key === 'sound' && name === 'volume' ? 'Volume must be a whole number from 0 to 100.' : 'Turn each alert on or off.');
   }
   const next = copy(current);
-  for (const [key, value] of Object.entries(patch)) { if (key === 'statusItem' || key === 'progressPill') next[key] = value; else Object.assign(next[key], value); }
+  for (const [key, value] of Object.entries(patch)) { if (Object.hasOwn(SWITCHES, key)) next[key] = value; else Object.assign(next[key], value); }
   return next;
 }
 
@@ -102,6 +104,14 @@ export const pillSample = (t = value => value) => ({ kind: 'progress', title: t(
 // Whether the pill under the menu bar may show live progress (#75). It is a choice of its own, like the menu bar
 // status: either, both or neither. Whether Codeshi is in front, and whether anything is running, is decided where it shows.
 export const progressPillOn = preferences => preferences?.progressPill === true;
+// Where the pill may show (#156): `on`, and `fullScreen` when it also stays over full-screen apps. Windows can't keep a
+// window above other apps yet off full-screen ones, so there the pill needs both switches, which Settings shows as one:
+// a pill turned on there for #75's Mac pill, or by a new installation, stays off until chosen on Windows itself.
+export function pillPlacement(preferences, platform = process.platform) {
+  const on = progressPillOn(preferences), fullScreen = preferences?.pillOverFullScreen === true;
+  if (platform === 'win32') return { on: on && fullScreen, fullScreen: true };
+  return { on, fullScreen: on && fullScreen };
+}
 
 // What a phone's lock screen shows for one alert, or null for none. Anyone holding the phone can read it, so it says
 // only what kind of thing happened and in which workspace: never a command, a file, a question or the agent's reply.

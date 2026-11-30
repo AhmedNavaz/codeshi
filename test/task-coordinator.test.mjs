@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { noSymlinks, scriptCLIs } from './platform.mjs';
 import { captureReview, listReviewChanges, reviewFreshness } from '../src/agent-review.mjs';
 import { Broker } from '../src/broker.mjs';
+import { createCheckpointRoutes } from '../src/checkpoint-routes.mjs';
 import { MutationCoordinator } from '../src/mutation-lock.mjs';
 import { createRelayServer } from '../src/server.mjs';
 import { applyPlan, checkCombined, createWorktree, folderIdentity, ignoredPaths, integrationPlan, markerLabels, ownCheck, pathsOverlap, planIsolation, prepareResolution, refreshWorktree, uncommittedCount, unrestricted } from '../src/task-isolation.mjs';
@@ -1128,4 +1130,90 @@ test('task files and diffs can be previewed from a live copy, merged folder or k
   const branchDiff = await call(`/api/git/diff?path=docs%2Fbranch.md&taskId=${t2.id}`);
   assert.equal(branchDiff.status, 200);
   assert.match(branchDiff.body.diff, /\+only on branch/);
+});
+
+// Undo inside a task (#88): the checkpoint routes with ?task= work on the task's own checkpoints.
+function checkpointCalls(env) {
+  let result;
+  const registry = { broker: () => env.broker, mainConversationId: () => env.c.id, get: () => ({ folders: env.list }), withMutation: async (_id, _operation, work) => work() };
+  const route = createCheckpointRoutes({ registry, body: async req => req.input, json: (_res, status, value) => { result = { status, value }; } });
+  return async (pathname, method = 'GET', input = {}, task = null) => { result = null; await route({ req: { method, input }, res: {}, url: new URL(`http://localhost${pathname}?projectId=p${task ? `&task=${task}` : ''}`) }); return result.value; };
+}
+
+test('a task’s runs undo, redo and restore in its own copy, never the folder, and its Timeline lists only its checkpoints (#88)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, root => ({ a: repository(path.join(root, 'a'), { 'app.js': 'one\n' }) })), call = checkpointCalls(env);
+  const task = hold(env, 'a', 'Hold A'); await working(env, task);
+  const copy = () => env.task(task.id).scopePath, read = name => fs.readFileSync(path.join(copy(), name), 'utf8'), there = name => fs.existsSync(path.join(copy(), name));
+  const folder = name => fs.readFileSync(path.join(env.folders.a, name), 'utf8'), lane = () => env.lane(task.id);
+  assert.equal(env.task(task.id).mode, 'worktree');
+  await assert.rejects(call('/api/checkpoints/apply', 'POST', { target: { kind: 'run', id: randomUUID() }, digest: 'x' }, task.id), /Wait for this task’s run to finish/, 'Nothing is undone while its agent works.');
+  edit(env, task, 'app.js', 'two\n'); edit(env, task, 'added.txt', 'new\n');
+  env.release(copy()); await finished(env, task);
+  const runId = await until(() => Object.entries(lane().c.snapshots || {}).find(([, saved]) => saved.after)?.[0], 'the run’s checkpoint after');
+  assert.equal(lane().c.snapshots[runId].before.folders[0].copyBase, env.task(task.id).base, 'Each checkpoint saves what the copy is measured from.');
+  assert.equal(env.broker.tasks.view(env.c, task.id).checkpoints[runId].files, 2, 'The task’s message offers Undo.');
+
+  const timeline = await call('/api/checkpoints', 'GET', {}, task.id);
+  assert.deepEqual(timeline.entries.map(entry => [entry.kind, entry.canUndo, entry.checkpoints.every(point => point.available)]), [['run', true, true]], 'Only the task’s own run, with no commits.');
+  assert.equal((await call('/api/checkpoints')).entries.some(entry => entry.kind === 'run'), false, 'The workspace chat’s Timeline doesn’t list it.');
+  await assert.rejects(call('/api/checkpoints/commit', 'GET', {}, task.id), error => error.status === 404);
+
+  const target = { kind: 'run', id: runId }, preview = await call('/api/checkpoints/preview', 'POST', { target }, task.id);
+  assert.deepEqual(preview.files.map(file => [file.path, file.action]).sort(), [['added.txt', 'remove'], ['app.js', 'restore']]);
+  // It takes the lease its runs take, on its copy.
+  const lease = env.mutations.acquireMany([copy()], 'another change');
+  try { await assert.rejects(call('/api/checkpoints/apply', 'POST', { target, digest: preview.digest }, task.id), /busy/); } finally { lease.release(); }
+  // Nothing merges, keeps or discards the copy while an undo changes it.
+  env.broker.tasks.undoing.add(task.id);
+  assert.throws(() => env.broker.tasks.review(env.c, task.id), /Wait for the undo/); assert.throws(() => env.broker.tasks.discard(env.c, task.id), /Wait for the undo/);
+  env.broker.tasks.undoing.delete(task.id);
+
+  const undone = await call('/api/checkpoints/apply', 'POST', { target, digest: preview.digest }, task.id);
+  assert.deepEqual([read('app.js'), there('added.txt')], ['one\n', false]);
+  assert.equal(folder('app.js'), 'one\n', 'The folder itself is untouched.');
+  assert.match(lane().c.messages.at(-1).text, /^Undid Codex’s changes/, 'The task’s agent reads what was undone.');
+  assert.equal(env.broker.tasks.view(env.c, task.id).checkpoints[runId].undone, undone.id);
+  assert.deepEqual(env.broker.tasks.review(env.c, task.id).files, [], 'Review and merge has nothing left from it.');
+
+  const redo = { kind: 'rewind', id: undone.id }, again = await call('/api/checkpoints/preview', 'POST', { target: redo }, task.id);
+  await call('/api/checkpoints/apply', 'POST', { target: redo, digest: again.digest }, task.id);
+  assert.deepEqual([read('app.js'), read('added.txt')], ['two\n', 'new\n']);
+
+  // Once the copy takes in newer files from the folder, it can't go back to before that, but a run's own changes still come out.
+  const base = env.task(task.id).base, before = { kind: 'checkpoint', id: runId, phase: 'before' };
+  git(env.folders.a, 'commit', '--allow-empty', '-qm', 'later'); env.broker.tasks.update(env.c, env.task(task.id), { base: git(env.folders.a, 'rev-parse', 'HEAD').trim() });
+  await assert.rejects(call('/api/checkpoints/preview', 'POST', { target: before }, task.id), error => error.status === 409 && /took in newer files from your folder/.test(error.message));
+  assert.match(env.broker.tasks.view(env.c, task.id).checkpoints[runId].beforeReason, /took in newer files/, 'Undo and remove from chat says why it’s off.');
+  assert.ok((await call('/api/checkpoints', 'GET', {}, task.id)).entries.find(entry => entry.kind === 'run').checkpoints.every(point => !point.available && /took in newer files/.test(point.reason)));
+  assert.equal((await call('/api/checkpoints/preview', 'POST', { target }, task.id)).files.length, 2);
+  env.broker.tasks.update(env.c, env.task(task.id), { base });
+
+  // Undo and remove from chat: the copy and the task's conversation go back to before its message.
+  const restore = await call('/api/checkpoints/preview', 'POST', { target: before }, task.id);
+  assert.equal(restore.conversation.available, true);
+  const restored = await call('/api/checkpoints/apply', 'POST', { target: before, digest: restore.digest, conversation: { count: restore.conversation.count } }, task.id);
+  assert.equal(restored.conversation.prompt, 'Hold A');
+  assert.deepEqual([read('app.js'), there('added.txt'), folder('app.js')], ['one\n', false, 'one\n']);
+  assert.match(lane().c.messages.at(-1).text, /^Restored this task’s files and the conversation/);
+
+  // A merged task's copy is gone, so it has nothing to undo, and its messages stop offering it.
+  await env.broker.tasks.integrate(env.c, task.id, { digest: env.broker.tasks.review(env.c, task.id).digest });
+  await assert.rejects(call('/api/checkpoints', 'GET', {}, task.id), /merged into a, and its copy is gone/);
+  assert.deepEqual(env.broker.tasks.view(env.c, task.id).checkpoints, {});
+  assert.match(env.broker.tasks.undoBlocked({ purpose: 'plan-chat' }), /only reads the workspace/);
+});
+
+test('a task working in a folder outside Git undoes its run there, under that folder’s lease (#88)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, root => { const b = path.join(root, 'b'); populate(b, { '.gitignore': '.release\n.mock-captures.jsonl\n', 'notes.md': 'first\n' }); return { b }; }), call = checkpointCalls(env);
+  const task = hold(env, 'b', 'Hold B'); await working(env, task);
+  assert.equal(env.task(task.id).mode, 'direct');
+  edit(env, task, 'notes.md', 'second\n'); env.release(env.task(task.id).scopePath); await finished(env, task);
+  const lane = env.lane(task.id), runId = await until(() => Object.entries(lane.c.snapshots || {}).find(([, saved]) => saved.after)?.[0], 'the run’s checkpoint after');
+  assert.equal(lane.c.snapshots[runId].before.folders[0].copyBase, undefined, 'Outside a copy, nothing is measured from a commit.');
+  const target = { kind: 'run', id: runId }, preview = await call('/api/checkpoints/preview', 'POST', { target }, task.id);
+  // A run in the workspace chat holds the folder, so the task's undo waits for it.
+  const lease = env.mutations.acquireMany([env.folders.b], 'a run in the workspace chat');
+  try { await assert.rejects(call('/api/checkpoints/apply', 'POST', { target, digest: preview.digest }, task.id), /busy/); } finally { lease.release(); }
+  await call('/api/checkpoints/apply', 'POST', { target, digest: preview.digest }, task.id);
+  assert.equal(fs.readFileSync(path.join(env.folders.b, 'notes.md'), 'utf8'), 'first\n');
 });

@@ -47,6 +47,8 @@
   ];
 
   let live = null, received = 0, view = null, range = 'week', selected = null, anchor = null, beating = false, lastInput = Date.now(), timer = null, ticker = null;
+  // The workspace Activity shows (#199), null for all of them. Each launch starts with all, and viewAt is when its view came.
+  let scope = null, viewAt = 0;
   let shownReminder = null, pause = null, pauseTimer = null, toasted = new Set();
   const bannered = new Set();
   const popover = $('activity-popover'), cards = $('activity-cards');
@@ -61,7 +63,7 @@
   async function beat() {
     if (beating) return;
     beating = true;
-    try { apply(await api.post('/api/activity/beat', { idleMs: await idleMs(), focused: document.hasFocus?.() === true })); }
+    try { apply(await api.post('/api/activity/beat', { idleMs: await idleMs(), focused: document.hasFocus?.() === true, workspace: api.getState?.()?.projectId || null })); }
     catch { /* The next report tries again. */ }
     finally { beating = false; }
   }
@@ -78,17 +80,30 @@
     live = result; received = Date.now();
     render(); remind(); announce();
     // An open Activity view follows along: drawn again with each report, so today's counts stay current.
-    if (isOpen()) { if (result.months) { view = result; draw(); } else refreshView(); }
+    if (isOpen()) { if (result.months && (result.workspace ?? null) === scope) { view = result; viewAt = Date.now(); draw(); } else refreshView(); }
+  }
+  // The workspaces to choose from, and the view of the one chosen. A workspace that was removed goes back to all.
+  const workspaceList = () => (api.getState?.()?.projects || []).filter(project => typeof project?.id === 'string');
+  const viewPath = () => scope ? `/api/activity?workspace=${encodeURIComponent(scope)}` : '/api/activity';
+  async function load() {
+    if (scope && !workspaceList().some(project => project.id === scope)) scope = null;
+    const wanted = scope, result = await api.api(viewPath());
+    if (wanted !== scope) return false;
+    view = result; viewAt = Date.now();
+    return true;
   }
   let refreshing = false;
   async function refreshView() {
     if (refreshing) return;
     refreshing = true;
-    try { view = await api.api('/api/activity'); if (isOpen()) draw(); } catch { /* The next report tries again. */ }
+    try { if (await load() && isOpen()) draw(); } catch { /* The next report tries again. */ }
     finally { refreshing = false; }
   }
   // Today's time, with what has passed since the last report while it is still counting.
   const todayMs = () => !live?.tracking ? 0 : live.activeMs + (live.counting ? Math.min(Date.now() - received, IDLE_MS) : 0);
+  const scoped = () => Boolean(scope && view?.workspace === scope);
+  const workspaceTodayMs = day => (day?.activeMs || 0) + (live?.tracking && live.counting ? Math.min(Date.now() - viewAt, IDLE_MS) * (live.workspaceParts?.[scope] || 0) : 0);
+  const shownTodayMs = day => scoped() ? workspaceTodayMs(day) : todayMs();
   const pausing = () => Boolean(pause && pause.until > Date.now());
 
   // The timer in the status bar, and in Flow's header. Its words change once a minute, or each second during a break.
@@ -196,9 +211,9 @@
   // Activity: the chosen day at the top, then the week, this month or last month, then the month's badges.
   async function open({ from = null, section = null } = {}) {
     anchor = from || [$('status-work-time'), $('header-work-time')].find(item => item && !item.hidden && item.getClientRects?.().length) || $('relay-settings');
-    try { view = await api.api('/api/activity'); }
+    try { await load(); }
     catch (error) { api.showNotice?.(error.message); return; }
-    live = { ...live, ...view, months: undefined }; received = Date.now();
+    live = { ...live, ...view, months: undefined, workspace: undefined, workspacesSince: undefined }; received = Date.now();
     selected = null; range = section === 'badges' ? 'month' : range;
     if (!isOpen()) popover.showPopover?.();
     for (const id of ['status-work-time', 'header-work-time']) $(id)?.setAttribute('aria-expanded', 'true');
@@ -239,8 +254,25 @@
         button(t('Turn on'), () => change({ track: true }), 'primary-button'));
       content.replaceChildren(off, footer()); position(); return;
     }
-    content.replaceChildren(hero(today), ranges(today), badges(), footer());
+    content.replaceChildren(...[workspaceSwitch(), hero(today), ranges(today), scoped() ? null : badges(), footer()].filter(Boolean));
     position();
+  }
+  // All workspaces or one of them, once there are two or more to tell apart.
+  function workspaceSwitch() {
+    const list = workspaceList();
+    if (list.length < 2) return null;
+    const row = node('div', 'activity-scope'), id = 'activity-scope-select', label = node('label', undefined, t('Workspace')), select = node('select');
+    label.htmlFor = id; select.id = id;
+    const all = node('option', undefined, t('All workspaces')); all.value = ''; select.append(all);
+    for (const project of list) { const option = node('option', undefined, project.name || project.id); option.value = project.id; select.append(option); }
+    select.value = scope || '';
+    select.addEventListener('change', async () => {
+      scope = select.value || null; selected = null; select.disabled = true;
+      try { if (await load()) draw(); } catch (error) { api.showNotice?.(error.message); }
+      finally { select.disabled = false; popover.querySelector?.('#activity-scope-select')?.focus?.(); }
+    });
+    row.append(label, select);
+    return row;
   }
 
   // The chosen day, today unless you picked another in the chart.
@@ -251,15 +283,19 @@
     label.append(node('span', 'activity-eyebrow', isToday ? t('Today') : dateOf(key).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })));
     if (!isToday) label.append(button(t('Back to today'), () => { selected = null; draw(); }, 'text-link activity-today-link'));
     top.append(label);
-    if (isToday) top.append(nextBreak());
+    const one = scoped();
+    if (isToday && !one) top.append(nextBreak());
     const total = node('div', 'activity-total'); total.dataset.part = 'total';
-    fillTotal(total, isToday ? todayMs() : day.activeMs);
+    fillTotal(total, isToday ? shownTodayMs(day) : day.activeMs);
     const facts = [];
-    if (day.firstAt) facts.push(isToday && live?.counting ? t('Since {time}', { time: timeOf(day.firstAt) }) : t('{from} – {to}', { from: timeOf(day.firstAt), to: timeOf(day.lastAt) }));
-    if (day.activeMs) facts.push(tn(day.breaks, 'One break', '{count} breaks'));
-    if (day.longestMs >= 60_000) facts.push(t('Longest stretch {time}', { time: short(day.longestMs) }));
-    const meta = node('p', 'activity-hero-meta', facts.length ? facts.join(' · ') : isToday ? t('Nothing yet today. The timer starts when you work with Codeshi.') : t('No work this day.'));
-    section.append(top, total, meta, timeline(day), stats([
+    if (day.firstAt) facts.push(isToday && live?.counting && !one ? t('Since {time}', { time: timeOf(day.firstAt) }) : t('{from} – {to}', { from: timeOf(day.firstAt), to: timeOf(day.lastAt) }));
+    if (day.activeMs && !one) facts.push(tn(day.breaks, 'One break', '{count} breaks'));
+    if (day.longestMs >= 60_000 && !one) facts.push(t('Longest stretch {time}', { time: short(day.longestMs) }));
+    const nothing = one ? before(key) ? t('Not counted by workspace before {date}.', { date: sinceDate() }) : t('Nothing in this workspace this day.') : isToday ? t('Nothing yet today. The timer starts when you work with Codeshi.') : t('No work this day.');
+    const meta = node('p', 'activity-hero-meta', facts.length ? facts.join(' · ') : nothing);
+    section.append(top, total, meta, timeline(day), stats(one ? [
+      ['prompts', t('Prompts'), String(day.prompts)], ['runs', t('Runs'), String(day.runs)], ['tokens', t('Tokens'), compact(day.tokens)], ['cards', t('Cards done'), String(day.cards)],
+    ] : [
       ['prompts', t('Prompts'), String(day.prompts)], ['tokens', t('Tokens'), compact(day.tokens)], ['cards', t('Cards done'), String(day.cards)], ['games', t('Games'), String(day.games)],
     ], 'activity-day-stats'));
     return section;
@@ -273,7 +309,7 @@
   }
   function tickHero() {
     const total = popover.querySelector?.('.activity-total');
-    if (total && !selected && live?.counting) { const ms = todayMs(); if (total.dataset.ms !== String(Math.floor(ms / 1000))) fillTotal(total, ms); }
+    if (total && !selected && live?.counting) { const ms = shownTodayMs(daysByDate().get(view?.today || keyOf(new Date()))); if (total.dataset.ms !== String(Math.floor(ms / 1000))) fillTotal(total, ms); }
     if (pausing() || live?.counting) { const pill = popover.querySelector?.('.activity-next'); if (pill) pill.replaceWith(nextBreak()); }
   }
   function nextBreak() {
@@ -325,7 +361,7 @@
       const month = range === 'month' ? current : last;
       list = Array.from({ length: month.length }, (_, index) => { const key = `${month.month}-${String(index + 1).padStart(2, '0')}`; return days.get(key) || empty(key); });
     }
-    if (range === 'week' || range === 'month') { const index = list.findIndex(day => day.date === today); if (index >= 0 && live?.tracking) list[index] = { ...list[index], activeMs: Math.max(list[index].activeMs, todayMs()) }; }
+    if (range === 'week' || range === 'month') { const index = list.findIndex(day => day.date === today); if (index >= 0 && live?.tracking) list[index] = { ...list[index], activeMs: Math.max(list[index].activeMs, shownTodayMs(list[index])) }; }
     section.append(tabs, range === 'week' ? bars(list, today) : calendar(list, today));
     // The totals, worked out here for a week, which can cross into last month; a month's come from the app.
     const totals = range === 'week' ? sum(list) : (range === 'month' ? current : last).totals;
@@ -333,25 +369,36 @@
     const summary = node('p', 'activity-range-summary');
     summary.append(node('strong', undefined, short(range === 'week' ? list.reduce((total, day) => total + day.activeMs, 0) : totals.activeMs)),
       document.createTextNode(' · ' + tn(worked, 'One day worked', '{count} days worked') + (worked ? ' · ' + t('{time} a day', { time: short((range === 'week' ? list.reduce((total, day) => total + day.activeMs, 0) : totals.activeMs) / worked) }) : '')));
-    section.append(summary, stats([
+    // A workspace's has runs and Plan groups in place of games and breaks, which are yours, and says when it began to be counted.
+    section.append(summary, stats(scoped() ? [
+      ['prompts', t('Prompts'), compact(totals.prompts)], ['runs', t('Runs'), compact(totals.runs)], ['tokens', t('Tokens'), compact(totals.tokens)],
+      ['cards', t('Cards done'), compact(totals.cards)], ['groups', t('Groups done'), compact(totals.groups)], ['merges', t('Merges'), compact(totals.merges)],
+    ] : [
       ['prompts', t('Prompts'), compact(totals.prompts)], ['tokens', t('Tokens'), compact(totals.tokens)], ['cards', t('Cards done'), compact(totals.cards)],
       ['merges', t('Merges'), compact(totals.merges)], ['games', t('Games'), compact(totals.games)], ['breaks', t('Breaks'), compact(totals.breaks)],
     ], 'activity-range-stats'), agents(totals.agents));
+    if (scoped() && before(list[0].date)) section.append(node('p', 'activity-scope-note', t('Counted by workspace from {date}. Earlier days are only in All workspaces.', { date: sinceDate() })));
     return section;
   }
+  // When workspaces began to be counted, and whether a day came before it.
+  const sinceKey = () => Number.isFinite(view?.workspacesSince) ? keyOf(new Date(view.workspacesSince)) : null;
+  const before = key => Boolean(sinceKey() && key < sinceKey());
+  const sinceDate = () => dateOf(sinceKey()).toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
   function sum(list) {
-    const totals = { prompts: 0, tokens: 0, cards: 0, merges: 0, games: 0, breaks: 0, agents: {} };
-    for (const day of list) { for (const key of ['prompts', 'tokens', 'cards', 'merges', 'games', 'breaks']) totals[key] += day[key] || 0; for (const [agent, value] of Object.entries(day.agents || {})) totals.agents[agent] = (totals.agents[agent] || 0) + value; }
+    const totals = { prompts: 0, runs: 0, tokens: 0, cards: 0, groups: 0, merges: 0, games: 0, breaks: 0, agents: {} };
+    for (const day of list) { for (const key of ['prompts', 'runs', 'tokens', 'cards', 'groups', 'merges', 'games', 'breaks']) totals[key] += day[key] || 0; for (const [agent, value] of Object.entries(day.agents || {})) totals.agents[agent] = (totals.agents[agent] || 0) + value; }
     return totals;
   }
-  const dayTitle = day => `${dateOf(day.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}: ${day.activeMs ? exact(day.activeMs) : t('no work')}`;
+  // A day before workspaces were counted says so in a workspace's view, rather than looking like a day off.
+  const uncounted = day => scoped() && before(day.date);
+  const dayTitle = day => `${dateOf(day.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}: ${uncounted(day) ? t('not counted by workspace') : day.activeMs ? exact(day.activeMs) : t('no work')}`;
   function pick(day, today) { selected = day.date === (selected || today) ? null : day.date; if (selected === today) selected = null; draw(); }
   // A week: one bar a day, scaled to the longest day or four hours, whichever is more.
   function bars(list, today) {
     const chart = node('div', 'activity-bars'), most = Math.max(4 * 3_600_000, ...list.map(day => day.activeMs));
     for (const day of list) {
       const future = day.date > today, column = node('button', 'activity-bar'); column.type = 'button';
-      column.dataset.today = String(day.date === today); column.setAttribute('aria-pressed', String(day.date === (selected || today))); column.disabled = future;
+      column.dataset.today = String(day.date === today); column.dataset.uncounted = String(uncounted(day)); column.setAttribute('aria-pressed', String(day.date === (selected || today))); column.disabled = future;
       column.title = dayTitle(day); column.setAttribute('aria-label', dayTitle(day));
       const value = node('span', 'activity-bar-value', day.activeMs >= 60_000 ? short(day.activeMs) : '');
       const track = node('span', 'activity-bar-track'), fill = node('span', 'activity-bar-fill');
@@ -371,7 +418,7 @@
     for (const day of list) {
       const hours = day.activeMs / 3_600_000, level = !day.activeMs ? 0 : hours < 1 ? 1 : hours < 3 ? 2 : hours < 6 ? 3 : 4;
       const cell = node('button', 'activity-day', String(dateOf(day.date).getDate())); cell.type = 'button';
-      cell.dataset.level = String(level); cell.dataset.today = String(day.date === today); cell.disabled = day.date > today;
+      cell.dataset.level = String(level); cell.dataset.today = String(day.date === today); cell.dataset.uncounted = String(uncounted(day)); cell.disabled = day.date > today;
       cell.setAttribute('aria-pressed', String(day.date === selected)); cell.title = dayTitle(day); cell.setAttribute('aria-label', dayTitle(day));
       cell.addEventListener('click', () => pick(day, today));
       grid.append(cell);

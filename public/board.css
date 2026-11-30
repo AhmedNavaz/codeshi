@@ -988,3 +988,77 @@ span.plan-context-chip.off:not(:has(button)) { padding-right: 7px; }
 @media (prefers-reduced-motion: no-preference) {
   .board-space.easing .board-world { transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
 }
+
+/* ---- Draft and Run (#191): two views of one Plan. The switch leads the toolbar; Draft keeps the views, filters, drafts
+   and Run Ready, and Run is one list of the cards that started, with the chosen card's chat beside it. */
+.board-mode { flex: none; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--chip-bg); }
+.board-mode button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 11px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: 500 12px var(--font); cursor: pointer; }
+.board-mode button:hover { color: var(--text-strong); }
+.board-mode button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.board-mode button[aria-pressed=true] { background: var(--surface-raised); color: var(--text-strong); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); }
+.board-mode-count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.board-mode-count[data-state=working] { min-width: 7px; width: 7px; height: 7px; padding: 0; background: var(--link); animation: board-mode-pulse 1.6s ease-in-out infinite; }
+.board-mode-count[hidden] { display: none; }
+@keyframes board-mode-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .board-mode-count[data-state=working] { animation: none; } }
+.board-view .board-mode + .board-modes { margin-left: 6px; }
+/* What belongs to the other view. */
+.board-view[data-mode=run] :is(.board-modes, #board-label-filter, #board-schedules, #board-new, #board-run-ready, #board-drafts, #board-earlier, #board-canvas) { display: none !important; }
+.board-view:not([data-mode=run]) :is(#board-run-view, #board-stop-all, #board-runs) { display: none !important; }
+.board-view[data-mode=run] #board-stop-all { margin-left: auto; }
+.board-view[data-mode=run] .board-more-wrap { margin-left: 0; }
+.board-view[data-mode=run]:has(#board-stop-all[hidden]) .board-more-wrap { margin-left: auto; }
+.board-stop-all .icon { width: 13px !important; height: 13px !important; }
+
+.board-run-view { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 18px 20px 24px; }
+.board-run-view[hidden] { display: none; }
+.board-run-view > * { max-width: 860px; margin-inline: auto; }
+.plan-run-group + .plan-run-group { margin-top: 18px; }
+.plan-run-group-name { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 0 2px 5px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.plan-run-group[data-kind=needs] .plan-run-group-name { color: var(--warning); }
+.plan-run-group-count { color: var(--faint); font-weight: 500; font-variant-numeric: tabular-nums; }
+.plan-run-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.plan-run-item { border: 1px solid transparent; border-radius: var(--radius); }
+.plan-run-item.chosen { border-color: var(--border-strong); background: var(--surface-raised); box-shadow: var(--shadow-sm); }
+.plan-run-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 8px; }
+.plan-run-face { flex: 1 1 auto; display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 7px 4px 7px 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font: 12px var(--font); text-align: left; cursor: pointer; }
+.plan-run-item:not(.chosen) .plan-run-line:hover { background: var(--hover); border-radius: var(--radius); }
+.plan-run-face:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.plan-run-dot { flex: none; width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--faint); }
+.plan-run-dot[data-kind=needs] { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 22%, transparent); }
+.plan-run-dot[data-kind=working] { background: var(--link); animation: board-mode-pulse 1.6s ease-in-out infinite; }
+.plan-run-dot[data-kind=waiting] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.plan-run-dot[data-kind=stopped] { background: var(--danger); }
+.plan-run-dot[data-kind=finished] { background: var(--success); }
+@media (prefers-reduced-motion: reduce) { .plan-run-dot[data-kind=working] { animation: none; } }
+.plan-run-text { display: grid; gap: 2px; min-width: 0; }
+.plan-run-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.plan-run-name { min-width: 0; overflow: hidden; color: var(--text-strong); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.plan-run-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.plan-run-meta > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.plan-run-who { flex: none; max-width: 45%; }
+.plan-run-meta > * + *::before { content: "·"; margin-right: 6px; color: var(--faint); }
+/* The live line is a flex row, so its gap spaces the dot that leads it. */
+.plan-run-meta .board-card-live::before { margin-right: 0; }
+/* A working card's live line, as the card on the Plan has it, without the card's divider. */
+.plan-run-meta .board-card-live { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0; border: 0; font-size: inherit; line-height: inherit; }
+.plan-run-meta .board-card-live > * { min-width: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; }
+.plan-run-meta .board-card-used::before { content: "·"; margin-right: 6px; color: var(--faint); }
+.plan-run-meta .board-card-now { color: var(--link); }
+.plan-run-meta .board-card-now.attention { color: var(--warning); }
+.plan-run-meta .board-card-used { color: var(--faint); font-variant-numeric: tabular-nums; }
+.plan-run-meta .board-card-used:empty, .plan-run-meta .board-card-now:empty { display: none; }
+.plan-run-state.attention, .plan-run-item[data-kind=needs] .plan-run-state { color: var(--warning); }
+.plan-run-state.trouble, .plan-run-item[data-kind=stopped] .plan-run-state { color: var(--danger); }
+.plan-run-state.done { color: var(--success); }
+.plan-run-sub { flex: none; font-variant-numeric: tabular-nums; }
+.plan-run-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.plan-run-acts button { height: 26px; padding: 0 10px; font-size: 12px; }
+.plan-run-detail { display: grid; gap: 8px; padding: 2px 12px 12px 28px; }
+.plan-run-detail .board-status { margin: 0; }
+.plan-run-draft { justify-self: start; font-size: 11.5px; }
+.plan-run-more { margin: 6px 0 0 10px; font-size: 11.5px; }
+.plan-run-empty { display: grid; justify-items: center; gap: 8px; max-width: 420px !important; margin: 12vh auto 0; text-align: center; }
+.plan-run-empty-title { margin: 0; color: var(--text-strong); font-size: 15px; font-weight: 600; }
+.plan-run-empty-text { margin: 0 0 6px; color: var(--muted); line-height: 1.5; }
+@media (max-width: 1100px) { .plan-run-who { max-width: 35%; } }

@@ -375,5 +375,6 @@ export class TaskBudgets {
       overages: { tokens: limits.maxTokens === null ? 0 : Math.max(0, used.tokens - limits.maxTokens), spendUSD: limits.maxSpendUSD === null ? 0 : Math.max(0, used.spendUSD - limits.maxSpendUSD), workingMs: limits.maxWorkingMinutes === null ? 0 : Math.max(0, used.workingMs - limits.maxWorkingMinutes * 60000) },
       failures: Object.values(state.failures).filter(item => (item.kind !== 'edit' || item.count > 1) && item.kind !== 'probe' && !isDiagnosticProbe(item.what)).sort((a, b) => b.count - a.count).slice(0, 8), stopped: state.stopped, exceeded } };
   }
-  quota(c) { return Object.fromEntries(Object.entries(c.quotaReadings || {}).map(([provider, reading]) => [provider, assessQuota({ available: true, windows: reading.windows, fetchedAt: reading.observedAt }, c.models?.[provider] || null)])); }
+  // The existing accounts' readings, by agent. An added account's are kept under their own key (#186) and aren't shown here.
+  quota(c) { return Object.fromEntries(Object.entries(c.quotaReadings || {}).filter(([key]) => !key.includes('@')).map(([provider, reading]) => [provider, assessQuota({ available: true, windows: reading.windows, fetchedAt: reading.observedAt }, c.models?.[provider] || null)])); }
 }

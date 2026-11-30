@@ -13,11 +13,14 @@
   const HINTS = { remove: 'The run added this file.', restore: 'Back to how it was before the run.', merge: 'The run’s edits come out; changes made since are kept.', recreate: 'The run deleted this file.' };
   const formatTime = value => { const when = new Date(value); return Number.isNaN(when.getTime()) ? 'Time unavailable' : when.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }); };
   const cleanPrompt = text => text && !/^\s*Continue the unfinished task from this shared conversation/i.test(text) ? text : '';
+  // Inside a task (#88) the same requests go to that task's own checkpoints, of its copy or its folder.
+  const taskOf = () => api.getState().taskId || null;
+  const scoped = (path, taskId) => taskId ? `${path}?task=${encodeURIComponent(taskId)}` : path;
   let current = null, generation = 0, busy = false;
 
   // Shared two-choice Undo menu (#196) anchored to a message's Undo button or a Timeline row's Undo button.
   const undoMenu = $('message-undo-menu'), undoChangesBtn = $('message-undo-changes'), undoRemoveBtn = $('message-undo-remove');
-  let activeMenuAnchor = null, menuState = null, menuProjectId = null, suppressMenuClick = null;
+  let activeMenuAnchor = null, menuState = null, menuProjectId = null, menuTaskId = null, suppressMenuClick = null;
   const undoMenuOpen = () => Boolean(undoMenu && typeof undoMenu.matches === 'function' && undoMenu.matches(':popover-open'));
   function closeMenu() {
     if (undoMenuOpen()) undoMenu.hidePopover();
@@ -38,12 +41,11 @@
   }
   function openMenu(anchor, info) {
     if (!undoMenu || !info) return;
-    if (api.getState().taskId) { api.showNotice('Open the main workspace conversation to undo changes.'); return; }
     if (api.isRunning()) return;
     if (undoMenuOpen() && activeMenuAnchor === anchor) { closeMenu(); return; }
     if (activeMenuAnchor && activeMenuAnchor !== anchor) activeMenuAnchor.setAttribute('aria-expanded', 'false');
     menuState = { anchor, ...info };
-    menuProjectId = api.getState().projectId;
+    menuProjectId = api.getState().projectId; menuTaskId = taskOf();
     activeMenuAnchor = anchor;
     if (undoChangesBtn) {
       undoChangesBtn.replaceChildren(
@@ -71,7 +73,7 @@
       if (state === 'open') positionMenu(activeMenuAnchor);
       else {
         if (activeMenuAnchor) activeMenuAnchor.setAttribute('aria-expanded', 'false');
-        activeMenuAnchor = null; menuState = null; menuProjectId = null;
+        activeMenuAnchor = null; menuState = null; menuProjectId = null; menuTaskId = null;
       }
     });
     undoChangesBtn?.addEventListener('click', () => {
@@ -102,14 +104,15 @@
   }
 
   // The Undo / Redo action placed beside Copy on a user message whose run changed files (#196).
-  function button({ runId, beforeRunId = null, undone = null, files = 0, disabled = false } = {}) {
+  // beforeReason: why the files can't go back to before this message, such as a task's copy that took in newer files since.
+  function button({ runId, beforeRunId = null, undone = null, files = 0, beforeReason = null, disabled = false } = {}) {
     if (!runId || !files) return null;
     const action = node('button', undone ? 'Redo' : 'Undo', `message-action message-undo${undone ? ' message-redo' : ''}`);
     action.type = 'button';
     action.dataset.runId = runId;
     action.disabled = Boolean(disabled);
     action.title = action.disabled ? 'Available when the current run finishes' : undone ? 'Redo this run’s changes, or remove this message from chat' : 'Undo this message’s changes';
-    return bindMenuButton(action, { runId, beforeRunId: beforeRunId || runId, undone, canUndo: true, beforeAvailable: true });
+    return bindMenuButton(action, { runId, beforeRunId: beforeRunId || runId, undone, canUndo: true, beforeAvailable: !beforeReason, beforeReason: beforeReason || '' });
   }
 
   function diffLines(text) {
@@ -184,23 +187,22 @@
     if (left.length) { const heading = node('h3', 'Left as they are', 'rewind-heading'), list = node('ul', undefined, 'rewind-left-list'); left.forEach(file => list.append(fileRow(file, multiple))); files.append(heading, list); }
     $('rewind-note').textContent = work.length ? restoring ? (rewinding ? 'A recovery checkpoint is saved before restoring. Folded messages stay in the saved history.' : 'A recovery checkpoint is saved before restoring.') : redo ? 'You can undo this run again afterwards.' : 'You can redo this afterwards.' : rewinding ? 'Folded messages stay in the saved history.' : '';
     $('confirm-rewind').textContent = removeFromChat ? (work.length ? 'Undo and remove' : 'Remove from chat') : restoring ? rewinding ? work.length ? 'Restore files and conversation' : 'Rewind conversation' : 'Restore checkpoint' : redo ? 'Redo changes' : 'Undo changes';
-    $('confirm-rewind').disabled = !(work.length || rewinding) || api.isRunning() || Boolean(api.getState().taskId);
+    $('confirm-rewind').disabled = !(work.length || rewinding) || api.isRunning() || taskOf() !== current.taskId;
   }
   function failure(message) { $('rewind-error').textContent = message || ''; $('rewind-error').hidden = !message; }
 
   async function open(target, options = {}) {
-    if (api.getState().taskId) { api.showNotice('Open the main workspace conversation to use Timeline.'); return; }
     closeMenu();
-    const projectId = api.getState().projectId, mine = ++generation;
+    const projectId = api.getState().projectId, taskId = taskOf(), mine = ++generation;
     const wantConversation = Boolean(options.conversation), mode = options.mode || null;
-    current = { target, projectId, preview: null, conversation: wantConversation, mode }; busy = false; failure(''); $('rewind-conversation').hidden = true;
+    current = { target, projectId, taskId, preview: null, conversation: wantConversation, mode }; busy = false; failure(''); $('rewind-conversation').hidden = true;
     $('rewind-title').textContent = mode === 'remove-from-chat' ? 'Undo and remove from chat?' : target.kind === 'checkpoint' ? 'Restore checkpoint?' : target.kind === 'rewind' ? 'Redo changes?' : 'Undo changes?'; $('rewind-meta').textContent = '';
     $('rewind-summary').textContent = 'Comparing the files with this run’s checkpoint…'; $('rewind-files').replaceChildren(); $('rewind-note').textContent = '';
     $('confirm-rewind').textContent = mode === 'remove-from-chat' ? 'Undo and remove' : target.kind === 'rewind' ? 'Redo changes' : target.kind === 'checkpoint' ? 'Restore checkpoint' : 'Undo changes'; $('confirm-rewind').disabled = true;
     dialog.setAttribute('aria-busy', 'true');
     if (!dialog.open) dialog.showModal();
     try {
-      const preview = await api.post('/api/checkpoints/preview', { target }, projectId);
+      const preview = await api.post(scoped('/api/checkpoints/preview', taskId), { target }, projectId);
       if (mine !== generation) return;
       current.preview = preview;
       if (current.conversation && !preview.conversation?.available) current.conversation = false;
@@ -209,18 +211,18 @@
     finally { if (mine === generation) dialog.removeAttribute('aria-busy'); }
   }
   $('confirm-rewind').addEventListener('click', async () => {
-    if (busy || !current?.preview || api.isRunning() || api.getState().taskId) return;
-    const { target, projectId, preview, mode } = current, mine = generation;
+    if (busy || !current?.preview || api.isRunning() || taskOf() !== current.taskId) return;
+    const { target, projectId, taskId, preview, mode } = current, mine = generation;
     busy = true; $('confirm-rewind').disabled = true; dialog.setAttribute('aria-busy', 'true'); failure('');
     try {
       const rewinding = Boolean(current.conversation && preview.conversation?.available);
-      const result = await api.post('/api/checkpoints/apply', { target, digest: preview.digest, ...(rewinding ? { conversation: { count: preview.conversation.count } } : {}) }, projectId);
+      const result = await api.post(scoped('/api/checkpoints/apply', taskId), { target, digest: preview.digest, ...(rewinding ? { conversation: { count: preview.conversation.count } } : {}) }, projectId);
       if (mine !== generation) return;
       dialog.close();
       await api.refresh?.();
       // Rewound to before a run: its prompt goes back in an empty message box, to edit and send again.
       const input = $('message-input'), prompt = result?.conversation?.prompt;
-      if (prompt && input && !input.value.trim() && api.getState().projectId === projectId) { input.value = prompt; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); }
+      if (prompt && input && !input.value.trim() && api.getState().projectId === projectId && taskOf() === taskId) { input.value = prompt; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); }
     } catch (error) {
       if (mine !== generation) return;
       busy = false; dialog.removeAttribute('aria-busy');
@@ -234,10 +236,10 @@
   $('cancel-rewind').addEventListener('click', close);
   $('close-rewind').addEventListener('click', close);
   dialog.addEventListener('close', () => { generation++; busy = false; current = null; });
-  // A different workspace's undo never stays open over another.
+  // A different workspace's or task's undo never stays open over another.
   window.addEventListener('relay-state', () => {
-    if (undoMenuOpen() && (api.isRunning() || api.getState().taskId || api.getState().projectId !== menuProjectId || !activeMenuAnchor?.isConnected)) closeMenu();
-    if (dialog.open && current && (api.getState().projectId !== current.projectId || api.getState().taskId)) close();
+    if (undoMenuOpen() && (api.isRunning() || taskOf() !== menuTaskId || api.getState().projectId !== menuProjectId || !activeMenuAnchor?.isConnected)) closeMenu();
+    if (dialog.open && current && (api.getState().projectId !== current.projectId || taskOf() !== current.taskId)) close();
     else if (dialog.open && current?.preview && !busy) render(current.preview);
   });
 
@@ -287,13 +289,14 @@
   $('close-commit')?.addEventListener('click', closeCommit);
   $('done-commit')?.addEventListener('click', closeCommit);
   $('commit-github')?.addEventListener('click', () => { if (commitUrl) Promise.resolve(external(commitUrl)).catch(error => api.showNotice(error.message)); });
-  window.addEventListener('relay-state', () => { if (commitDialog?.open && api.getState().taskId) closeCommit(); });
+  // A task's Timeline has no commits, so opening one closes a commit left open from the workspace chat.
+  window.addEventListener('relay-state', () => { if (commitDialog?.open && taskOf()) closeCommit(); });
 
   function checkpointButton(entry, point) {
     const label = entry.kind === 'restore' && point.target.phase === 'before' ? 'Before restore · recover' : point.target.phase === 'before' ? 'Before' : 'After';
     const act = node('button', label, 'secondary-button');
     act.type = 'button';
-    act.disabled = !point.available || api.isRunning() || Boolean(api.getState().taskId);
+    act.disabled = !point.available || api.isRunning();
     act.title = point.reason || (api.isRunning() ? 'Available when the current run finishes.' : 'Review files, then restore this checkpoint.');
     act.addEventListener('click', () => open(point.target));
     return act;
@@ -407,7 +410,7 @@
     if (undoable) {
       const undoBtn = node('button', undone ? 'Redo' : 'Undo', 'secondary-button timeline-undo');
       undoBtn.type = 'button';
-      undoBtn.disabled = api.isRunning() || Boolean(api.getState().taskId);
+      undoBtn.disabled = api.isRunning();
       undoBtn.title = undoBtn.disabled ? 'Available when the current run finishes.' : undone ? 'Redo this run’s changes, or remove this message from chat' : 'Undo changes, or undo and remove from chat';
       bindMenuButton(undoBtn, {
         runId: undoRunId,
@@ -475,7 +478,7 @@
     const { groups, standaloneRewinds, earlierCommits } = groupTimeline(entries);
     const multiple = (api.getState().projects?.find(project => project.id === api.getState().projectId)?.folders?.length || 1) > 1;
     if (!groups.length && !standaloneRewinds.length) {
-      host.append(node('p', 'No checkpoints yet. Files are saved before and after each agent run.', 'panel-empty'));
+      host.append(node('p', taskOf() ? 'No checkpoints yet. This task’s files are saved before and after each of its runs.' : 'No checkpoints yet. Files are saved before and after each agent run.', 'panel-empty'));
       if (earlierCommits.length) {
         const details = node('details', undefined, 'timeline-details timeline-commits-only');
         details.open = true;
@@ -508,9 +511,10 @@
     const state = api.getState(), key = scope();
     if (!force && key === shown) return;
     shown = key; const request = ++historyRequest;
-    if (!state.projectId || state.taskId) { host.replaceChildren(node('p', state.taskId ? 'Open the main workspace conversation to view and restore checkpoints.' : 'Select a workspace to view its checkpoints.', 'panel-empty')); return; }
+    if (!state.projectId) { host.replaceChildren(node('p', 'Select a workspace to view its checkpoints.', 'panel-empty')); return; }
+    // A task with nothing to undo, such as one whose copy was merged, says why in the panel.
     host.replaceChildren(node('p', 'Loading checkpoints…', 'panel-empty'));
-    try { const result = await api.api('/api/checkpoints', {}, state.projectId); if (request === historyRequest && key === scope()) renderTimeline(result.entries || []); }
+    try { const result = await api.api(scoped('/api/checkpoints', state.taskId), {}, state.projectId); if (request === historyRequest && key === scope()) renderTimeline(result.entries || []); }
     catch (error) { if (request === historyRequest && key === scope()) { shown = null; host.replaceChildren(node('p', error.message, 'panel-empty')); } }
   }
   function setTimeline(open, keep = true) {

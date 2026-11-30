@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertDefaults, alertPlan, alertPreferences, alertSample, alertSound, mergeAlertPreferences, momentOf, pillSample, progressPillOn } from '../src/alerts.mjs';
+import { alertDefaults, alertPlan, alertPreferences, alertSample, alertSound, mergeAlertPreferences, momentOf, pillPlacement, pillSample, progressPillOn } from '../src/alerts.mjs';
 
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -13,6 +13,7 @@ test('alerts default to banners and the Dock for every moment, with sounds off u
     phone: { on: true, attention: true, finished: true, stopped: true },
     statusItem: true,
     progressPill: false,
+    pillOverFullScreen: false,
   });
   const read = alertPreferences(); read.banner.on = false;
   assert.equal(alertDefaults.banner.on, true, 'Reading settings never changes the defaults.');
@@ -89,6 +90,19 @@ test('the progress pill is a choice of its own, whichever way banners show and w
   assert.throws(() => mergeAlertPreferences(on, { progressPill: 'yes' }), /on or off/);
   assert.throws(() => mergeAlertPreferences(on, { banner: { progress: true } }), /on or off/);
   assert.equal(progressPillOn(null), false);
+});
+
+test('the pill stays off full-screen apps until chosen, and on Windows, where it can’t, it needs that choice to show (#156)', () => {
+  const fresh = alertPreferences({ progressPill: true });
+  assert.deepEqual(pillPlacement(fresh, 'darwin'), { on: true, fullScreen: false }, 'A new installation’s pill stays off full-screen apps.');
+  assert.deepEqual(pillPlacement(fresh, 'win32'), { on: false, fullScreen: true }, 'On Windows a pill turned on for the Mac stays off.');
+  const both = mergeAlertPreferences(fresh, { pillOverFullScreen: true });
+  assert.deepEqual([pillPlacement(both, 'darwin'), pillPlacement(both, 'win32')], [{ on: true, fullScreen: true }, { on: true, fullScreen: true }]);
+  const pillOff = mergeAlertPreferences(both, { progressPill: false });
+  assert.deepEqual([pillPlacement(pillOff, 'darwin'), pillPlacement(pillOff, 'win32')], [{ on: false, fullScreen: false }, { on: false, fullScreen: true }], 'Over full-screen apps means nothing without the pill.');
+  assert.equal(alertPreferences({ pillOverFullScreen: 'yes' }).pillOverFullScreen, false);
+  assert.throws(() => mergeAlertPreferences(both, { pillOverFullScreen: 1 }), error => error.status === 400 && /full-screen/.test(error.message));
+  assert.deepEqual(pillPlacement(null, 'darwin'), { on: false, fullScreen: false });
 });
 
 test('Try it plans each moment as if you were in another app, with an example that names no real work', () => {

@@ -6,7 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isAntigravityACP } from './antigravity.mjs';
 import { processStart } from './mutation-lock.mjs';
-import { usualWindowSpend } from './usage-watch.mjs';
+import { quotaKey, usualWindowSpend } from './usage-watch.mjs';
+import { googleProfileRoot } from './account-environment.mjs';
 import { RoutingReferences } from './routing-references.mjs';
 import '../public/routing.js';
 import { checkPlanning } from './orchestration.mjs';
@@ -59,6 +60,8 @@ export function parseAssessment(text, { split = false } = {}) {
 export async function runAssessmentWorker(broker, run, config, metadata) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-routing-'));
   fs.chmodSync(directory, 0o700);
+  // The rating uses an account's allowance like a run, so the account is held until it ends (#186).
+  const release = config.account ? broker.accounts.hold(config.provider, config.account.accountId, 'a routing check') : () => {};
   try {
     return await new Promise((resolve, reject) => {
       const child = run.child = fork(fileURLToPath(new URL('./provider-worker.mjs', import.meta.url)), [], { cwd: directory, silent: true, detached: process.platform !== 'win32', execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
@@ -104,9 +107,9 @@ export async function runAssessmentWorker(broker, run, config, metadata) {
       const pidStart = processStart(child.pid);
       broker.record(run.c, { type: 'routing_assessment_metadata', id: run.id, metadata: { pid: child.pid, pidStart, began: true } });
       broker.execution.assert(run.c, run.execution, { action: 'routing', provider: config.provider, model: config.model, effort: config.effort });
-      child.send({ type: 'start', config: { ...config, workspace: directory, workspaces: [], images: [], mode: 'read', approvalPolicy: 'ask', sessionId: null, routingAssessment: true, outputSchema: config.outputSchema || assessmentSchema, googleRoot: broker.googleRoot } }, () => {});
+      child.send({ type: 'start', config: { ...config, workspace: directory, workspaces: [], images: [], mode: 'read', approvalPolicy: 'ask', sessionId: null, routingAssessment: true, outputSchema: config.outputSchema || assessmentSchema, googleRoot: broker.googleRoot, ...(config.account ? { googleProfile: googleProfileRoot(config.account, broker.googleRoot) } : {}) } }, () => {});
     });
-  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  } finally { release(); fs.rmSync(directory, { recursive: true, force: true }); }
 }
 
 // Readings older than this no longer count as evidence: assessQuota treats them as stale.
@@ -120,34 +123,42 @@ export class RoutingDispatcher {
     this.references = new RoutingReferences();
   }
 
-  // One agent's account, plan usage and models, with one check at a time. The reading outlives the Send that asked for it.
-  probe(provider) {
-    if (this.probes.has(provider)) return this.probes.get(provider);
-    const broker = this.broker, options = broker.usageOptions(provider), known = this.readings.get(provider);
-    const models = Promise.resolve(broker.handoff.modelRows(provider, this.probeLimitMs)).catch(error => { if (known?.models?.length) return known.models; throw error; });
+  // One account's sign-in, plan usage and models, with one check at a time. The reading outlives the Send that asked for it.
+  // Readings are kept per account (#186): the existing account's under the agent's name, as before.
+  probe(provider, accountId = this.broker.accounts.defaultId(provider)) {
+    const key = quotaKey(provider, accountId);
+    if (this.probes.has(key)) return this.probes.get(key);
+    const broker = this.broker, options = broker.usageOptions(provider, accountId), known = this.readings.get(key), revision = options.account?.revision ?? 1;
+    const models = Promise.resolve(broker.handoff.modelRows(provider, this.probeLimitMs, options.account)).catch(error => { if (known?.models?.length) return known.models; throw error; });
     const work = timeout(Promise.all([
       Promise.resolve(broker.handoff.account(provider, { ...options, workspace: broker.workspace })).catch(error => ({ installed: true, authenticated: true, billingSource: 'unknown', error: error?.message })),
       Promise.resolve(broker.checks.usage(provider, options)).catch(error => ({ available: false, reason: error?.message || 'Usage could not be read.' })),
       models
     ]), this.probeLimitMs)
       .then(([account, usage, rows]) => {
-        this.readings.set(provider, { at: Date.now(), bin: options.bin, account, usage, models: rows });
+        this.readings.set(key, { at: Date.now(), bin: options.bin, account, usage, models: rows, accountId: options.account?.accountId || 'existing', revision });
       })
       .catch(error => {
         const isTimeout = /timed? out/i.test(error?.message || '');
         const reason = isTimeout ? 'Usage check timed out.' : (error?.message || 'Usage could not be read.');
-        this.readings.set(provider, {
+        this.readings.set(key, {
           at: Date.now(),
-          bin: options.bin,
+          bin: options.bin, accountId: options.account?.accountId || 'existing', revision,
           account: known?.account || { installed: true, authenticated: true, billingSource: 'subscription' },
           usage: { ...(known?.usage || {}), available: false, reason, timedOut: isTimeout, errorCategory: isTimeout ? 'timeout' : 'probe' },
           models: known?.models || []
         });
       })
-      .finally(() => { this.probes.delete(provider); });
-    this.probes.set(provider, work);
+      .finally(() => { this.probes.delete(key); });
+    this.probes.set(key, work);
     return work;
   }
+  // The accounts a Send considers for an agent: every one that is on, the conversation's first.
+  accountsFor(c, provider) {
+    const accounts = this.broker.accounts, first = this.broker.accountFor(c, provider);
+    return [first, ...accounts.enabled(provider).map(entry => entry.id).filter(id => id !== first)];
+  }
+  probesFor(provider) { return [...this.probes.entries()].filter(([key]) => key === provider || key.startsWith(`${provider}@`)).map(([, work]) => work); }
 
   // What the message needs from a model beyond its size: images it carries, context window tokens when substantial or
   // measured, and skills the request invokes (#12).
@@ -168,18 +179,24 @@ export class RoutingDispatcher {
   rows(c, input, providers) {
     const broker = this.broker, policy = broker.budget.policy(c), multiple = broker.workspaces.length > 1;
     const outcomes = globalThis.relayRouting.measuredOutcomes?.(c?.runs) || null;
+    // A planning run (Orchestrate) is read-only whatever access the page sends, and Antigravity has no read-only mode.
+    const usable = (provider, account, bin) => account?.installed !== false && account?.authenticated !== false && account?.isolation !== 'failed' && account?.isolation !== 'unsupported' && (provider !== 'gemini' || ((input.mode !== 'read' && input.orchestrate !== true) || !isAntigravityACP(bin)) && (!multiple || (isAntigravityACP(bin) ? account?.capabilities?.additionalDirectories === true : broker.workspaces.length <= 6)));
     return providers.flatMap(provider => {
-      const reading = this.readings.get(provider);
-      if (!reading || reading.bin !== broker.usageOptions(provider).bin) return [];
-      // A planning run (Orchestrate) is read-only whatever access the page sends, and Antigravity has no read-only mode.
-      const { account, usage, models, bin, at } = reading, antigravity = isAntigravityACP(bin);
-      broker.observeQuota(c, provider, usage);
-      const eligible = account?.installed !== false && account?.authenticated !== false && (provider !== 'gemini' || ((input.mode !== 'read' && input.orchestrate !== true) || !antigravity) && (!multiple || (antigravity ? account?.capabilities?.additionalDirectories === true : broker.workspaces.length <= 6)));
-      const usualSpend = usualWindowSpend(c, provider);
+      // One row per agent, bound to one of its accounts (#186): the conversation's while it has confirmed room, else the
+      // one with the most room, so an account at its limit never hides another with room.
+      const bin = broker.usageOptions(provider).bin;
+      const readings = this.accountsFor(c, provider).map(id => this.readings.get(quotaKey(provider, id))).filter(item => item && item.bin === bin && item.revision === (broker.accounts.get(provider, item.accountId)?.revision ?? 1));
+      if (!readings.length) return [];
+      const room = item => { if (!usable(provider, item.account, item.bin)) return -2; const quota = globalThis.relayRouting.assessQuota(item.usage, null, { threshold: 95 }); return quota.state === 'ok' ? globalThis.relayRouting.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100)) : -1; };
+      const reading = room(readings[0]) >= 0 ? readings[0] : readings.reduce((best, item) => room(item) > room(best) ? item : best, readings[0]);
+      const { account, usage, models, at } = reading, accountId = reading.accountId || 'existing';
+      broker.observeQuota(c, provider, usage, accountId);
+      const eligible = usable(provider, account, bin);
+      const usualSpend = usualWindowSpend(c, provider, accountId);
       const activeTasks = broker.handoff?.activeTasksOn?.(provider) || 0;
       const nativeSkills = broker.nativeSkillsFor?.(c, provider) ?? false;
       const unsupportedSkills = broker.skills ? broker.skills.unsupportedFor(c, provider, { native: nativeSkills }) : [];
-      return [{ provider, models, usage, eligible: eligible && (!policy.allowedProviders || policy.allowedProviders.includes(provider)), account, bin, readAt: at, billingSource: account?.billingSource || 'unknown', images: broker.imageConnection?.(c, provider, account), allowedModels: policy.allowedModels?.[provider], ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) }];
+      return [{ provider, accountId, models, usage, eligible: eligible && (!policy.allowedProviders || policy.allowedProviders.includes(provider)), account, bin, readAt: at, billingSource: account?.billingSource || 'unknown', images: broker.imageConnection?.(c, provider, account), allowedModels: policy.allowedModels?.[provider], ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) }];
     });
   }
 
@@ -188,7 +205,7 @@ export class RoutingDispatcher {
   // finishes for next time. It waits longer only for the agent keeping this conversation's session, or when nothing else
   // can take the message. The chosen agent is verified again before it starts unless its reading is from just now.
   async candidates(c, input, run = null) {
-    const providers = this.broker.availableProviders(), probePromises = providers.map(provider => this.probe(provider));
+    const providers = this.broker.availableProviders(), probePromises = providers.flatMap(provider => this.accountsFor(c, provider).map(id => this.probe(provider, id)));
     const settle = async ms => { let timer; await Promise.race([Promise.all(probePromises), new Promise(resolve => { timer = setTimeout(resolve, ms); timer.unref?.(); })]); clearTimeout(timer); };
     await settle(this.settleMs);
     let rows = this.rows(c, input, providers), current = c.lastRun?.provider, allowApi = c.routing?.allowApi === true || input.routing.allowApi === true;
@@ -242,7 +259,7 @@ export class RoutingDispatcher {
     const able = rows => rows.filter(row => row.readAt >= began && (row.provider !== 'gemini' || !isAntigravityACP(row.bin)));
     let assessors = [];
     if (broker.availableProviders().includes('claude')) {
-      await Promise.race([this.probes.get('claude'), checks]);
+      await Promise.race([Promise.all(this.probesFor('claude')), checks]);
       assessors = able(this.rows(c, input, ['claude']));
     }
     let assessor = pick(assessors);
@@ -258,7 +275,8 @@ export class RoutingDispatcher {
     run.provider = chosen.provider;
     Object.assign(c.routingPending, { provider: chosen.provider, model: assessor.model, effort: assessor.effort });
     const remainingSpend = chosen.billingSource === 'api' ? broker.budget.remainingSpend(c, taskId) : null;
-    const config = { provider: chosen.provider, bin: chosen.bin, transport: chosen.provider === 'codex' ? 'app-server' : chosen.provider === 'claude' ? 'sdk' : 'acp', model: assessor.model, effort: assessor.effort, prompt: assessmentPrompt(c, input, broker, references, { split }), ...(split ? { outputSchema: splitAssessmentSchema, outputLimit: 24000 } : {}), ...(chosen.provider === 'claude' && remainingSpend !== null ? { maxBudgetUsd: remainingSpend } : {}) };
+    const assessorAccount = broker.accounts.get(chosen.provider, chosen.accountId) ? broker.accounts.descriptor(chosen.provider, chosen.accountId) : null;
+    const config = { provider: chosen.provider, bin: chosen.bin, ...(assessorAccount ? { account: { provider: assessorAccount.provider, accountId: assessorAccount.accountId, revision: assessorAccount.revision, managed: assessorAccount.managed, ...(assessorAccount.managed ? { home: assessorAccount.home } : {}) } } : {}), transport: chosen.provider === 'codex' ? 'app-server' : chosen.provider === 'claude' ? 'sdk' : 'acp', model: assessor.model, effort: assessor.effort, prompt: assessmentPrompt(c, input, broker, references, { split }), ...(split ? { outputSchema: splitAssessmentSchema, outputLimit: 24000 } : {}), ...(chosen.provider === 'claude' && remainingSpend !== null ? { maxBudgetUsd: remainingSpend } : {}) };
     broker.record(c, { type: 'routing_assessment_start', id, taskId, requestId: input.requestId, fingerprint, scope, routingMode: input.routing.mode, policy: globalThis.relayRouting.POLICY_VERSION, provider: chosen.provider, model: assessor.model, effort: assessor.effort, billingSource: chosen.billingSource });
     if (remainingSpend !== null) broker.record(c, { type: 'routing_assessment_metadata', id, metadata: { budgetEnforcement: { spend: chosen.provider === 'claude' ? 'native' : 'reported-usage', maxSpendUSD: remainingSpend } } });
     run.assessorStarted = true;
@@ -434,7 +452,7 @@ export class RoutingDispatcher {
       // A new message from the composer puts away a split suggestion still waiting for an answer.
       if (!input.splitOf && c.splitProposal) broker.record(c, { type: 'split_proposal_end', id: c.splitProposal.id, outcome: 'superseded' });
       // Assessment usage belongs to the task it rated. Without one, the run takes its task the usual way.
-      const submission = broker.start(c, { ...input, provider: choice.provider, model: choice.model, effort: choice.effort, routing: { mode: choice.mode, reason: choice.reason, tier: choice.tier, ...(choice.selectedBy ? { selectedBy: choice.selectedBy } : {}), ...(choice.plannedHandoff ? { plannedHandoff: true } : {}), ...(choice.remainder ? { remainder: choice.remainder } : {}), assessment: { id, ...assessment }, escalation: planning ? null : choice.escalation } }, { ...options, execution, assessedTask: { id: taskId, parentRunId: run.assessorStarted ? id : null, relation: run.assessorStarted ? 'assessed' : null }, routingEvidence: { provider: row.provider, account: row.account, usage: row.usage, at: row.readAt } });
+      const submission = broker.start(c, { ...input, provider: choice.provider, account: row?.accountId || null, model: choice.model, effort: choice.effort, routing: { mode: choice.mode, reason: choice.reason, tier: choice.tier, ...(choice.selectedBy ? { selectedBy: choice.selectedBy } : {}), ...(choice.plannedHandoff ? { plannedHandoff: true } : {}), ...(choice.remainder ? { remainder: choice.remainder } : {}), assessment: { id, ...assessment }, escalation: planning ? null : choice.escalation } }, { ...options, execution, assessedTask: { id: taskId, parentRunId: run.assessorStarted ? id : null, relation: run.assessorStarted ? 'assessed' : null }, routingEvidence: { provider: row.provider, account: row.account, usage: row.usage, at: row.readAt } });
       const accepted = { ...submission, provider: choice.provider, model: choice.model, effort: choice.effort };
       broker.record(c, { type: 'routing_submission', requestId: input.requestId, submission: accepted });
       return accepted;

@@ -9,8 +9,12 @@
   const node = (tag, cls, text) => { const value = document.createElement(tag); if (cls) value.className = cls; if (text !== undefined) value.textContent = text; return value; };
   const button = (text, handler, cls = 'text-link') => { const value = node('button', cls, text); value.type = 'button'; value.addEventListener('click', handler); return value; };
   // A split's parts that Flow is finishing by itself show above the message box instead (split-progress.js).
-  // The Plan chat (#162) belongs to the Plan view, which lists it with the cards' tasks, so it isn't listed here.
+  // The Plan chat (#162) belongs to the Plan view, so it isn't one of these.
   const tasks = () => (api.getState().conversation?.parallelTasks || []).filter(task => task.purpose !== 'plan-chat' && ((task.purpose !== 'project-review' && !task.managed) || task.id === api.getState().taskId || (task.purpose === 'project-review' && task.approvals)));
+  // A Plan's work stays in the Plan (#191): the list leaves out each card's task, and one line, planRow, says how the
+  // Plan's cards stand and opens its Run view. A card's task is still found by the banner and Review & merge.
+  const planTask = task => Boolean(task && !task.managed && (task.board || task.purpose === 'plan-chat'));
+  const listed = () => tasks().filter(task => !planTask(task));
   const LABEL = { waiting: 'Waiting', running: 'Working', complete: 'Finished', stopped: 'Stopped', failed: 'Did not finish', integrated: 'Merged', kept: 'Kept as a branch', discarded: 'Discarded', cancelled: 'Cancelled', blocked: 'Blocked', lost: 'Copy gone', detached: 'Folder removed' };
   const AGENT = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
   const DONE = new Set(['complete', 'integrated', 'kept']), LIVE = new Set(['waiting', 'running']), UNFINISHED = new Set(['failed', 'blocked', 'lost', 'detached']), FAILED = new Set(['failed', 'blocked', 'lost']);
@@ -147,6 +151,37 @@
   }
   // The conversation that belongs to the whole workspace, set apart from the tasks under it: one quiet line when idle, and
   // a second line with state, agent and time when working or waiting on you.
+  // The Plan's cards in one line (#191): what needs you, then what's working, waiting or to review. Shown only while one
+  // of them is, and it opens the Plan's Run view, on the card that needs you when one does. The Plan chat asking for
+  // an approval counts too, and opens in Draft, where that chat is.
+  function planSummary(state) {
+    const all = (state.conversation?.parallelTasks || []).filter(planTask), cardsOf = all.filter(task => task.board), chat = all.find(task => task.purpose === 'plan-chat') || null;
+    const asking = cardsOf.filter(task => task.approvals > 0), working = cardsOf.filter(task => task.status === 'running' && !(task.approvals > 0)).length;
+    const waiting = cardsOf.filter(task => task.status === 'waiting' && !(task.approvals > 0)).length, review = cardsOf.filter(task => task.cardColumn === 'review' && !LIVE.has(task.status)).length;
+    const needs = asking.reduce((sum, task) => sum + task.approvals, 0) + (chat?.approvals || 0);
+    if (!needs && !working && !waiting && !review) return null;
+    const target = asking[0]?.id || (chat?.approvals ? chat.id : null);
+    return { needs, working, waiting, review, target, chat: Boolean(target && target === chat?.id) };
+  }
+  function planRow(state) {
+    const plan = planSummary(state); if (!plan) return null;
+    const row = node('li', 'task-row-holder'), item = node('button', 'task-row task-row-plan task-row-detailed'); item.type = 'button';
+    const visual = plan.needs ? 'approval' : plan.working ? 'working' : plan.review ? 'review' : 'waiting';
+    item.dataset.state = visual; item.dataset.status = plan.working ? 'running' : 'idle';
+    const mark = node('span', 'task-row-icon task-row-plan-icon'); mark.setAttribute('aria-hidden', 'true');
+    const head = node('span', 'task-row-head'), meta = node('span', 'task-row-meta'), body = node('span', 'task-row-body');
+    head.append(node('span', 'task-row-title', 'Plan'));
+    if (plan.needs) head.append(node('span', 'task-row-badge', String(plan.needs)));
+    const words = [plan.needs ? (plan.needs === 1 ? '1 needs you' : `${plan.needs} need you`) : '', plan.working ? `${plan.working} working` : '', plan.review ? `${plan.review} to review` : '', plan.waiting ? `${plan.waiting} waiting` : ''].filter(Boolean);
+    meta.append(node('span', 'task-row-state', words[0]));
+    if (words.length > 1) meta.append(node('span', 'task-row-sub', ` · ${words.slice(1).join(' · ')}`));
+    body.append(head, meta); item.append(mark, body);
+    item.title = `Plan: ${words.join(', ')}. Open it in Run.`;
+    item.setAttribute('aria-label', item.title);
+    item.addEventListener('click', () => attempt(() => plan.chat ? window.relayBoard.openTask(plan.target) : window.relayBoard?.openRun?.(plan.target) ?? window.relayBoard?.open?.()));
+    row.append(item);
+    return row;
+  }
   function mainRow(state) {
     const selected = !state.taskDraft && !state.taskId && !focused, row = node('li', 'task-row-holder'), item = node('button', `task-row task-row-main${selected ? ' active' : ''}`); item.type = 'button';
     if (selected) item.setAttribute('aria-current', 'true');
@@ -249,7 +284,7 @@
   }
   async function loadTotals() {
     const state = api.getState(), ended = [];
-    const groups = new Map(); for (const task of tasks()) if (task.plan) groups.set(task.plan.id, [...(groups.get(task.plan.id) || []), task]);
+    const groups = new Map(); for (const task of listed()) if (task.plan) groups.set(task.plan.id, [...(groups.get(task.plan.id) || []), task]);
     for (const [id, steps] of groups) if (groupResult(steps).ended) ended.push([id, steps.map(task => task.status)]);
     const key = ended.length ? JSON.stringify([state.projectId, ended]) : null;
     if (key === totalsKey) return;
@@ -308,7 +343,7 @@
     if (finishedProject !== state.projectId) { finishedProject = state.projectId; showAllFinished = false; }
     section.hidden = !state.projectId || window.relayExperimental?.enabled('tasks') === false;
     // A folder shows its own tasks. The main conversation spans every folder, so it shows with the workspace.
-    const shown = level === 'folder' ? tasks().filter(task => task.folderId === chosen) : tasks();
+    const shown = level === 'folder' ? listed().filter(task => task.folderId === chosen) : listed();
     const blank = state.taskDraft ? (() => { const row = node('li', 'task-row-holder'), item = node('div', 'task-row task-row-draft active'), mark = node('span', 'task-row-draft-icon'); mark.setAttribute('aria-hidden', 'true'); item.setAttribute('aria-current', 'true'); item.append(mark, node('span', 'task-row-title task-row-draft-title', draftTitle())); row.append(item); return [row]; })() : [];
     // Build sortable entries: standalone tasks and plan groups (#108, #192).
     const entries = [], seen = new Set();
@@ -353,12 +388,12 @@
       holder.append(toggleBtn);
       sortedRows.push(holder);
     }
-    const rows = [...(level === 'folder' ? [] : [mainRow(state)]), ...blank, ...sortedRows];
+    const rows = [...(level === 'folder' ? [] : [mainRow(state), planRow(state)].filter(Boolean)), ...blank, ...sortedRows];
     // The + is for a folder: at the workspace level, nothing says where a task would go.
     $('new-task').hidden = level === 'workspace';
     if (!rows.length) { const folder = folders().find(item => item.id === chosen); rows.push(node('li', 'task-list-empty', `No tasks in ${folder?.displayName || folder?.name || 'this folder'} yet.`)); }
     list.replaceChildren(...rows);
-    const allTasks = tasks(), running = allTasks.filter(task => task.status === 'running').length, needing = allTasks.filter(taskNeedsYou).length;
+    const allTasks = listed(), running = allTasks.filter(task => task.status === 'running').length, needing = allTasks.filter(taskNeedsYou).length;
     $('task-count').hidden = !shown.length;
     $('task-count').textContent = String(shown.length);
     $('task-count').title = [needing ? `${needing} needing you` : '', running ? `${running} working` : ''].filter(Boolean).join(' · ');

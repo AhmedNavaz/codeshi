@@ -3,6 +3,7 @@ import { routingNote } from './broker.mjs';
 import { openPlan } from './orchestration.mjs';
 import { isAntigravityACP } from './antigravity.mjs';
 import { resolveBinary } from './resolve-binary.mjs';
+import { EXISTING } from './account-registry.mjs';
 
 // Prompts queued for a workspace (#32). They run one after another: each with the agent, model, effort, access and
 // permission setting chosen when it was queued, never more. A run that reaches a usage limit waits for a reset and
@@ -12,8 +13,12 @@ import { resolveBinary } from './resolve-binary.mjs';
 // A handoff moves the prompts queued for the agent that ran out to the agent that took over (#93). A moved prompt keeps
 // its access and permission setting and takes the new agent's model and effort. Only what the person was shown moves: each
 // prompt is matched by a digest of what it was when the offer was made, so one that changed since stays where it is.
+//
+// A prompt also keeps the account it was accepted for (#186). One you chose an account for stays on it; any other follows
+// a move to another account of the same agent when that move covers it, and otherwise runs on the account it was queued for.
 export const QUEUE_LIMIT = 20;
-const queueDigest = item => createHash('sha256').update(JSON.stringify([item.id, item.text, item.provider, item.model, item.effort, item.mode, item.approvalPolicy, item.attachments, item.billingConfirmed, item.routing || null, item.execution || null])).digest('hex').slice(0, 24);
+const queueDigest = item => createHash('sha256').update(JSON.stringify([item.id, item.text, item.provider, item.model, item.effort, item.mode, item.approvalPolicy, item.attachments, item.billingConfirmed, item.routing || null, item.execution || null, ...(item.account ? [item.account, item.accountPinned === true] : [])])).digest('hex').slice(0, 24);
+const accountOf = item => item.account || EXISTING;
 
 export class PromptQueue {
   constructor(broker) { this.broker = broker; this.closed = false; this.held = new Set(); }
@@ -71,13 +76,15 @@ export class PromptQueue {
       broker.validateSelection(model, 'auto', effort);
       broker.attachments.select(attachments);
       const routing = routingNote(input.routing);
+      // A routed prompt has no agent yet, so routing chooses its account when it runs.
+      const chosen = typeof input.account === 'string' && input.account ? input.account : null, account = routing ? null : broker.accountFor(c, provider, chosen);
       broker.execution.expect(broker.execution.defaults(c).revision, input.executionRevision);
       const taskId = randomUUID(); broker.execution.ensure(c, taskId, { requestId: input.requestId });
       const execution = broker.execution.token(c, taskId);
       // A routed item has no agent or model yet; they are checked against the task's limits once routing chooses them.
       broker.execution.assert(c, execution, routing ? { action: 'routing' } : { action: 'manual', provider, model, effort });
       const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(input.requestId) ? input.requestId : null;
-      broker.record(c, { type: 'queue_add', item: { id: randomUUID(), ...(requestId ? { requestId } : {}), execution, text, provider, model, effort, mode, approvalPolicy, attachments, billingConfirmed: input.billingConfirmed === true, ...(routing ? { routing } : {}), ...(author ? { author } : {}), createdAt: new Date().toISOString() } });
+      broker.record(c, { type: 'queue_add', item: { id: randomUUID(), ...(requestId ? { requestId } : {}), execution, text, provider, ...(account ? { account, ...(chosen ? { accountPinned: true } : {}) } : {}), model, effort, mode, approvalPolicy, attachments, billingConfirmed: input.billingConfirmed === true, ...(routing ? { routing } : {}), ...(author ? { author } : {}), createdAt: new Date().toISOString() } });
     } else if (action === 'update') {
       const item = this.item(c, input.id);
       const text = typeof input.text === 'string' ? input.text.trim() : item.text;
@@ -93,7 +100,7 @@ export class PromptQueue {
         if (previous) broker.record(c, { type: 'execution_policy', policy: { ...previous, mode: 'normal', automation: Object.fromEntries(Object.keys(previous.automation).map(action => [action, false])), revision: previous.revision + 1, authorization: { source: 'explicit-queue-selection', at: new Date().toISOString() } } });
         broker.record(c, { type: 'queue_execution', id: item.id, execution: broker.execution.token(c, item.execution.taskId) });
       }
-      broker.record(c, { type: 'queue_update', id: input.id, text, ...(input.provider !== undefined && input.provider !== item.provider ? { provider } : {}), ...(input.model !== undefined || provider !== item.provider ? { model } : {}), ...(input.effort !== undefined || provider !== item.provider ? { effort } : {}), ...(clearRouting ? { clearRouting: true } : {}) });
+      broker.record(c, { type: 'queue_update', id: input.id, text, ...(input.provider !== undefined && input.provider !== item.provider ? { provider, account: broker.accountFor(c, provider) } : {}), ...(input.model !== undefined || provider !== item.provider ? { model } : {}), ...(input.effort !== undefined || provider !== item.provider ? { effort } : {}), ...(clearRouting ? { clearRouting: true } : {}) });
     } else if (action === 'switch_provider') {
       const item = this.item(c, input.id);
       const targetProvider = input.provider;
@@ -104,7 +111,7 @@ export class PromptQueue {
         if (previous) broker.record(c, { type: 'execution_policy', policy: { ...previous, mode: 'normal', automation: Object.fromEntries(Object.keys(previous.automation).map(action => [action, false])), revision: previous.revision + 1, authorization: { source: 'explicit-queue-selection', at: new Date().toISOString() } } });
         broker.record(c, { type: 'queue_execution', id: item.id, execution: broker.execution.token(c, item.execution.taskId) });
       }
-      broker.record(c, { type: 'queue_update', id: item.id, provider: targetProvider, model: null, effort: null, clearRouting: true });
+      broker.record(c, { type: 'queue_update', id: item.id, provider: targetProvider, account: broker.accountFor(c, targetProvider), model: null, effort: null, clearRouting: true });
       if (c.queuePaused) broker.record(c, { type: 'queue_resume' });
     } else if (action === 'move') {
       this.item(c, input.id);
@@ -119,8 +126,10 @@ export class PromptQueue {
     } else if (action === 'resume') {
       if (c.queuePaused) { this.reauthorize(c); broker.record(c, { type: 'queue_resume', ...(input.proceedWithNearQuota ? { proceedWithNearQuota: true } : {}) }); }
     } else throw Object.assign(new Error('Choose add, update, move, remove, pause, resume or switch_provider.'), { status: 400 });
-    // An open handoff offer keeps saying what would really move.
-    if (c.handoffOffer) c.handoffOffer.queue = this.cover(c, c.handoffOffer.from.provider, c.handoffOffer.to);
+    // An open handoff offer keeps saying what would really move: to another agent, to another account of the agent, or
+    // nothing for another model.
+    const offer = c.handoffOffer;
+    if (offer) offer.queue = offer.to.provider !== offer.from.provider ? this.cover(c, offer.from.provider, offer.to) : (offer.to.account?.id || EXISTING) !== (offer.from.account?.id || EXISTING) ? this.coverAccount(c, offer.from.provider, offer.from.account?.id || EXISTING, offer.to) : null;
     broker.emit('update', { conversationId: c.id });
     this.tick(c);
     return broker.view(c);
@@ -137,7 +146,10 @@ export class PromptQueue {
     this.held.add(c.id);
     const proceedWithNearQuota = Boolean(c.queueResumeProceed || item.proceedWithNearQuota);
     try {
-      const input = { text: item.text, provider: item.provider, model: item.model, effort: item.effort, mode: item.mode, approvalPolicy: item.approvalPolicy, attachments: item.attachments, billingConfirmed: item.billingConfirmed, routing: item.routing || null, proceedWithNearQuota, requestId: `queue-${item.id}` };
+      // The account it was accepted for. One you chose stays chosen, so the prompt waits if it is off or gone; any other
+      // falls back to the conversation's account for the agent.
+      const account = item.routing ? null : item.accountPinned ? item.account : item.account && broker.accounts.get(item.provider, item.account)?.enabled ? item.account : null;
+      const input = { text: item.text, provider: item.provider, ...(account ? { account } : {}), model: item.model, effort: item.effort, mode: item.mode, approvalPolicy: item.approvalPolicy, attachments: item.attachments, billingConfirmed: item.billingConfirmed, routing: item.routing || null, proceedWithNearQuota, requestId: `queue-${item.id}` };
       const options = { execution: item.execution, queued: item.id, proceedWithNearQuota, ...(item.author ? { author: item.author } : {}), verifyExecution: () => { const current = c.queue.find(row => row.id === item.id); if (c.queuePaused || current && queueDigest(current) !== digest || !current && !c.requests[`queue-${item.id}`]) throw Object.assign(new Error('The queue changed or was paused before the provider started.'), { status: 409 }); }, verifyRouting: () => { const current = c.queue.find(row => row.id === item.id); if (c.queuePaused || !current || queueDigest(current) !== digest) throw Object.assign(new Error('The queued prompt changed or the queue was paused during assessment.'), { status: 409 }); } };
       const { runId } = item.routing ? await broker.dispatch(c, input, options) : broker.start(c, input, options);
       broker.record(c, { type: 'queue_started', id: item.id, runId });
@@ -210,10 +222,43 @@ export class PromptQueue {
         if (item.provider !== from || queueDigest(item) !== entry.digest || !this.canRun(to.provider, item)) { changed.push(item.id); continue; }
         if (charged && !billingConfirmed) { stayed.push(item.id); continue; }
         const choice = routed.get(item.id);
-        moves.push({ id: item.id, provider: to.provider, model: choice ? choice.model : to.model ?? null, effort: choice ? choice.effort : c.efforts[to.provider]?.[to.model || 'default'] ?? null, billingConfirmed: charged, movedFrom: from,
+        moves.push({ id: item.id, provider: to.provider, account: to.account?.id || null, accountPinned: false, model: choice ? choice.model : to.model ?? null, effort: choice ? choice.effort : c.efforts[to.provider]?.[to.model || 'default'] ?? null, billingConfirmed: charged, movedFrom: from,
           ...(item.routing ? { routing: (({ escalation, ...note }) => ({ ...note, ...(choice ? { tier: choice.tier || note.tier, reason: `Moved at a handoff · ${choice.reason || note.reason}`.slice(0, 300), ...(choice.escalation ? { escalation: choice.escalation } : {}) } : { reason: 'Moved at a handoff' }) }))(item.routing) } : {}) });
       }
       if (moves.length) this.broker.record(c, { type: 'queue_moved', from, to: to.provider, moves });
+      return { moved: moves.length, changed: changed.length, stayed: stayed.length };
+    } finally { this.held.delete(c.id); }
+  }
+
+  // Which prompts a move to another account of the same agent would take (#186): the ones queued for the account it leaves.
+  // A prompt you chose that account for stays on it and is counted; a routed one is routed again when it runs.
+  coverAccount(c, provider, from, to) {
+    const items = [];
+    let stays = 0;
+    for (const item of c.queue) {
+      if (item.provider !== provider || item.routing || accountOf(item) !== from) continue;
+      if (item.accountPinned) { stays++; continue; }
+      items.push({ id: item.id, digest: queueDigest(item) });
+    }
+    if (!items.length && !stays) return null;
+    return { count: items.length, stays, items, billingRequired: to.billingSource !== 'subscription' && items.length > 0, digest: createHash('sha256').update(JSON.stringify(items)).digest('hex').slice(0, 24) };
+  }
+  // Moves them, in one record, each once and in order. A yes to charges for the old account never carries over.
+  async moveAccount(c, { provider, from, to, covered = null, billingConfirmed = false, verifyExecution = () => {} }) {
+    const charged = to.billingSource !== 'subscription';
+    this.held.add(c.id);
+    try {
+      verifyExecution();
+      const wanted = covered || this.coverAccount(c, provider, from, to)?.items || [];
+      const moves = [], changed = [], stayed = [];
+      for (const entry of wanted) {
+        const item = c.queue.find(row => row.id === entry.id);
+        if (!item) continue;
+        if (item.provider !== provider || accountOf(item) !== from || item.accountPinned || queueDigest(item) !== entry.digest || !this.broker.execution.allows(c, item.execution, { action: covered ? 'manual' : 'handoff', provider, model: item.model, effort: item.effort })) { changed.push(item.id); continue; }
+        if (charged && !billingConfirmed) { stayed.push(item.id); continue; }
+        moves.push({ id: item.id, account: to.account.id, billingConfirmed: charged, movedFromAccount: from });
+      }
+      if (moves.length) this.broker.record(c, { type: 'queue_moved', from: provider, to: provider, moves });
       return { moved: moves.length, changed: changed.length, stayed: stayed.length };
     } finally { this.held.delete(c.id); }
   }

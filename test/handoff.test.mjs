@@ -888,3 +888,121 @@ if(m.method==='session/prompt'){emit({method:'session/update',params:{sessionId:
   assert.deepEqual(env.c.lastRun.plan.steps, wanted);
   assert.equal(env.c.lastRun.plan.carriedFrom.provider, 'gemini');
 });
+
+// #198: some agents give a model its own weekly limit, as Antigravity does for Gemini 4 Argon, beside the limits all
+// of the agent's models share.
+const geminiUsage = ({ argon = 100, five = 10, weekly = 30 } = {}) => ({ available: true, checkedAt: new Date().toISOString(), windows: [
+  { id: 'google-0', label: 'Weekly · Gemini Models', scopes: ['gemini'], usedPercent: weekly, resetsAt: new Date(Date.now() + 3 * 86400000).toISOString() },
+  { id: 'google-1', label: '5-hour · Gemini Models', scopes: ['gemini'], usedPercent: five, resetsAt: new Date(Date.now() + 3 * 3600000).toISOString() },
+  { id: 'google-4', label: 'Gemini 4 Argon Weekly Limit · Gemini 4 Argon', scopes: ['argon'], usedPercent: argon, resetsAt: new Date(Date.now() + 5 * 86400000).toISOString() },
+] });
+const geminiModels = [{ id: 'gemini-4-argon', displayName: 'Gemini 4 Argon', isDefault: true }, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }, { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' }];
+function sameAgentBroker({ providers = ['gemini'], allows = () => true } = {}) {
+  const usage = { gemini: geminiUsage(), codex: { available: true, checkedAt: new Date().toISOString(), windows: [{ id: 'primary', label: '5-hour', usedPercent: 10 }] } };
+  const broker = { execution: { allows: (c, token, options) => allows(options), current: () => null }, workspace: '/w', workspaces: ['/w'], availableProviders: () => providers, usageOptions: () => ({}), observeQuota() {}, budget: { refusal: () => null } };
+  const handoff = new HandoffMonitor(broker, {
+    account: async () => ({ installed: true, authenticated: true, billingSource: 'subscription', source: 'antigravity-acp', capabilities: { additionalDirectories: true } }),
+    models: async provider => ({ models: provider === 'gemini' ? geminiModels : [{ id: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', isDefault: true }] }),
+    usage: async provider => usage[provider] || { available: false },
+  });
+  const c = { models: {}, efforts: {}, runs: [], messages: [{ role: 'user', runId: 'run', text: 'Refactor the checkout flow across the services' }] };
+  const run = { id: 'run', taskId: 'run', provider: 'gemini', model: 'gemini-4-argon', mode: 'edit', approvalPolicy: 'ask' };
+  return { broker, handoff, usage, c, run };
+}
+
+test('when the model in use reaches its own limit, another model of the same agent with room takes the task (#198)', async () => {
+  const { handoff, usage, c, run } = sameAgentBroker();
+  const to = await handoff.destination(c, run);
+  assert.deepEqual([to.provider, to.model, to.modelName, to.quota, to.billingSource], ['gemini', 'gemini-4-neon', 'Gemini 4 Neon', 'ok', 'subscription'], 'Neon is Argon’s size, and Argon’s own weekly limit doesn’t apply to it.');
+  usage.gemini = geminiUsage({ five: 100 });
+  assert.equal(await handoff.destination(c, run), null, 'The five-hour limit every Gemini model shares counts for each of them.');
+  usage.gemini = geminiUsage({ weekly: 100 });
+  assert.equal(await handoff.destination(c, run), null, 'So does the shared weekly limit.');
+  usage.gemini = geminiUsage({ argon: 40, five: 95 });
+  assert.equal(await handoff.destination(c, run), null, 'A model near a shared limit has no room either.');
+  // What routing would choose: Argon reaching its limit doesn't stop Flow either.
+  usage.gemini = geminiUsage();
+  const routed = await handoff.destination(c, { ...run, routing: { mode: 'smart', tier: 'deep', reason: 'A test' } }, [], { atLimit: true });
+  assert.deepEqual([routed.provider, routed.model], ['gemini', 'gemini-4-neon'], 'Flow weighs the agent’s other models by its usual rules.');
+  assert.equal((await handoff.destination(c, { ...run, routing: { mode: 'smart', tier: 'deep', reason: 'A test' } }, [], { atLimit: true, usedUp: [{ provider: 'gemini', model: 'gemini-4-neon' }] })).model, 'gemini-4-hydrogen', 'A model that reached a limit during the task isn’t tried again.');
+});
+
+test('a move within the agent stays inside the task’s allowed models, pin and billing (#198)', async () => {
+  let env = sameAgentBroker({ allows: ({ model }) => model !== 'gemini-4-neon' });
+  assert.equal((await env.handoff.destination(env.c, env.run)).model, 'gemini-4-hydrogen', 'With Neon not allowed, the next size down that is.');
+  env = sameAgentBroker({ allows: ({ provider, model }) => !provider || provider === 'gemini' && model === 'gemini-4-argon' });
+  assert.equal(await env.handoff.destination(env.c, env.run), null, 'A task pinned to Argon stays on it.');
+  env = sameAgentBroker();
+  assert.equal(await env.handoff.destination(env.c, { ...env.run, model: null }), null, 'Without knowing which model stopped, no other model is offered: it could be the same one.');
+  env = sameAgentBroker({ providers: ['gemini', 'codex'] });
+  assert.equal((await env.handoff.destination(env.c, env.run)).provider, 'gemini', 'Normal offers the agent you chose first, before another agent with room.');
+  assert.equal((await env.handoff.destination(env.c, { ...env.run, model: null })).provider, 'codex', 'Another agent is offered when no other model of this one can be.');
+  env.handoff.account = async provider => ({ installed: true, authenticated: true, billingSource: provider === 'gemini' ? 'api' : 'subscription', source: 'antigravity-acp', capabilities: { additionalDirectories: true } });
+  assert.equal((await env.handoff.destination(env.c, env.run)).billingSource, 'api', 'A move within an agent billed by use says so, so its charges need their own yes.');
+  const routed = await env.handoff.destination(env.c, { ...env.run, routing: { mode: 'smart', tier: 'deep', reason: 'A test' } }, [], { atLimit: true });
+  assert.notEqual(routed?.provider, 'gemini', 'Flow never moves by itself to an agent billed by use.');
+});
+
+// Codex in these tests, with GPT-6.1 Sol's own weekly limit used up and the five-hour limit its models share free.
+function codexModels(env, { sol = 100, primary = 20, claude = 100 } = {}) {
+  env.broker.handoff.models = async provider => ({ models: provider === 'codex' ? [{ id: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', isDefault: true }, { id: 'gpt-6.1-terra', displayName: 'GPT-6.1 Terra' }, { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' }] : [] });
+  const week = new Date(Date.now() + 4 * 86400000).toISOString(), readings = { sol, primary, claude };
+  env.broker.handoff.usage = async provider => provider === 'codex'
+    ? { available: true, checkedAt: new Date().toISOString(), windows: [{ id: 'primary', label: '5-hour', usedPercent: readings.primary, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'sol', label: 'Weekly · Sol', scope: 'sol', usedPercent: readings.sol, resetsAt: week }] }
+    : { available: true, checkedAt: new Date().toISOString(), windows: [{ id: 'primary', label: '5-hour', usedPercent: readings.claude, resetsAt: new Date(Date.now() + 3600000).toISOString() }] };
+  return readings;
+}
+
+test('at its limit, a Flow task moves on to another model of the same agent and says which, leaving queued prompts as written (#198)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, { preferences: allowed });
+  codexModels(env);
+  env.broker.start(env.c, { text: 'Quota stop', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
+  env.broker.queueAction(env.c, { action: 'add', text: 'Then write the release notes', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
+  await continued(env, 'codex');
+  await until(() => env.c.lastRun?.model === 'gpt-6.1-terra' && env.c.lastRun.status === 'complete', 'Terra to finish');
+  assert.deepEqual(errors(env.c), [], 'A move is not shown as an error.');
+  assert.match(notes(env.c).find(text => /moved the task/.test(text)), /^Codex GPT-6\.1 Sol reached its usage limit, which resets .+, so Codeshi moved the task to Codex GPT-6\.1 Terra, which still has room\.$/);
+  assert.equal(env.notices.find(notice => notice.kind === 'started')?.title, 'Moved to Codex GPT-6.1 Terra');
+  assert.equal(env.c.queue.find(item => item.text === 'Then write the release notes')?.model, 'gpt-6.1-sol', 'A prompt you queued for a model keeps it: nothing about it changes silently.');
+  assert.equal(notes(env.c).some(text => /queued prompt/.test(text)), false);
+});
+
+test('in Normal, a limit stop suggests another model of the same agent and starts nothing, and a near limit offers the switch (#198)', { skip: scriptCLIs }, async t => {
+  const stopped = setup(t);
+  codexModels(stopped);
+  stopped.broker.start(stopped.c, { text: 'Quota stop', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
+  const suggestion = await until(() => stopped.c.limitSuggestion, 'the suggestion');
+  assert.deepEqual([suggestion.provider, suggestion.model, suggestion.modelName, suggestion.from.model, suggestion.from.modelName, suggestion.runId], ['codex', 'gpt-6.1-terra', 'GPT-6.1 Terra', 'gpt-6.1-sol', 'GPT-6.1 Sol', stopped.c.lastRun.id]);
+  assert.equal(stopped.requests().length, 1, 'Nothing starts until you choose it.');
+  assert.equal(stopped.broker.view(stopped.c).limitSuggestion.model, 'gpt-6.1-terra');
+
+  const near = setup(t);
+  codexModels(near, { sol: 99, claude: 20 });
+  near.broker.start(near.c, { text: 'Build the feature', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
+  const run = await until(() => near.requests().length && near.broker.running, 'the run');
+  await near.broker.handoff.check(run);
+  const offer = near.c.handoffOffer;
+  assert.deepEqual([offer.from.model, offer.from.modelName, offer.to.provider, offer.to.model, offer.to.modelName, offer.queue], ['gpt-6.1-sol', 'GPT-6.1 Sol', 'codex', 'gpt-6.1-terra', 'GPT-6.1 Terra', null], 'The same agent first, though Claude has room.');
+  assert.equal(near.notices.at(-1).body, 'Codex GPT-6.1 Sol has used 99% of its limit. Switch to Codex GPT-6.1 Terra?');
+  await near.broker.acceptHandoff(near.c, { offerId: offer.id });
+  assert.equal(near.broker.running.provider, 'codex'); assert.equal(near.broker.running.model, 'gpt-6.1-terra');
+  await near.broker.running.done;
+  assert(notes(near.c).includes('Codex GPT-6.1 Sol was close to its usage limit, so you moved the task to Codex GPT-6.1 Terra, which still has room.'));
+});
+
+test('a Flow wait for a reset goes on with another model of the agent once the limits they share reset first (#198)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, { preferences: allowed });
+  const readings = codexModels(env, { primary: 100 });
+  env.broker.start(env.c, { text: 'Quota stop', provider: 'codex', model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'ask' });
+  await until(() => env.c.resume, 'the wait');
+  assert.deepEqual(env.c.resume.usedUp, [{ provider: 'codex', model: 'gpt-6.1-sol' }]);
+  assert.match(notes(env.c).at(-1), /and no other agent or model has confirmed room/);
+  // The five-hour limit resets; Sol's own weekly limit doesn't.
+  readings.primary = 10;
+  env.broker.resume.now = () => Date.now() + 20 * 60000;
+  env.broker.resume.status.clear();
+  await env.broker.resume.tick();
+  await until(() => env.c.lastRun?.model === 'gpt-6.1-terra' && !env.broker.running, 'Terra to continue');
+  assert.equal(env.c.lastRun.provider, 'codex'); assert.equal(env.c.resume, null);
+  assert(notes(env.c).includes('Codex GPT-6.1 Terra has room, so Codeshi is continuing the task on it while Codex GPT-6.1 Sol waits for its limit to reset.'));
+});

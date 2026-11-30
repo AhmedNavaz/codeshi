@@ -9,13 +9,15 @@ import { isAgy, agyUnsupported } from './gemini.mjs';
 import { resolveBinary } from './resolve-binary.mjs';
 import { fileURLToPath } from 'node:url';
 import { prepareContext, emptyContext, validateContext, continuationRequest } from './context.mjs';
-import { classifyError, capabilities, accountStatus, subagentUsage } from './providers.mjs';
+import { classifyError, capabilities, accountStatus, subagentUsage, accountsView } from './providers.mjs';
 import { workspaceBaseline } from './workspace-baseline.mjs';
 import { RunCheckpoints } from './checkpoints.mjs';
 import { normalizeUsage, readLedger, summarizePlans, taskIdentity, taskResult } from './task-ledger.mjs';
 import { smartResults } from './smart-results.mjs';
 import { claudeRequestContext, contextReading, restoreAfterCompaction } from './context-state.mjs';
-import { observeReading, observeRunSize, usageWatch, usualWindowSpend } from './usage-watch.mjs';
+import { observeReading, observeRunSize, quotaKey, usageWatch, usualWindowSpend } from './usage-watch.mjs';
+import { AccountRegistry, EXISTING } from './account-registry.mjs';
+import { googleProfileRoot, workerAccount } from './account-environment.mjs';
 import { contextControlView, estimateContext, findMessage, managedContextVersion, milestoneMemory, observationsFor, REFRESH_HISTORY, rolloverDecision, sessionSeed } from './context-rollover.mjs';
 import { waitingSummary } from './context-fold.mjs';
 import { privatePath } from './task-context.mjs';
@@ -135,8 +137,14 @@ function importPlaces(existing, entries) {
 }
 
 export class Broker extends EventEmitter {
-  constructor({ workspace, workspaces = [], workspaceFolders = [], dataDir, googleRoot = path.join(dataDir, 'google'), bins = {}, acquireMutation = () => ({ release() {}, setProcess() {} }), acquireFolders, withFolders, activeMutations, lane = false, contextPolicy = 'task', handoffPreferences = () => ({ threshold: 90, automatic: false }), verificationCadence = () => 'as-needed', contextLimit = () => 'auto', contextRouting = () => null, tests = null }) {
+  constructor({ workspace, workspaces = [], workspaceFolders = [], dataDir, googleRoot = path.join(dataDir, 'google'), bins = {}, acquireMutation = () => ({ release() {}, setProcess() {} }), acquireFolders, withFolders, activeMutations, lane = false, contextPolicy = 'task', handoffPreferences = () => ({ threshold: 90, automatic: false }), verificationCadence = () => 'as-needed', contextLimit = () => 'auto', contextRouting = () => null, tests = null, accounts = null, workspaceId = null }) {
     super();
+    // The workspace this broker works for, a task's lane included, so Activity can count its runs there (#199).
+    this.workspaceId = workspaceId;
+    // Every agent's accounts (#186), shared with the other workspaces and this workspace's tasks. On its own, a broker has
+    // only the accounts already signed in on this computer.
+    this.accounts = accounts || new AccountRegistry();
+    this.stopWatchingAccounts = this.accounts.onChange(() => this.accountsChanged());
     this.execution = new ExecutionPolicies(this); this.handoffPreferences = handoffPreferences;
     this.workspace = savedWorkspace(workspace); this.contextPolicy = contextPolicy; this.budget = new TaskBudgets(this);
     this.workspaces = [...new Set([this.workspace, ...workspaces.map(savedWorkspace), ...workspaceFolders.map(folder => savedWorkspace(folder.path))])];
@@ -255,7 +263,42 @@ export class Broker extends EventEmitter {
     const images = account?.capabilities?.images;
     return typeof images === 'boolean' ? images : null;
   }
-  usageOptions(provider) { return { bin: resolveBinary(provider, { override: this.configuredBins[provider], googleRoot: this.googleRoot }), workspace: this.workspace, googleRoot: this.googleRoot, refresh: true }; }
+  // account: a descriptor or an ID; the one new tasks use when none is given (#186).
+  usageOptions(provider, account = null) { return { bin: resolveBinary(provider, { override: this.configuredBins[provider], googleRoot: this.googleRoot }), workspace: this.workspace, googleRoot: this.googleRoot, refresh: true, account: this.accountDescriptor(provider, account) }; }
+  // Which of an agent's accounts a run uses (#186): the one chosen for this message, else the one this conversation is on
+  // for the agent while it is still there and on, else the one new tasks use.
+  accountFor(c, provider, requested = null) {
+    if (requested) {
+      const entry = this.accounts.require(provider, requested);
+      if (!entry.enabled) throw Object.assign(new Error(`${this.accounts.label(provider, entry.id) || 'This account'} is turned off. Turn it on in Settings, or choose another account.`), { status: 409, category: 'account' });
+      return entry.id;
+    }
+    const captured = c?.accounts?.[provider] ?? (c?.sessions?.[provider] ? c.sessions[provider].account || EXISTING : null);
+    return captured && this.accounts.get(provider, captured)?.enabled ? captured : this.accounts.defaultId(provider);
+  }
+  // An account's current descriptor from a descriptor or an ID. An account that has gone reads as the one new tasks use.
+  accountDescriptor(provider, account = null) {
+    const id = typeof account === 'string' ? account : account?.accountId || null;
+    return this.accounts.descriptor(provider, id && this.accounts.get(provider, id) ? id : this.accounts.defaultId(provider));
+  }
+  // What an account check says before a run starts on it (#186). An added account the agent didn't keep apart is never
+  // used, and a different person signed in than before means its session and readings are out of date, so nothing is sent.
+  checkAccount(provider, account, status) {
+    if (!account || !status) return;
+    if (status.isolation === 'failed' || status.isolation === 'unsupported') throw Object.assign(new Error(status.error || `Codeshi couldn’t keep ${this.accountName(provider, account.accountId)} apart from your other sign-ins, so nothing was sent to it.`), { category: 'account' });
+    if (status.identity && this.accounts.noteIdentity(provider, account.accountId, status.identity)) throw Object.assign(new Error(`Someone else is signed in to ${this.accountName(provider, account.accountId)} than before. Nothing was sent. Send again to start a fresh session as the account signed in now.`), { category: 'account' });
+  }
+  // An account as the conversation names it: Codex for the existing one, Codex · Work for one you named, else Codex account 2.
+  accountName(provider, id) { return this.accounts.displayName(provider, id); }
+  // An account signed in or out, turned off or removed: an offer to move a task to or from it is out of date (#186).
+  accountsChanged() {
+    const stale = (provider, item) => item && !this.accounts.current({ provider, accountId: item.id, revision: item.revision });
+    for (const c of this.conversations.values()) {
+      const offer = c.handoffOffer;
+      if (offer && (stale(offer.from?.provider, offer.from?.account) || stale(offer.to?.provider, offer.to?.account))) { c.handoffOffer = null; this.emit('update', { conversationId: c.id }); }
+      if (c.limitSuggestion?.account && stale(c.limitSuggestion.provider, c.limitSuggestion.account)) { c.limitSuggestion = null; this.emit('update', { conversationId: c.id }); }
+    }
+  }
   scheduleResume(c, input = {}) { return this.resume.schedule(c, input); }
   cancelResume(c) { return this.resume.cancel(c); }
   queueAction(c, input = {}, options = {}) { return this.queue.act(c, input, options); }
@@ -300,7 +343,12 @@ export class Broker extends EventEmitter {
       this.budget.reset(c, { taskId: previous.taskId });
     }
     const result = this.start(c, { ...input, orchestrate: false, fresh: true, text: continuationRequest });
-    if (!result.duplicate && previous?.errorCategory === 'quota' && this.running?.provider !== previous.provider) await this.handoff.followContinue(c, previous.provider, this.running).catch(error => console.error('Codeshi could not move the queued prompts:', error.message));
+    if (!result.duplicate && previous?.errorCategory === 'quota' && this.running) {
+      const moved = error => console.error('Codeshi could not move the queued prompts:', error.message);
+      if (this.running.provider !== previous.provider) await this.handoff.followContinue(c, previous.provider, this.running).catch(moved);
+      // Another account of the same agent (#186): the prompts queued for the account that ran out follow it.
+      else if ((this.running.account?.accountId || EXISTING) !== (previous.accountId || EXISTING)) await this.handoff.followContinueAccount(c, previous.accountId || EXISTING, this.running).catch(moved);
+    }
     return result;
   }
   dismissHandoff(c, offerId) { this.handoff.dismiss(c, offerId); return this.view(c); }
@@ -347,7 +395,7 @@ export class Broker extends EventEmitter {
     if (record.type === 'git_commit') c.gitCommits = [...(c.gitCommits || []), { folderId: record.folderId, hash: record.hash, at: record.at }].slice(-500);
     if (record.type === 'memory_dismiss') c.memoryDismissed = [...(c.memoryDismissed || []), record.key];
     if (record.type === 'skills') { c.skills = record.skills; c.skillDirs = record.dirs; }
-    if (record.type === 'quota_observation') { c.quotaReadings ||= {}; c.quotaReadings[record.provider] = { windows: record.windows, observedAt: Object.hasOwn(record, 'observedAt') ? record.observedAt : record.at }; observeReading(c, record.provider, c.quotaReadings[record.provider]); }
+    if (record.type === 'quota_observation') { const key = quotaKey(record.provider, record.account); c.quotaReadings ||= {}; c.quotaReadings[key] = { windows: record.windows, observedAt: Object.hasOwn(record, 'observedAt') ? record.observedAt : record.at }; observeReading(c, key, c.quotaReadings[key]); }
     applyBudgetRecord(c, record);
     if (record.type === 'routing') c.routing = record.routing ? { ...record.routing, mode: normalizeRoutingMode(record.routing.mode) } : null;
     if (record.type === 'routing_assessment_start') c.routingAssessment = { ...record, startedAt: record.at };
@@ -421,7 +469,7 @@ export class Broker extends EventEmitter {
     if (record.type === 'schedule_update') { const schedule = c.schedules?.find(item => item.id === record.id); if (schedule) Object.assign(schedule, record.changes); c.boardRevision = record.seq; }
     if (record.type === 'schedule_remove') { c.schedules = (c.schedules || []).filter(item => item.id !== record.id); c.boardRevision = record.seq; }
     if (record.type === 'queue_add') c.queue = [...c.queue, record.item?.routing?.mode ? { ...record.item, routing: { ...record.item.routing, mode: normalizeRoutingMode(record.item.routing.mode) } } : record.item];
-    if (record.type === 'queue_update') c.queue = c.queue.map(item => { if (item.id !== record.id) return item; const updated = { ...item }; if (record.text !== undefined) updated.text = record.text; if ('provider' in record) updated.provider = record.provider; if ('model' in record) updated.model = record.model; if ('effort' in record) updated.effort = record.effort; if (record.clearRouting) delete updated.routing; return updated; });
+    if (record.type === 'queue_update') c.queue = c.queue.map(item => { if (item.id !== record.id) return item; const updated = { ...item }; if (record.text !== undefined) updated.text = record.text; if ('provider' in record) updated.provider = record.provider; if ('model' in record) updated.model = record.model; if ('effort' in record) updated.effort = record.effort; if ('account' in record) { updated.account = record.account; delete updated.accountPinned; } if (record.clearRouting) delete updated.routing; return updated; });
     if (record.type === 'queue_move') { const item = c.queue.find(entry => entry.id === record.id); if (item) { const rest = c.queue.filter(entry => entry !== item); rest.splice(record.index, 0, item); c.queue = rest; } }
     // "Proceed with remaining allowance" holds for the rest of the queue, so each later prompt doesn't pause again.
     if (record.type === 'queue_remove' || record.type === 'queue_started') { c.queue = c.queue.filter(item => item.id !== record.id); if (!c.queue.length) delete c.queueResumeProceed; }
@@ -454,9 +502,9 @@ export class Broker extends EventEmitter {
       if (c.activeRun) Object.assign(c.activeRun, record.metadata);
       // Routing switched agents before the run started (#144): the saved run is the new agent's, after a restart too.
       const switched = record.metadata?.routingFallback;
-      if (c.activeRun && switched?.to) Object.assign(c.activeRun, { provider: switched.to, model: switched.toModel ?? null, ...(switched.toEffort !== undefined ? { effort: switched.toEffort } : {}), ...(switched.toTransport ? { transport: switched.toTransport } : {}) });
+      if (c.activeRun && switched?.to) Object.assign(c.activeRun, { provider: switched.to, model: switched.toModel ?? null, ...(switched.toEffort !== undefined ? { effort: switched.toEffort } : {}), ...(switched.toTransport ? { transport: switched.toTransport } : {}), ...(switched.toAccount ? { accountId: switched.toAccount.id, accountRevision: switched.toAccount.revision } : {}) });
       const listed = switched?.to && c.activeRun && c.runs?.findLast(item => item.id === c.activeRun.id);
-      if (listed) Object.assign(listed, { provider: switched.to, model: switched.toModel ?? null, ...(switched.toEffort !== undefined ? { effort: switched.toEffort } : {}), fallback: { from: switched.from, reason: String(switched.reason || '').slice(0, 200) } });
+      if (listed) { Object.assign(listed, { provider: switched.to, model: switched.toModel ?? null, ...(switched.toEffort !== undefined ? { effort: switched.toEffort } : {}), fallback: { from: switched.from, ...(switched.fromAccount && switched.fromAccount !== EXISTING ? { fromAccount: switched.fromAccount } : {}), reason: String(switched.reason || '').slice(0, 200) } }); if (switched.toAccount) { if (switched.toAccount.id !== EXISTING) listed.account = switched.toAccount.id; else delete listed.account; } }
       if (c.activeRun && record.metadata?.usage) c.activeRun.usageMeasured = normalizeUsage(c.activeRun.provider, record.metadata.usage, { previous: c.budgetTotals?.[c.activeRun.provider] });
       const reading = c.activeRun && contextReading(c.activeRun.provider, record.metadata || {}, record.at);
       if (reading) {
@@ -501,6 +549,8 @@ export class Broker extends EventEmitter {
         // A planning run is read-only by itself; the person's own access and approval settings stay as they were.
         Object.assign(c, { provider: record.provider, ...(record.orchestration ? {} : { mode: record.mode, approvalPolicy: record.approvalPolicy || 'ask' }), model: record.model, transport: record.transport, settingsRevision: record.seq });
         c.models[record.provider] = record.model; c.transports[record.provider] = record.transport;
+        // The account the conversation is on for this agent, which its next message keeps (#186).
+        if (record.account?.id) { c.accounts ||= {}; c.accounts[record.provider] = record.account.id; }
       } else if (record.review) c.reviews = [{ ...record.review, id: record.id, startedAt: record.at, status: 'running', findings: [] }, ...c.reviews].slice(0, 10);
       if (record.title) c.title = record.title;
       if (record.execution) c.activeExecution = record.execution;
@@ -508,7 +558,7 @@ export class Broker extends EventEmitter {
       const submitted = { ...record.message, ...(record.message?.routing?.mode ? { routing: { ...record.message.routing, mode: normalizeRoutingMode(record.message.routing.mode) } } : {}), seq: record.seq };
       c.messages.push(submitted); c.messageById.set(submitted.id, submitted);
       c.requests[record.requestId] = { runId: record.id, requestId: record.requestId, fingerprint: record.fingerprint };
-      c.activeRun = { id: record.id, ...(record.execution ? { execution: record.execution } : {}), provider: record.provider, mode: record.mode, approvalPolicy: record.approvalPolicy || 'ask', model: record.model, transport: record.effectiveTransport || record.transport, baseline: record.baseline, context: record.context, ...(record.context?.verification ? { verification: record.context.verification } : {}), ...(record.local ? { connection: 'local', local: record.local } : {}), ...(record.review ? { purpose: 'review', reviewId: record.id } : {}), ...(routing ? { routing } : {}), ...(record.automaticReview ? { automaticReview: { ...record.automaticReview, status: 'building' } } : {}), effort: record.effort ?? null, phase: 'starting', lastEventAt: record.at, toolCount: 0, startedAt: record.at }; c.status = 'running';
+      c.activeRun = { id: record.id, ...(record.execution ? { execution: record.execution } : {}), provider: record.provider, mode: record.mode, approvalPolicy: record.approvalPolicy || 'ask', model: record.model, transport: record.effectiveTransport || record.transport, ...(record.account ? { accountId: record.account.id, accountRevision: record.account.revision } : {}), baseline: record.baseline, context: record.context, ...(record.context?.verification ? { verification: record.context.verification } : {}), ...(record.local ? { connection: 'local', local: record.local } : {}), ...(record.review ? { purpose: 'review', reviewId: record.id } : {}), ...(routing ? { routing } : {}), ...(record.automaticReview ? { automaticReview: { ...record.automaticReview, status: 'building' } } : {}), effort: record.effort ?? null, phase: 'starting', lastEventAt: record.at, toolCount: 0, startedAt: record.at }; c.status = 'running';
       if (record.task) Object.assign(c.activeRun, { taskId: record.task.id, parentRunId: record.task.parentRunId, relation: record.task.relation });
       if (record.plan) c.activeRun.plan = record.plan;
       if (record.orchestration) Object.assign(c.activeRun, { purpose: 'plan', orchestrationId: record.id });
@@ -548,6 +598,8 @@ export class Broker extends EventEmitter {
       ...(c.sessions[record.provider]?.id === record.id && c.sessions[record.provider]?.needsContextRefresh ? { needsContextRefresh: true } : {}),
       ...(c.sessions[record.provider]?.id === record.id && c.sessions[record.provider]?.contextUsage ? { contextUsage: c.sessions[record.provider].contextUsage } : {}),
       workspaceSignature: record.workspaceSignature,
+      // A native session belongs to the account and sign-in it started on (#186). Older records are the existing account's.
+      account: record.account || EXISTING, accountRevision: record.accountRevision ?? 1,
       };
     }
     if (record.type === 'session_lost' && c.sessions[record.provider]?.id === record.id) delete c.sessions[record.provider];
@@ -571,7 +623,7 @@ export class Broker extends EventEmitter {
            || c.messages?.find(m => m.role === 'user' && !/^\s*Continue the unfinished task from this shared conversation/i.test(m.text || '') && (m.runId === record.task?.id || c.taskOfRun?.[m.runId] === record.task?.id))?.text?.slice(0, 300)
            || runText.slice(0, 300))
         : runText.slice(0, 300);
-      c.runs = [...(c.runs || []), { id: record.id, ...(record.execution ? { execution: record.execution } : {}), ...(record.task ? { taskId: record.task.id, parentRunId: record.task.parentRunId, relation: record.task.relation } : {}), ...(record.context?.scope ? { context: { scope: record.context.scope } } : {}), provider: record.provider, model: record.model || null, effort: record.effort ?? null, mode: record.mode || null, ...(record.review ? { review: record.review } : {}), ...(record.context?.verification ? { verification: record.context.verification } : {}), local: Boolean(record.local), prompt: taskPrompt, startedAt: record.at, endedAt: null, status: 'running', errorCategory: null,
+      c.runs = [...(c.runs || []), { id: record.id, ...(record.execution ? { execution: record.execution } : {}), ...(record.task ? { taskId: record.task.id, parentRunId: record.task.parentRunId, relation: record.task.relation } : {}), ...(record.context?.scope ? { context: { scope: record.context.scope } } : {}), provider: record.provider, ...(record.account?.id && record.account.id !== EXISTING ? { account: record.account.id } : {}), model: record.model || null, effort: record.effort ?? null, mode: record.mode || null, ...(record.review ? { review: record.review } : {}), ...(record.context?.verification ? { verification: record.context.verification } : {}), local: Boolean(record.local), prompt: taskPrompt, startedAt: record.at, endedAt: null, status: 'running', errorCategory: null,
         ...(record.automaticReview ? { automaticReview: { ...record.automaticReview, status: 'building', summary: 'Build first, then one read-only review of the selected folders.' } } : {}),
         ...(record.routing ? { routing: { mode: normalizeRoutingMode(record.routing.mode), tier: record.routing.tier || null, ...(typeof record.routing.reason === 'string' && record.routing.reason ? { reason: record.routing.reason.slice(0, 200) } : {}), ...(record.routing.steppedDown ? { steppedDown: true } : {}) } } : {}), ...(record.retryOf ? { retryOf: record.retryOf } : {}),
         // The agent before this run, so Flow's What happened card can tell a handoff from a fresh session of the same agent.
@@ -592,21 +644,23 @@ export class Broker extends EventEmitter {
 
   // Keeps usage limit readings apart from what runs used: these are account-wide and may include other tools (#84). Only a
   // reading that differs from the last one is saved.
-  observeQuota(c, provider, usage) {
+  // account: whose reading it is (#186), else the account the reading says, else the existing one.
+  observeQuota(c, provider, usage, account = null) {
     if (!usage?.available || !Array.isArray(usage.windows) || !usage.windows.length) return;
+    const id = (typeof account === 'string' ? account : account?.accountId) || usage.account || EXISTING, stored = quotaKey(provider, id);
     const windows = usage.windows.filter(row => Number.isFinite(row.usedPercent) && !row.disabled).map(({ id, label, usedPercent, resetsAt, scope, scopes }) => ({ id, label, usedPercent, resetsAt: resetsAt || null, ...(scope ? { scope } : {}), ...(Array.isArray(scopes) ? { scopes } : {}) }));
-    const signature = JSON.stringify(windows), key = `${c.id}:${provider}`;
+    const signature = JSON.stringify(windows), key = `${c.id}:${stored}`;
     this.quotaSeen ||= new Map();
     const at = usage.checkedAt ?? usage.observedAt ?? usage.fetchedAt, time = at && new Date(at).getTime();
-    const priorTime = Date.parse(c.quotaReadings?.[provider]?.observedAt);
+    const priorTime = Date.parse(c.quotaReadings?.[stored]?.observedAt);
     if (!windows.length || this.quotaSeen.get(key) === signature && (!Number.isFinite(time) || time - priorTime < 60000)) return;
     this.quotaSeen.set(key, signature);
-    this.record(c, { type: 'quota_observation', provider, observedAt: Number.isFinite(time) ? new Date(time).toISOString() : null, plan: usage.plan || null, windows });
+    this.record(c, { type: 'quota_observation', provider, ...(id !== EXISTING ? { account: id } : {}), observedAt: Number.isFinite(time) ? new Date(time).toISOString() : null, plan: usage.plan || null, windows });
   }
   // A reading on each side of a run says what moved during it. Reading a limit uses no allowance, nothing waits for it, and a
   // reading that can't be had leaves that run's move unknown.
-  readQuota(c, provider, { refresh = false } = {}) {
-    Promise.resolve().then(() => this.checks.usage(provider, { ...this.usageOptions(provider), refresh })).then(usage => this.observeQuota(c, provider, usage)).catch(() => {});
+  readQuota(c, provider, { refresh = false, account = null } = {}) {
+    Promise.resolve().then(() => this.checks.usage(provider, { ...this.usageOptions(provider, account), refresh })).then(usage => this.observeQuota(c, provider, usage, account)).catch(() => {});
   }
 
   // Project memory (#21): every change comes from the person, through here.
@@ -701,7 +755,7 @@ export class Broker extends EventEmitter {
     let finished = null;
     if (['run_end', 'review_result', 'routing_assessment_end'].includes(record.type)) { try { finished = finishingRun(c, record); } catch { /* Not counted. */ } }
     this.apply(c, record);
-    if (finished) noteActivity('run', finished.tokens, { provider: finished.provider });
+    if (finished) noteActivity('run', finished.tokens, { provider: finished.provider, workspace: this.workspaceId });
     for (const observation of observationsFor(c, record)) {
       const prior = c.semanticObservations?.find(item => item.id === observation.id);
       const { observedAt, ...value } = prior || {};
@@ -972,7 +1026,7 @@ export class Broker extends EventEmitter {
       // Only the first check waits. Later ones refresh in the background, so a slow CLI never delays the conversation.
       if (!this.providerStatus) await this.providerStatusPending;
     }
-    return { workspace: this.workspace, workspaces: this.workspaces, workspaceFolders: this.workspaceFolders, providers: this.providerStatus, runningConversationId: this.running?.c.id || null, runningProvider: this.running?.c.activeRun?.provider || null, runningStartedAt: this.running?.c.activeRun?.startedAt || null, workspaceActivity: this.workspaceActivity(), verificationCadence: this.verificationCadence(), pendingApprovals: [...this.conversations.values()].flatMap(c => this.pendingApprovals(c)) };
+    return { workspace: this.workspace, workspaces: this.workspaces, workspaceFolders: this.workspaceFolders, providers: this.providerStatus, accounts: accountsView(this.accounts), runningConversationId: this.running?.c.id || null, runningProvider: this.running?.c.activeRun?.provider || null, runningStartedAt: this.running?.c.activeRun?.startedAt || null, workspaceActivity: this.workspaceActivity(), verificationCadence: this.verificationCadence(), pendingApprovals: [...this.conversations.values()].flatMap(c => this.pendingApprovals(c)) };
   }
 
   // Read-only activity across the workspace, even when the viewer has a different task open. This describes
@@ -1007,7 +1061,9 @@ export class Broker extends EventEmitter {
     return this.dispatch(c, input);
   }
 
-  async findRoutingFallback(c, run, { failedProvider, failedModel, failedQuota, usage = null } = {}) {
+  // failedAccount: the account that is near its limit (#186). Another account of the same agent with room for the same model
+  // comes first; any other agent's row is bound to its account new tasks use while it has room, else the one with most.
+  async findRoutingFallback(c, run, { failedProvider, failedModel, failedQuota, usage = null, failedAccount = null } = {}) {
     if (!run?.routing) return null;
     const mode = run.routing.mode || 'smart';
     const request = run.message?.text ? run.message : c.messages.find(m => m.runId === run.id && m.role === 'user'), text = request?.text || '';
@@ -1021,18 +1077,39 @@ export class Broker extends EventEmitter {
     const outcomes = globalThis.relayRouting.measuredOutcomes?.(c?.runs) || null;
     const neededSkills = this.skills?.neededForTask?.(c, { text, relation: 'continuation' }) || [];
     const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
+    if (failedAccount && this.accounts.multiple(failedProvider)) {
+      // A yes to charges was for the first account, so another account goes only if it is on a subscription.
+      const other = await this.handoff.otherAccount(c, { provider: failedProvider, account: failedAccount, model: failedModel, startModel: failedModel, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, mode: run.mode, approvalPolicy: run.approvalPolicy }, { threshold, action: 'routing', automatic: true }).catch(() => null);
+      if (other) return { provider: failedProvider, descriptor: this.accounts.descriptor(failedProvider, other.account.id), model: failedModel, effort: run.effort ?? null, steppedDown: false, routing: { mode, reason: [baseReason, 'Moved to another account near its limit'].filter(Boolean).join(' · ').slice(0, 300), tier: tier || null, ...(savedAssessment ? { assessment: savedAssessment } : {}) }, usage: null, account: null, quota: other.quotaEvidence };
+    }
     const candidates = [];
     const providers = this.availableProviders();
-    for (const provider of providers) {
-      const options = this.usageOptions(provider);
+    // One account's row, or null when it can't take the task.
+    const read = async (provider, descriptor) => {
+      const options = this.usageOptions(provider, descriptor), key = quotaKey(provider, descriptor);
       let account, provUsage, models;
       try {
-        account = await this.handoff.account(provider, { bin: options.bin, workspace: this.workspace, googleRoot: this.googleRoot });
-        if (!account?.installed || account.authenticated === false || (!allowApi && account.billingSource !== 'subscription') || !this.handoff.supportsWorkspace(provider, account, run)) continue;
-        if (provider === failedProvider && usage) { provUsage = usage; } else { provUsage = this.router?.readings?.get(provider)?.usage; if (!provUsage && c.quotaReadings?.[provider]) { provUsage = { available: true, windows: c.quotaReadings[provider].windows, checkedAt: c.quotaReadings[provider].observedAt }; } if (!provUsage) provUsage = await this.checks.usage(provider, options); }
-        this.observeQuota(c, provider, provUsage);
-        models = await this.handoff.modelRows(provider);
-      } catch { continue; }
+        account = await this.handoff.account(provider, { ...options, workspace: this.workspace });
+        if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.isolation === 'unsupported' || (!allowApi && account.billingSource !== 'subscription') || !this.handoff.supportsWorkspace(provider, account, run)) return null;
+        if (provider === failedProvider && usage && descriptor.accountId === (failedAccount?.accountId || EXISTING)) { provUsage = usage; } else { provUsage = this.router?.readings?.get(key)?.usage; if (!provUsage && c.quotaReadings?.[key]) { provUsage = { available: true, windows: c.quotaReadings[key].windows, checkedAt: c.quotaReadings[key].observedAt }; } if (!provUsage) provUsage = await this.checks.usage(provider, options); }
+        this.observeQuota(c, provider, provUsage, descriptor);
+        models = await this.handoff.modelRows(provider, 5000, descriptor);
+      } catch { return null; }
+      return { account, provUsage, models };
+    };
+    for (const provider of providers) {
+      // The failing agent keeps its account, for its other models; another agent is bound to one of its accounts.
+      let descriptor = provider === failedProvider ? this.accountDescriptor(provider, failedAccount) : null, found = null;
+      if (descriptor) found = await read(provider, descriptor);
+      else for (const entry of this.handoff.accountOrder(provider)) {
+        const each = this.accounts.descriptor(provider, entry.id), row = await read(provider, each);
+        if (!row) continue;
+        const quota = globalThis.relayRouting.assessQuota(row.provUsage, null, { threshold }), room = quota.state === 'ok' ? globalThis.relayRouting.bindingWindow(quota)?.spendability ?? 0 : -1;
+        if (room >= 0 && entry.id === this.accounts.defaultId(provider)) { descriptor = each; found = row; break; }
+        if (!found || room > found.room) { descriptor = each; found = { ...row, room }; }
+      }
+      if (!found) continue;
+      const { account, provUsage, models } = found;
       // The run is already saved and holds its task's reservation and counts (#87). Choosing another agent before it
       // starts hands nothing off, so only the task's own limits and allow-lists apply, not its own reservation.
       const allowed = m => (!run.execution || this.execution.allows(c, run.execution, { action: 'routing', provider, model: m }) || this.execution.allows(c, run.execution, { action: 'manual', provider, model: m })) && !this.budget.refusal(c, { task: { id: run.taskId, relation: null }, provider, model: m, runId: run.id });
@@ -1041,22 +1118,22 @@ export class Broker extends EventEmitter {
         allowedModels = allowedModels.filter(id => id !== failedModel);
       }
       if (models.length ? !allowedModels.length : !allowed(null)) continue;
-      const usualSpend = usualWindowSpend(c, provider);
-      const activeTasks = this.handoff?.activeTasksOn?.(provider, run.id) || 0;
+      const usualSpend = usualWindowSpend(c, provider, descriptor);
+      const activeTasks = this.handoff?.activeTasksOn?.(provider, run.id, descriptor.accountId) || 0;
       const nativeSkills = this.nativeSkillsFor(c, provider);
       const unsupportedSkills = this.skills?.unsupportedFor?.(c, provider, { native: nativeSkills }) || [];
-      candidates.push({ provider, account, models: models.filter(m => !allowedModels.length || allowedModels.includes(m.id || m.model || m.value)), billingSource: account.billingSource, usage: provUsage, eligible: true, images: this.imageConnection(c, provider, account), ...(allowedModels.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) });
+      candidates.push({ provider, descriptor, account, models: models.filter(m => !allowedModels.length || allowedModels.includes(m.id || m.model || m.value)), billingSource: account.billingSource, usage: provUsage, eligible: true, images: this.imageConnection(c, provider, account), ...(allowedModels.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) });
     }
     if (!candidates.length) return null;
     const needs = globalThis.relayRouting.taskNeeds(request?.attachments, {
       ...(contextTokens >= 4000 ? { contextTokens } : {}),
       ...(neededSkills.length ? { skills: neededSkills } : {}),
     });
-    const choice = globalThis.relayRouting.route({ text, attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates, current: failedProvider, allowApi, quotaThreshold: threshold });
+    const choice = globalThis.relayRouting.route({ text, attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ descriptor, ...row }) => row), current: failedProvider, allowApi, quotaThreshold: threshold });
     if (!choice || choice.error || choice.quota?.state !== 'ok') return null;
     const chosenRow = candidates.find(item => item.provider === choice.provider);
     return {
-      provider: choice.provider,
+      provider: choice.provider, descriptor: chosenRow?.descriptor || null,
       model: choice.model,
       effort: choice.effort,
       steppedDown: choice.steppedDown || false,
@@ -1067,7 +1144,7 @@ export class Broker extends EventEmitter {
     };
   }
 
-  start(c, { text, attachments: attachmentIds = [], provider = c.provider, mode = c.mode, approvalPolicy = c.approvalPolicy || 'ask', fresh = false, model = provider === c.provider ? c.model : c.models[provider] || null, transport = provider === c.provider ? c.transport || 'auto' : c.transports[provider] || 'auto', requestId = randomUUID(), billingConfirmed = false, effort = c.efforts[provider]?.[model || 'default'] ?? null, routing = null, automaticReview = null, orchestrate = false, replaces = null, executionRevision, proceedWithNearQuota = false, role = null }, { execution = null, executionAction = 'manual', verifyExecution, review, verifyReview, local, verifyLocal, resume, queued, retryOf = null, limitChain = null, assessedTask = null, routingEvidence = null, proceedWithNearQuota: optionProceedWithNearQuota = false, author = null } = {}) {
+  start(c, { text, attachments: attachmentIds = [], provider = c.provider, mode = c.mode, approvalPolicy = c.approvalPolicy || 'ask', fresh = false, model = provider === c.provider ? c.model : c.models[provider] || null, transport = provider === c.provider ? c.transport || 'auto' : c.transports[provider] || 'auto', requestId = randomUUID(), billingConfirmed = false, effort = c.efforts[provider]?.[model || 'default'] ?? null, routing = null, automaticReview = null, orchestrate = false, replaces = null, executionRevision, proceedWithNearQuota = false, role = null, account: requestedAccount = null }, { execution = null, executionAction = 'manual', verifyExecution, review, verifyReview, local, verifyLocal, resume, queued, retryOf = null, limitChain = null, limitModels = null, limitAccounts = null, assessedTask = null, routingEvidence = null, proceedWithNearQuota: optionProceedWithNearQuota = false, author = null } = {}) {
     if (review) { mode = 'read'; approvalPolicy = 'ask'; fresh = true; attachmentIds = []; }
     // Orchestrate (#12): a read-only run that proposes a plan, in the conversation's own session so it knows the context.
     // Only a new message asks for one; reviews, queued prompts, retries, resumes and local runs never pass it.
@@ -1076,6 +1153,10 @@ export class Broker extends EventEmitter {
     if (local) { if (review || typeof verifyLocal !== 'function') throw Object.assign(new Error('Invalid local run.'), { status: 400 }); provider = 'codex'; model = local.model; transport = 'app-server'; effort = null; fresh = true; }
     checkSettings(provider, mode, approvalPolicy);
     this.validateSelection(model, transport, effort);
+    // The account the run uses (#186): chosen for this message, else the conversation's, else the one new tasks use. A
+    // local model has none.
+    if (requestedAccount !== null && typeof requestedAccount !== 'string') throw Object.assign(new Error('Choose one of the agent’s accounts.'), { status: 400 });
+    let account = local ? null : this.accounts.descriptor(provider, this.accountFor(c, provider, requestedAccount));
     routing = review || local ? null : routingNote(routing);
     if (typeof text !== 'string' || !text.trim() || text.length > 100000) throw Object.assign(new Error('Enter a message between 1 and 100,000 characters.'), { status: 400 });
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(requestId)) throw Object.assign(new Error('Invalid request ID.'), { status: 400 });
@@ -1108,7 +1189,7 @@ export class Broker extends EventEmitter {
     const revising = orchestrate && attachments.some(file => file.plan?.whole && file.plan?.ids && !file.withheld);
     if (local && attachments.some(file => file.kind !== 'text')) throw Object.assign(new Error('This local connection supports text and code attachments. Remove image attachments or choose a cloud agent; your draft stays saved.'), { status: 400 });
     text = text.trim(); model = model || null;
-    const fingerprint = createHash('sha256').update(JSON.stringify({ text, ...(orchestrate ? { orchestrate } : {}), ...(automaticReview !== null ? { automaticReview } : {}), ...(local ? { local } : {}), ...(review ? { review: review.snapshot.digest } : {}), ...(attachments.length ? { attachments: attachmentIds } : {}), provider, mode, approvalPolicy, fresh, model, ...(effort ? { effort } : {}), transport: transportFor(provider, transport, this.configuredBins[provider]) })).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify({ text, ...(orchestrate ? { orchestrate } : {}), ...(automaticReview !== null ? { automaticReview } : {}), ...(local ? { local } : {}), ...(review ? { review: review.snapshot.digest } : {}), ...(attachments.length ? { attachments: attachmentIds } : {}), provider, mode, approvalPolicy, fresh, model, ...(effort ? { effort } : {}), ...(requestedAccount ? { account: requestedAccount } : {}), transport: transportFor(provider, transport, this.configuredBins[provider]) })).digest('hex');
     const accepted = c.requests[requestId];
     if (accepted) { if (accepted.fingerprint !== fingerprint) throw Object.assign(new Error('This request ID was already used for another message.'), { status: 409 }); return { runId: accepted.runId, requestId, duplicate: true }; }
     if (this.running) throw Object.assign(new Error('An assistant is already working in this workspace. Stop it before starting another run.'), { status: 409 });
@@ -1152,13 +1233,16 @@ export class Broker extends EventEmitter {
     // Reconstruct from the canonical journal whenever membership changes.
     const switchedAgent = Boolean(c.lastRun && (c.lastRun.provider !== provider || c.lastRun.connection === 'local'));
     const changedWorkspace = Boolean(c.sessions[provider] && c.sessions[provider].workspaceSignature !== this.workspaceSignature);
-    const ordinaryFresh = Boolean(fresh || changedWorkspace || switchedAgent || !c.sessions[provider]?.id);
+    // A native session belongs to one account and sign-in (#186): another account, or the same one signed in again,
+    // starts a fresh session from the shared brief, and the old account's session is never resumed.
+    const switchedAccount = Boolean(account && c.sessions[provider] && ((c.sessions[provider].account || EXISTING) !== account.accountId || (c.sessions[provider].accountRevision ?? 1) !== account.revision));
+    const ordinaryFresh = Boolean(fresh || changedWorkspace || switchedAgent || switchedAccount || !c.sessions[provider]?.id);
     const decision = rolloverDecision(c, provider, { normalLimit: this.contextLimit(), routingMode: routing?.mode || c.routing?.mode || this.contextRouting(), model, effort });
     const rollover = !review && !local && decision.rollover
       ? { ...decision, previousSessionId: c.sessions[provider]?.id || null, previousTurns: c.sessions[provider]?.turns ?? null, memory: milestoneMemory(c, { folders: this.workspaceFolders, text }) } : null;
-    const resetSession = Boolean(c.sessions[provider] && (changedWorkspace || switchedAgent || fresh || rollover));
+    const resetSession = Boolean(c.sessions[provider] && (changedWorkspace || switchedAgent || switchedAccount || fresh || rollover));
     const effectiveFresh = ordinaryFresh || Boolean(rollover);
-    const sessionReason = review ? 'review' : local ? 'local-handoff' : rollover ? 'context-rollover' : changedWorkspace ? 'workspace-changed' : switchedAgent ? 'cross-agent-handoff' : fresh ? 'explicit-restart' : effectiveFresh ? 'new-conversation' : 'same-agent-continuation';
+    const sessionReason = review ? 'review' : local ? 'local-handoff' : rollover ? 'context-rollover' : changedWorkspace ? 'workspace-changed' : switchedAgent ? 'cross-agent-handoff' : switchedAccount ? 'account-changed' : fresh ? 'explicit-restart' : effectiveFresh ? 'new-conversation' : 'same-agent-continuation';
     let sessionId = effectiveFresh ? null : c.sessions[provider]?.id;
     const verification = verificationForRun(this.verificationCadence(), { retryOf, automaticReview });
     let prepared = review ? { prompt: reviewPrompt(review, { ...validateContext(c.context), workspaceFolders: this.workspaceFolders }), images: [], metadata: { purpose: 'review', fresh: true, digest: review.snapshot.digest } } : prepareContext(c, orchestrate ? planningRequest(text, { documents, revising, conversational: this.planChat === true, folders: this.workspaceFolders }) : text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, taskScope: this.taskScope(), fresh: effectiveFresh, provider, mode, session: { sessionReason, ...(switchedAgent ? { previousProvider: c.lastRun.provider } : {}) }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: effectiveFresh || restoreAfterCompaction(c, provider, effectiveFresh), provider, native: !review && this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
@@ -1168,15 +1252,15 @@ export class Broker extends EventEmitter {
     let lease = this.acquireMutation(`provider:${provider}`);
     let baseline;
     try { if (review) verifyReview(); baseline = review ? { kind: 'review', git: true, digest: review.snapshot.digest, capturedAt: new Date().toISOString() } : workspaceBaseline(this.workspace, this.workspaceFolders); } catch (error) { lease.release(); throw error; }
-    const run = { id: runId, taskId: task.id, c, provider, mode, approvalPolicy, child: null, terminalSuccess: false, failed: false, stopped: false,
-      stderr: '', tools: new Map(), approvals: new Map(), currentClaudeMessage: null, killTimer: null, done: null, lease, review, local, resume: resume || null, queued: queued || null, limitChain, billingConfirmed: billingConfirmed === true, errorCategory: null, workspaceSignature: this.workspaceSignature,
+    const run = { id: runId, taskId: task.id, c, provider, account, releaseAccount: null, mode, approvalPolicy, child: null, terminalSuccess: false, failed: false, stopped: false,
+      stderr: '', tools: new Map(), approvals: new Map(), currentClaudeMessage: null, killTimer: null, done: null, lease, review, local, resume: resume || null, queued: queued || null, limitChain, limitModels, limitAccounts, billingConfirmed: billingConfirmed === true, errorCategory: null, workspaceSignature: this.workspaceSignature,
       execution, executionOptions, model, effort, steerable: !review && !orchestrate && actualTransport !== 'cli', steers: new Map(), routing, baseline, retryOf, automaticReview, orchestrate, verification: prepared.metadata.verification, proceedWithNearQuota: Boolean(proceedWithNearQuota || optionProceedWithNearQuota || queued && c.queueResumeProceed), role: role || null };
     let finish;
     run.done = new Promise(resolve => { finish = resolve; });
     try {
       this.execution.ensure(c, task.id, { requestId });
       this.execution.assert(c, execution, executionOptions);
-      this.record(c, { type: 'submission', id: runId, task, execution, ...(plan ? { plan } : {}), previousProvider: c.lastRun?.provider || null, requestId, fingerprint, provider, mode, approvalPolicy, model, effort, transport, effectiveTransport: actualTransport, baseline, context: prepared.metadata, resetSession, workspaceSignature: this.workspaceSignature, ...(role ? { role } : {}),
+      this.record(c, { type: 'submission', id: runId, task, execution, ...(plan ? { plan } : {}), previousProvider: c.lastRun?.provider || null, requestId, fingerprint, provider, ...(account ? { account: { id: account.accountId, revision: account.revision } } : {}), mode, approvalPolicy, model, effort, transport, effectiveTransport: actualTransport, baseline, context: prepared.metadata, resetSession, workspaceSignature: this.workspaceSignature, ...(role ? { role } : {}),
         ...(local ? { local } : {}), ...(review ? { review } : {}), ...(orchestrate ? { orchestration: { goal: text, ...(documents.length ? { documents } : {}), ...(typeof replaces === 'string' && /^[\w-]{1,80}$/.test(replaces) ? { replaces } : {}) } } : {}), ...(c.messages.every(m => m.role !== 'user') ? { title: text.slice(0, 64) } : {}),
         ...(routing ? { routing } : {}), ...(retryOf ? { retryOf } : {}),
         ...(automaticReview ? { automaticReview } : {}),
@@ -1223,10 +1307,11 @@ export class Broker extends EventEmitter {
         if (success && !review && !local && c.sessions[provider]) this.record(c, { type: 'checkpoint', provider });
       } catch (persistError) { success = false; run.persistenceError = persistError.message; }
       finally { try { lease.release(); } catch (releaseError) { success = false; run.persistenceError ||= releaseError.message; } finally {
+        run.releaseAccount?.(); run.releaseAccount = null;
         this.handoff.unwatch(run); this.budget.unwatch(run);
         if (continuing) c.limitSwitching = { provider };
         this.running = null; this.emit('update', { conversationId: c.id }); finish({ success, error: run.persistenceError });
-        if (!review && run.billingSource === 'subscription') this.readQuota(c, provider, { refresh: true });
+        if (!review && run.billingSource === 'subscription') this.readQuota(c, provider, { refresh: true, account });
         const settle = () => {
           // A run that continued after a reset may wait again if it reached another limit; otherwise say how the run ended.
           let waiting = false;
@@ -1254,32 +1339,41 @@ export class Broker extends EventEmitter {
         // With automatic handoff allowed, a limit moves the task on (#91). Only if it can't does the run end as usual.
         if (!continuing) settle();
         else this.handoff.continueAfterLimit(c, run).then(handled => { if (!handled) { this.message(c, 'error', run.limitNotice, provider); settle(); } });
+        // A run a limit stopped that doesn't move on by itself: Continue may suggest another model of its agent (#198).
+        if (!continuing && !success && run.errorCategory === 'quota' && !run.stopped && !review && !orchestrate && !local) this.handoff.suggestAfterLimit(c, run).catch(() => {});
       } }
     };
     const launch = async () => {
       // What routing read seconds ago, for the agent it chose: the same checks below, without reading it all again.
-      const evidence = routingEvidence?.provider === provider && Date.now() - routingEvidence.at < 60000 ? routingEvidence : null;
+      const evidence = routingEvidence?.provider === provider && (routingEvidence.account?.account || EXISTING) === (account?.accountId || EXISTING) && Date.now() - routingEvidence.at < 60000 ? routingEvidence : null;
       try {
+        // The account is held while the run uses it, so it isn't signed out or removed under it (#186), and it must still
+        // be the one chosen: not turned off, removed, or signed in or out since.
+        if (account) {
+          run.releaseAccount = this.accounts.hold(provider, account.accountId, 'a run');
+          if (!this.accounts.current(account)) throw Object.assign(new Error(`${this.accountName(provider, account.accountId)} was turned off, removed, or signed in or out after this message was sent. Nothing was sent to it. Send again to use the account as it is now.`), { category: 'account' });
+        }
         if (local) {
           local = { ...local, ...await verifyLocal() };
           this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: true, authMode: 'local', billingSource: 'local' } } });
         } else if (!this.configuredBins[provider]) {
-          const account = evidence?.account || await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot });
-          this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: account.authenticated, authMode: account.authMode, billingSource: account.billingSource } } });
-          if (account.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
-          run.billingSource = account.billingSource;
-          if (account.billingSource !== 'subscription' && !billingConfirmed) throw Object.assign(new Error(`Billing source is ${account.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
+          const signedIn = evidence?.account || await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot, account });
+          this.checkAccount(provider, account, signedIn);
+          this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: signedIn.authenticated, authMode: signedIn.authMode, billingSource: signedIn.billingSource } } });
+          if (signedIn.authenticated === false) throw Object.assign(new Error(account?.managed ? `Sign in to ${this.accountName(provider, account.accountId)} in Settings before running.` : 'Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
+          run.billingSource = signedIn.billingSource;
+          if (signedIn.billingSource !== 'subscription' && !billingConfirmed) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
         }
         if (routing && !review && !local) {
           let usage = evidence?.usage || null, timer;
           try {
             // A check the routing step already started is reused rather than repeated.
-            usage ||= await Promise.race([this.checks.usage(provider, { ...this.usageOptions(provider), refresh: !routingEvidence }), new Promise(resolve => { timer = setTimeout(() => resolve(null), 6000); })]);
+            usage ||= await Promise.race([this.checks.usage(provider, { ...this.usageOptions(provider, account), refresh: !routingEvidence }), new Promise(resolve => { timer = setTimeout(() => resolve(null), 6000); })]);
           } catch { /* Unavailable stays unknown, with no assumed capacity. */ }
           finally { clearTimeout(timer); }
           if (run.stopped) return complete(null, null, new Error('Run stopped.'));
-          const quota = globalThis.relayRouting.assessQuota(usage, model, { threshold: 95, tier: routing?.tier, workload: usualWindowSpend(c, provider) });
-          this.observeQuota(c, provider, usage);
+          const quota = globalThis.relayRouting.assessQuota(usage, model, { threshold: 95, tier: routing?.tier, workload: usualWindowSpend(c, provider, account) });
+          this.observeQuota(c, provider, usage, account);
           this.record(c, { type: 'run_metadata', metadata: { routingQuota: quota } });
           if (['near', 'exhausted', 'stale'].includes(quota.state)) {
             // Past the safety margin but not at the limit (#153): spent when you chose "Proceed with remaining allowance",
@@ -1290,9 +1384,9 @@ export class Broker extends EventEmitter {
             if (spendRemainder && (run.proceedWithNearQuota || run.routing?.remainder)) {
               remainderNote();
             } else if (['near', 'exhausted'].includes(quota.state)) {
-              const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: model, failedQuota: quota, usage });
+              const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: model, failedQuota: quota, usage, failedAccount: account });
               if (fallback) {
-                const previousProvider = provider, previousModel = model;
+                const previousProvider = provider, previousModel = model, previousAccount = account;
                 provider = fallback.provider;
                 model = fallback.model;
                 effort = fallback.effort;
@@ -1303,23 +1397,32 @@ export class Broker extends EventEmitter {
                 lease.release();
                 lease = this.acquireMutation(`provider:${provider}`);
                 run.lease = lease;
+                // The account routing chose for the new agent, or another account of the same one (#186).
+                run.releaseAccount?.();
+                account = run.account = fallback.descriptor || this.accounts.descriptor(provider, this.accountFor(c, provider));
+                run.releaseAccount = this.accounts.hold(provider, account.accountId, 'a run');
+                const sameSession = provider === previousProvider && account.accountId === previousAccount?.accountId;
                 bin = resolveBinary(provider, { override: this.configuredBins[provider], googleRoot: this.googleRoot });
                 this.bins[provider] = bin;
                 actualTransport = transportFor(provider, transport, this.configuredBins[provider]);
                 run.steerable = !review && actualTransport !== 'cli';
                 // Another agent starts a fresh session with the brief prepared below; a smaller model of the same agent keeps its own.
-                sessionId = effectiveFresh || provider !== previousProvider ? null : c.sessions[provider]?.id;
+                sessionId = effectiveFresh || !sameSession ? null : c.sessions[provider]?.id;
                 // The account the switch was chosen from, read moments ago. A charge needs the same consent as any other
                 // start (#87): an agent that isn't billed to a subscription only runs if you confirmed charges for this run.
-                const account = fallback.account || (this.configuredBins[provider] ? { authenticated: true, authMode: "test", billingSource: "subscription" } : await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot }));
-                this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: account.authenticated, authMode: account.authMode, billingSource: account.billingSource } } });
-                if (account.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
-                if (account.billingSource !== 'subscription' && !billingConfirmed) throw Object.assign(new Error(`Billing source is ${account.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
-                run.billingSource = account.billingSource;
-                prepared = prepareContext(c, text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, fresh: true, provider, mode, session: { sessionReason: 'cross-agent-handoff', previousProvider }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: true, provider, native: this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
-                this.record(c, { type: 'run_metadata', metadata: { routingFallback: { from: previousProvider, fromModel: previousModel, to: provider, toModel: model, toEffort: effort ?? null, toTransport: actualTransport, freshSession: !sessionId, reason: `${previousProvider} quota is ${quota.state} (${globalThis.relayRouting.quotaText(quota)})` } } });
-                this.message(c, 'activity', `${previousProvider === 'codex' ? 'Codex' : previousProvider === 'claude' ? 'Claude' : 'Gemini'} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : 'Codex'}${model ? ` (${model})` : ''}.`, provider);
-                if (fallback.usage) this.observeQuota(c, provider, fallback.usage);
+                const signedIn = fallback.account || (this.configuredBins[provider] ? { authenticated: true, authMode: "test", billingSource: "subscription" } : await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot, account }));
+                this.checkAccount(provider, account, signedIn);
+                this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: signedIn.authenticated, authMode: signedIn.authMode, billingSource: signedIn.billingSource } } });
+                if (signedIn.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
+                // A charge needs your yes for this account: a yes given for the first account doesn't carry to another.
+                if (signedIn.billingSource !== 'subscription' && (!billingConfirmed || account.accountId !== previousAccount?.accountId)) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
+                run.billingSource = signedIn.billingSource;
+                prepared = prepareContext(c, text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, fresh: true, provider, mode, session: { sessionReason: provider === previousProvider ? 'account-changed' : 'cross-agent-handoff', previousProvider }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: true, provider, native: this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
+                this.record(c, { type: 'run_metadata', metadata: { routingFallback: { from: previousProvider, fromModel: previousModel, to: provider, toModel: model, toEffort: effort ?? null, toTransport: actualTransport, ...(previousAccount ? { fromAccount: previousAccount.accountId } : {}), toAccount: { id: account.accountId, revision: account.revision }, freshSession: !sessionId, reason: `${previousProvider} quota is ${quota.state} (${globalThis.relayRouting.quotaText(quota)})` } } });
+                this.message(c, 'activity', provider === previousProvider && account.accountId !== previousAccount?.accountId
+                  ? `${this.accountName(previousProvider, previousAccount?.accountId)} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${this.accountName(provider, account.accountId)}${model ? ` (${model})` : ''}.`
+                  : `${previousProvider === 'codex' ? 'Codex' : previousProvider === 'claude' ? 'Claude' : 'Gemini'} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : 'Codex'}${model ? ` (${model})` : ''}.`, provider);
+                if (fallback.usage) this.observeQuota(c, provider, fallback.usage, account);
                 if (fallback.quota) this.record(c, { type: 'run_metadata', metadata: { routingQuota: fallback.quota } });
                 Object.assign(executionOptions, { provider, model, effort });
                 this.emit('update', { conversationId: c.id });
@@ -1332,7 +1435,7 @@ export class Broker extends EventEmitter {
               throw Object.assign(new Error(`Routing paused before starting ${provider}: ${globalThis.relayRouting.quotaText(quota)}. Refresh plan usage or choose a model manually.`), { category: 'routing', quotaState: quota.state });
             }
           }
-        } else if (!review && !local && run.billingSource === 'subscription') this.readQuota(c, provider);
+        } else if (!review && !local && run.billingSource === 'subscription') this.readQuota(c, provider, { account });
         if (!review) await this.checkpoints.before(c, run);
         if (run.stopped) return complete(null, null, new Error('Run stopped.'));
         this.execution.assert(c, execution, executionOptions); verifyExecution?.();
@@ -1362,7 +1465,7 @@ export class Broker extends EventEmitter {
             else {
               const copy = this.skills.agentCopy(c, provider, { chosen });
               // Gemini reads them from its home for this set of skills, which the run prepares; Codex from the copy itself.
-              run.nativeSkills = { ...copy, chosen, ...(copy.folder ? { readFrom: provider === 'gemini' ? homeSkillsFolder(skillHome(this.googleRoot, copy.folder)) : copy.folder } : {}) };
+              run.nativeSkills = { ...copy, chosen, ...(copy.folder ? { readFrom: provider === 'gemini' ? homeSkillsFolder(skillHome(googleProfileRoot(account, this.googleRoot), copy.folder)) : copy.folder } : {}) };
             }
           } catch (error) { this.message(c, 'activity', clip(`Couldn't give ${AGENT_NAMES[provider]} the enabled skills: ${error.message}`), provider); }
         }
@@ -1440,7 +1543,7 @@ export class Broker extends EventEmitter {
         this.record(c, { type: 'run_process', pid: run.child.pid, pidStart });
         lease.setProcess(run.child.pid, pidStart);
         this.execution.assert(c, execution, executionOptions); verifyExecution?.();
-        run.child.send({ type: 'start', config: { ...(maxBudgetUsd !== null && actualTransport === 'sdk' ? { maxBudgetUsd } : {}), bin, googleRoot: this.googleRoot, args: command.args, workspace: this.workspace, workspaces: this.workspaces, workspaceFolders: this.workspaceFolders, prompt: prepared.prompt, images, transport: actualTransport, provider, mode, approvalPolicy, model, effort, sessionId, ...(run.nativeSkills ? { skills: provider === 'claude' ? { plugin: run.nativeSkills.plugin, names: run.nativeSkills.names } : { folder: run.nativeSkills.folder, names: run.nativeSkills.names, chosen: run.nativeSkills.chosen } } : {}), ...(local ? { local } : {}), ...(review ? { reviewSnapshot: true } : {}) } });
+        run.child.send({ type: 'start', config: { ...(maxBudgetUsd !== null && actualTransport === 'sdk' ? { maxBudgetUsd } : {}), bin, googleRoot: this.googleRoot, ...(account ? { account: workerAccount(account), googleProfile: googleProfileRoot(account, this.googleRoot) } : {}), args: command.args, workspace: this.workspace, workspaces: this.workspaces, workspaceFolders: this.workspaceFolders, prompt: prepared.prompt, images, transport: actualTransport, provider, mode, approvalPolicy, model, effort, sessionId, ...(run.nativeSkills ? { skills: provider === 'claude' ? { plugin: run.nativeSkills.plugin, names: run.nativeSkills.names } : { folder: run.nativeSkills.folder, names: run.nativeSkills.names, chosen: run.nativeSkills.chosen } } : {}), ...(local ? { local } : {}), ...(review ? { reviewSnapshot: true } : {}) } });
       } catch (error) { run.errorCategory = error.category || classifyError(error); complete(null, null, error); }
     };
     launch();
@@ -1498,7 +1601,7 @@ export class Broker extends EventEmitter {
     // Codex took a skill you asked for as its own skill input, which gives it the instructions with the message (#86).
     if (event.type === 'relay.skill') { if (typeof event.name === 'string') this.skillUsed(run, event.name); return; }
     if (provider === 'codex' || provider === 'gemini') {
-      if (!run.review && !run.local && event.type === 'thread.started' && event.thread_id) this.record(c, { type: 'session', provider, id: event.thread_id, workspaceSignature: run.workspaceSignature || this.workspaceSignature, managedContextVersion: c.activeRun?.context?.sessionMode === 'fresh' ? managedContextVersion : c.sessions[provider]?.managedContextVersion });
+      if (!run.review && !run.local && event.type === 'thread.started' && event.thread_id) this.record(c, { type: 'session', provider, id: event.thread_id, ...this.sessionAccount(run), workspaceSignature: run.workspaceSignature || this.workspaceSignature, managedContextVersion: c.activeRun?.context?.sessionMode === 'fresh' ? managedContextVersion : c.sessions[provider]?.managedContextVersion });
       if (event.type === 'turn.completed') run.terminalSuccess = true;
       if (event.type === 'error') this.message(c, 'activity', clip(`Codex diagnostic: ${event.message || JSON.stringify(event)}`), provider);
       if (event.type === 'turn.failed') {
@@ -1551,7 +1654,7 @@ export class Broker extends EventEmitter {
       }
     }
     if (event.type === 'assistant' && event.error) { run.failed = true; run.errorCategory = classifyError(event.error + ' ' + JSON.stringify(event.message?.content || [])); }
-    if (!run.review && event.session_id && c.sessions.claude?.id !== event.session_id) this.record(c, { type: 'session', provider, id: event.session_id, workspaceSignature: run.workspaceSignature || this.workspaceSignature, managedContextVersion: c.activeRun?.context?.sessionMode === 'fresh' ? managedContextVersion : c.sessions[provider]?.managedContextVersion });
+    if (!run.review && event.session_id && c.sessions.claude?.id !== event.session_id) this.record(c, { type: 'session', provider, id: event.session_id, ...this.sessionAccount(run), workspaceSignature: run.workspaceSignature || this.workspaceSignature, managedContextVersion: c.activeRun?.context?.sessionMode === 'fresh' ? managedContextVersion : c.sessions[provider]?.managedContextVersion });
     if (event.type === 'stream_event') {
       const stream = event.event;
       if (stream?.type === 'message_start') run.currentClaudeMessage = stream.message?.id || randomUUID();
@@ -1672,7 +1775,11 @@ export class Broker extends EventEmitter {
     }
   }
 
+  // Which account and sign-in a native session started on (#186).
+  sessionAccount(run) { return run.account ? { account: run.account.accountId, accountRevision: run.account.revision } : {}; }
+
   async close() {
+    this.stopWatchingAccounts?.();
     if (this.automaticReviews) this.automaticReviews.closed = true;
     this.resume.close(); this.schedules?.close(); this.queue.close(); this.handoff.close(); this.checks.close();
     await this.tasks?.close();

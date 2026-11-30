@@ -75,8 +75,8 @@ test('page items and in-app release notes send commands, and external Help links
   const repository='https://github.com/AhmedNavaz/codeshi';
   const pages={'Codeshi Guide':`${repository}/blob/main/docs/guide.md`,'Keyboard Shortcuts':`${repository}/blob/main/docs/guide.md#keyboard-shortcuts`,'Report a Bug':`${repository}/issues/new?template=bug_report.yml&version=0.7.0&system=macOS+26.1.0%2C+Apple+Silicon`,'Share Design Feedback':`${repository}/issues/new?template=ux_feedback.yml`,Roadmap:`${repository}/blob/main/ROADMAP.md`,'Star Codeshi on GitHub':repository,'Support Codeshi on Patreon':'https://www.patreon.com/17048317/join'};
   for(const [label,url] of Object.entries(pages)){opened.length=0;item(label).click();assert.deepEqual(opened,[url],label);}
-  // The six alert and live status switches, the five handoff choices and Record Performance Trace are handled by the desktop app itself and tested separately.
-  assert.equal(all.filter(entry=>entry.click).length,Object.keys(commands).length+Object.keys(pages).length+12,'Every other item is a standard role.');
+  // The seven alert and live status switches, the five handoff choices and Record Performance Trace are handled by the desktop app itself and tested separately.
+  assert.equal(all.filter(entry=>entry.click).length,Object.keys(commands).length+Object.keys(pages).length+13,'Every other item is a standard role.');
   for(const entry of all)assert(!(entry.role&&entry.click),`${entry.role} keeps its native behaviour.`);
   const intel=[];menu({arch:'x64',osVersion:'15.7.1',open:url=>intel.push(url)}).item('Report a Bug').click();assert.match(intel[0],/&system=macOS\+15\.7\.1%2C\+Intel$/);
 });
@@ -106,10 +106,10 @@ test('menu state from the page is used only in the expected shape',()=>{
 
 test('the Agent menu has one Alerts menu that turns each way of alerting on or off, and opens their settings',()=>{
   const changes=[],open=menu({notifications:alertPreferences({sound:{on:false}}),setNotifications:patch=>changes.push(patch)});
-  assert.deepEqual(open.labels(open.item('Alerts').submenu),['Banners','Sounds','Bounce the Dock Icon','Badge on the Dock Icon','-','Status in the Menu Bar','Pill Under the Menu Bar','-','Alert Settings…']);
+  assert.deepEqual(open.labels(open.item('Alerts').submenu),['Banners','Sounds','Bounce the Dock Icon','Badge on the Dock Icon','-','Status in the Menu Bar','Status Pill','Pill Over Full-Screen Apps','-','Alert Settings…']);
   const banners=open.item('Banners'),sounds=open.item('Sounds');
   assert.deepEqual([banners.type,banners.checked,sounds.checked,disabled(sounds)],['checkbox',true,false,false]);
-  banners.click();sounds.click();open.item('Bounce the Dock Icon').click();open.item('Status in the Menu Bar').click();open.item('Pill Under the Menu Bar').click();
+  banners.click();sounds.click();open.item('Bounce the Dock Icon').click();open.item('Status in the Menu Bar').click();open.item('Status Pill').click();
   assert.deepEqual(changes,[{banner:{on:false}},{sound:{on:true}},{bounce:{on:false}},{statusItem:false},{progressPill:true}]);
   open.item('Alert Settings…').click();assert.deepEqual(open.sent,[['alert-settings']],'Alert Settings… opens the Alerts section of Settings.');
   assert(!menu().all.some(entry=>/^(Notify When|Play Sounds|Show Alerts Near|Show Status in Menu Bar)/.test(entry.label||'')),'The separate alert items are gone.');
@@ -155,8 +155,8 @@ test('the installed app offers Check for Updates… after About, which asks the 
 
 test('other systems flash the taskbar button instead of bouncing an icon, with no Dock badge, and Windows has its notification area',()=>{
   const changes=[],windows=menu({platform:'win32',setNotifications:patch=>changes.push(patch)});
-  assert.deepEqual(windows.labels(windows.item('Alerts').submenu),['Banners','Sounds','Flash the Taskbar Button','-','Status in the Notification Area','-','Alert Settings…']);
-  windows.item('Status in the Notification Area').click();assert.deepEqual(changes,[{statusItem:false}]);
+  assert.deepEqual(windows.labels(windows.item('Alerts').submenu),['Banners','Sounds','Flash the Taskbar Button','-','Status in the Notification Area','Status Pill','-','Alert Settings…']);
+  windows.item('Status in the Notification Area').click();windows.item('Status Pill').click();assert.deepEqual(changes,[{statusItem:false},{progressPill:true,pillOverFullScreen:true}]);
   assert(!windows.all.some(entry=>/Menu Bar|Dock/.test(entry.label||'')));
   const linux=menu({platform:'linux'});
   assert.deepEqual(linux.labels(linux.item('Alerts').submenu),['Banners','Sounds','Flash the Taskbar Button','-','Alert Settings…']);

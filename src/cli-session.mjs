@@ -544,7 +544,8 @@ function Session({ engine, start, onClear, onLeave }) {
     if (open.type === 'approval') return approvalChoices(open.item);
     if (open.type === 'handoff') {
       const charges = open.offer.to?.billingSource !== 'subscription';
-      return [{ id: 'accept', label: charges ? `Hand off and accept ${open.offer.to?.billingSource === 'api' ? 'API charges' : 'possible charges'}` : 'Hand off' }, { id: 'dismiss', label: 'Not now', hint: 'esc' }];
+      const verb = open.offer.from?.provider === open.offer.to?.provider ? 'Switch' : 'Hand off';
+      return [{ id: 'accept', label: charges ? `${verb} and accept ${open.offer.to?.billingSource === 'api' ? 'API charges' : 'possible charges'}` : verb }, { id: 'dismiss', label: 'Not now', hint: 'esc' }];
     }
     const question = open.item.questions[open.step];
     return [...question.options.map(option => ({ label: option.label, description: option.description || '', picked: open.picked.includes(option.label) })), ...(question.other ? [{ label: 'Type something else', other: true }] : []), ...(question.multiple ? [{ label: 'Done', done: true }] : [])];
@@ -569,7 +570,7 @@ function Session({ engine, start, onClear, onLeave }) {
       dismissed.current.add(open.offer.id); setOverlay(null);
       const accept = choice.id === 'accept';
       await settle('post', route('handoff'), accept ? { offerId: open.offer.id, accept: true, billingConfirmed: true, queueBillingConfirmed: false, queueDigest: open.offer.queue?.digest ?? null } : { offerId: open.offer.id, accept: false });
-      if (accept) print(one(`  ⎿ Handed off to ${agentName(open.offer.to?.provider)}`, { dim: true }), 0);
+      if (accept) print(one(`  ⎿ ${open.offer.from?.provider === open.offer.to?.provider ? 'Switched' : 'Handed off'} to ${open.offer.to?.account?.name || agentName(open.offer.to?.provider)}`, { dim: true }), 0);
       return;
     }
     if (choice.other) { setOverlay({ ...open, typing: '' }); return; }
@@ -628,8 +629,9 @@ function Session({ engine, start, onClear, onLeave }) {
       h(Text, { dimColor: true }, question.multiple ? 'space or a number picks · enter on Done sends · esc skips' : 'enter chooses · esc skips the questions'));
   } else if (overlay?.type === 'handoff') {
     const offer = overlay.offer, model = offer.to?.model ? ` · ${modelName(catalogues[offer.to.provider], offer.to.model)}` : '';
-    box = h(Panel, { title: `${agentName(offer.from?.provider)} has used ${Math.round(offer.from?.usedPercent || 0)}% of its ${offer.from?.window ? `${offer.from.window} ` : ''}limit`, color: 'yellow' },
-      h(Text, { wrap: 'wrap' }, `Hand off to ${agentName(offer.to?.provider)}${model} to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, '')}”` : ' this task'}. ${offer.to?.mode === 'read' ? 'Read only' : 'Can edit files'}.`),
+    // An offer names the accounts it moves between, when it has them (#186).
+    box = h(Panel, { title: `${offer.from?.account?.name || agentName(offer.from?.provider)} has used ${Math.round(offer.from?.usedPercent || 0)}% of its ${offer.from?.window ? `${offer.from.window} ` : ''}limit`, color: 'yellow' },
+      h(Text, { wrap: 'wrap' }, `${offer.from?.provider === offer.to?.provider ? 'Switch' : 'Hand off'} to ${offer.to?.account?.name || agentName(offer.to?.provider)}${model} to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, '')}”` : ' this task'}. ${offer.to?.mode === 'read' ? 'Read only' : 'Can edit files'}.`),
       h(Box, { marginTop: 1 }, h(Choices, { choices: overlayChoices(overlay), index: overlay.index })));
   } else if (overlay?.type === 'picker') {
     box = h(Panel, { title: overlay.title }, h(Choices, { choices: overlay.choices, index: overlay.index }), h(Text, { dimColor: true }, 'enter chooses · esc closes'));

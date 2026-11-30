@@ -36,7 +36,7 @@ export class ReviewJobs {
     try {
       const folders = copyReviewFiles(review.snapshot, project.folders, path.join(directory, 'snapshot'));
       if (reviewFreshness(review, project.folders).stale) fail('The selected changes moved. Refresh the review preview.');
-      worker = new Broker({ workspace: folders[0].path, workspaces: folders.map(folder => folder.path), workspaceFolders: folders, bins: main.configuredBins, dataDir: path.join(directory, 'journal') });
+      worker = new Broker({ workspaceId: main.workspaceId, workspace: folders[0].path, workspaces: folders.map(folder => folder.path), workspaceFolders: folders, bins: main.configuredBins, dataDir: path.join(directory, 'journal') });
       const conversation = worker.get(worker.create().id), id = randomUUID();
       const budgetTaskId = taskId || id;
       // The copied-files worker has no previous task history. Its native API cap must come from its parent's remaining

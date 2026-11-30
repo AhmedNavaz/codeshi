@@ -10,6 +10,7 @@ import {createReleaseState} from './updates.mjs';
 import {createKeepAwake} from './keep-awake.mjs';
 import {createUpdater,updateBuild,bundleLocation,windowsLocation} from './updater.mjs';
 import {prepareHelper} from '../src/terminal.mjs';
+import {workspaceFile} from '../src/terminal-paths.mjs';
 import {helperPath} from '../src/voice.mjs';
 import {execFile} from 'node:child_process';
 import {createRequire} from 'node:module';
@@ -17,8 +18,8 @@ import os from 'node:os';
 import http from 'node:http';
 import {createAppearance} from './appearance.mjs';
 import {menuTemplate,menuState} from './menu.mjs';
-import {runningEdit,statusSnapshot,statusTitle,statusMenu,statusTooltip,statusClickTarget,taskbarIsLight} from './status.mjs';
-import {alertPlan,alertSample,pillSample,progressPillOn} from '../src/alerts.mjs';
+import {runningEdit,statusSnapshot,statusTitle,statusMenu,statusTooltip,statusClickTarget,taskbarIsLight,readPlaces} from './status.mjs';
+import {alertPlan,alertSample,pillSample,pillPlacement} from '../src/alerts.mjs';
 import {english} from '../src/i18n.mjs';
 import {createOverlay} from './overlay.mjs';
 import {giveFrontBack} from './front.mjs';
@@ -135,7 +136,7 @@ else {
     // A banner is the panel near the top of the screen when that is chosen (#13), or else a system notification, so
     // nothing is announced twice. Each way is skipped when it is turned off for this moment.
     function notify({kind,title,body,projectId,projectName,approvalId,taskId}){
-      const plan=alertPlan({kind},relay.getNotificationPreferences(),{focused:pageFocused(),panelAvailable:Boolean(overlay)});
+      const plan=alertPlan({kind},relay.getNotificationPreferences(),{focused:pageFocused(),panelAvailable:Boolean(overlay?.alerts)});
       if(plan.badge&&app.dock){attention++;app.dock.setBadge(String(attention));}
       if(plan.bounce){app.dock?.bounce(plan.moment==='attention'?'critical':'informational');const page=pages.showing(projectId)||frontPage();if(process.platform!=='darwin'&&page&&!page.isDestroyed())page.flashFrame(true);}
       if(plan.panel){overlay.show({kind,title,body,projectId,projectName,approvalId,taskId});return;}
@@ -159,12 +160,12 @@ else {
     function syncStatus(){
       clearTimeout(statusTimer);statusTimer=null;
       if(!statusIcons||!relay||quitting)return;
-      const preferences=relay.getNotificationPreferences(),progress=Boolean(overlay)&&progressPillOn(preferences);
-      // The panel near the top of the screen follows the same status, including when the menu bar item is hidden:
-      // its progress pill (#75) and an approval's alert, which goes once the approval is answered.
+      const preferences=relay.getNotificationPreferences(),placement=pillPlacement(preferences,process.platform),progress=Boolean(overlay)&&placement.on;
+      // The pill and the panel near the top of the screen follow the same status, including when the status icon is
+      // hidden: the status pill (#75, #156) and an approval's alert, which goes once the approval is answered.
       if(!preferences.statusItem){tray?.destroy();tray=null;if(!progress&&!overlay?.current&&!overlay?.pill)return;}
       const snapshot=statusSeen=statusSnapshot(relay.registry,text);
-      overlay?.progress(snapshot,{enabled:progress,text});overlay?.reconcile(snapshot);
+      overlay?.progress(snapshot,{enabled:progress,fullScreen:placement.fullScreen,text});overlay?.reconcile(snapshot);
       if(!preferences.statusItem)return;
       if(!tray){
         if(windows){
@@ -218,9 +219,13 @@ else {
     relay.registry.on('update',()=>setTimeout(()=>updater.idle(),0));
     // Live status on the Mac (#13): the menu bar item follows every workspace's runs, approvals and waits.
     // In the Windows notification area (#74) an icon does the same, with the words in its tooltip.
-    // The progress pill shows only while no Codeshi window is in front; focus moving between its windows passes through none.
-    if(process.platform==='darwin'){
-      overlay=createOverlay({BrowserWindow,screen,ipcMain,root,open:openTarget,isFocused:()=>Boolean(BrowserWindow.getFocusedWindow()),yieldFront:()=>{giveFrontBack().catch(()=>{});}});
+    // The status pill shows only while no Codeshi window is in front; focus moving between its windows passes through none.
+    // It is on Windows too (#156), where there is no alert panel. Where it was dropped on each display is kept here.
+    if(process.platform==='darwin'||windows){
+      const placesFile=path.join(app.getPath('userData'),'pill-places.json');
+      let places={};if(!smoke){try{places=readPlaces(JSON.parse(fs.readFileSync(placesFile,'utf8')));}catch{}}
+      overlay=createOverlay({BrowserWindow,screen,ipcMain,root,open:openTarget,mac:process.platform==='darwin',isFocused:()=>Boolean(BrowserWindow.getFocusedWindow()),yieldFront:()=>{giveFrontBack().catch(()=>{});},
+        places,savePlaces:value=>{if(!smoke)fs.writeFileSync(placesFile,JSON.stringify(value));}});
       // The menu bar status drops its words at once when a window comes forward, and gets them back after focus has settled.
       app.on('browser-window-focus',()=>{overlay?.refresh();syncStatus();});app.on('browser-window-blur',()=>setTimeout(()=>{overlay?.refresh();syncStatus();},150));
     }
@@ -342,7 +347,7 @@ else {
     let tryBadge=null,tryBounce=null;
     ipcMain.handle('relay:alert:try',async(event,input)=>{
       if(!trusted(event))throw Error('Untrusted renderer');
-      const sample=alertSample(input?.moment,relay.getNotificationPreferences(),{panelAvailable:Boolean(overlay),t:text.t});
+      const sample=alertSample(input?.moment,relay.getNotificationPreferences(),{panelAvailable:Boolean(overlay?.alerts),t:text.t});
       if(!sample)throw Error('Unknown alert moment');
       const {plan,kind,title,body}=sample,result={panel:false,banner:null,badge:false,bounce:null};
       if(plan.panel){overlay.show({kind,title,body});result.panel=true;}
@@ -361,7 +366,7 @@ else {
       }
       return result;
     });
-    // Show the pill: the pill under the menu bar with an example line, for a few seconds, even with Codeshi in front.
+    // Show the pill: the status pill where it goes, with an example line, for a few seconds, even with Codeshi in front.
     ipcMain.handle('relay:pill:try',event=>{if(!trusted(event))throw Error('Untrusted renderer');if(!overlay)return false;overlay.show(pillSample(text.t));return true;});
     // Each window reports what its page offers; the menu bar shows the window in front's.
     ipcMain.on('relay:menu-state',(event,input)=>{if(!trusted(event))return;const next=menuState(input),from=BrowserWindow.fromWebContents(event.sender);if(!next)return;menuStates.set(from,next);if(from===frontPage()){page=next;updateMenu();}});
@@ -438,6 +443,9 @@ else {
     ipcMain.handle('relay:preview:open',async(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');const project=relay.registry.get(String(input?.projectId||''));preview.showStack(project.id,previewStack(project.id));return preview.open({projectId:project.id,url:input?.url,workspace:project.name});});
     // Stop review closes the workspace's windows showing the review's services; the person's other windows stay.
     ipcMain.handle('relay:preview:close',(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');const urls=Array.isArray(input?.urls)?input.urls.slice(0,24).map(String):[];return preview.close({projectId:String(input?.projectId||''),urls});});
+    // Show in Finder for a file a terminal printed (#161): only a file inside one of the workspace's folders, found again
+    // here from its folder and place rather than taken from the page as a path.
+    ipcMain.handle('relay:reveal-file',(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');const project=relay.registry.get(String(input?.projectId||''));shell.showItemInFolder(workspaceFile(project,String(input?.folderId||''),input?.relative));return true;});
     // Several folders can be chosen at once; the page adds every one of them.
     ipcMain.handle('relay:pick-folder',async event=>{if(!trusted(event))throw Error('Untrusted renderer');const choice=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{properties:['openDirectory','multiSelections'],message:'Choose one or more project folders. Hold ⌘ to select several.'});return choice.canceled||!choice.filePaths.length?null:choice.filePaths;});
     // A Codeshi backup (#160): where to save one, or which one to import. The page gets the path; the server reads and

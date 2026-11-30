@@ -4,7 +4,7 @@ Shipped in 0.34.1 ([#131](https://github.com/AhmedNavaz/codeshi/issues/131)). `s
 
 ## New work and existing tasks
 
-New work defaults to **Normal**. Selecting Smart, Saver or Ultra delegates **Flow for new tasks**. Existing tasks retain their own policy. Flow has no manual mode: entering the Flow view turns routing on with the mode that workspace last used in Flow, or Smart, and leaving turns it off, so the normal view chooses the agent and model by hand. Each of those changes goes through the same routing route and policy revision as a choice made in Agent settings. Desktop and phone show both the active task policy and the new-work default above the composer.
+New work defaults to **Normal**. Selecting Smart, Saver or Ultra delegates **Flow for new tasks**. Existing tasks retain their own policy. Flow has no manual mode: entering the Flow view turns routing on with the mode that workspace last used in Flow, or Smart, and leaving turns it off, so the normal view chooses the agent and model by hand. Each of those changes goes through the same routing route and policy revision as a choice made in Agent settings. Since 0.57.0 no policy strip shows above the message box on the desktop or the phone.
 
 Normal permits explicit provider/model selection, fixed queues, accepted handoff/retry offers, a selected agent's reset wait, and an approved exact build/review sequence. The native agent retains its own tools, planning and compaction. Flow additionally permits only the automatic actions enabled in that task's policy. Routing, handoff, retry, review, check, wait selection and child creation each have an independent flag. Existing routing selection and task budgets still supply the choices and limits.
 
@@ -12,7 +12,7 @@ A policy contains `version: 1`, `taskId`, `revision`, `mode`, `routingMode`, `au
 
 ## Safe takeover
 
-**Take manual control** increments the task policy revision and revokes pending decisions. An already running native turn, reviewer or test command may finish; **Stop** remains the immediate cancellation action. Before a native turn has started, revocation prevents startup even if account checks or checkpoint preparation were already underway.
+**Take manual control** increments the task policy revision and revokes pending decisions. In the desktop app, leaving Flow takes manual control (the button was removed in 0.57.0), and Flow can be left once the workspace is idle or its queue is paused. The phone has no takeover control, but **Stop** works there. An already running native turn, reviewer or test command may finish; **Stop** remains the immediate cancellation action. Before a native turn has started, revocation prevents startup even if account checks or checkpoint preparation were already underway.
 
 Pending handoff/retry offers and reset waits are invalidated. Routed queue decisions are revoked and paused for inspection; fixed queued prompts retain their explicit settings. Edit a routed prompt to choose a fixed model or clear its routing before resuming. Completed output, file changes and accounting stay available. No repair, reassignment, assessment or reviewer can start under the old revision.
 

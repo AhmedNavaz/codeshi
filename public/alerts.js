@@ -163,8 +163,14 @@
     box.setAttribute('aria-label', label); box.addEventListener('change', () => change(box.checked));
     return box;
   }
-  // Show the pill: the real pill under the menu bar for a few seconds, with an example line.
+  // Show the pill: the real pill where it goes, for a few seconds, with an example line. It can be dragged into place.
   async function showPill() { try { return Boolean(await window.relayDesktop?.tryPill?.()); } catch { return false; } }
+  function pillPreview() {
+    const preview = node('button', t('Show the pill'), 'settings-button'); preview.type = 'button';
+    preview.title = t('Shows the pill for a few seconds where it goes. You can drag it into place.');
+    preview.addEventListener('click', async () => { preview.disabled = true; await showPill(); setTimeout(() => { preview.disabled = false; }, 1500); });
+    return preview;
+  }
 
   async function save(patch) {
     try { settings = await api.post('/api/notifications', patch, null); tried = null; }
@@ -188,13 +194,19 @@
       kit.toggle(live, { label: t('Status in the menu bar'), description: t('Codeshi’s mark in the menu bar, with what agents are doing beside it and a dot when something needs you. Click it for a menu of your workspaces.'), keywords: 'status item tray menu bar icon', checked: settings.statusItem, onChange: value => save({ statusItem: value }) });
       // A server from before the pill existed doesn't send it.
       if (typeof settings.progressPill === 'boolean') {
-        const preview = node('button', t('Show the pill'), 'settings-button'); preview.type = 'button';
-        preview.addEventListener('click', async () => { preview.disabled = true; await showPill(); setTimeout(() => { preview.disabled = false; }, 1500); });
-        kit.row(live, { label: t('Pill under the menu bar'), description: t('While you’re in another app and agents work, a small pill says what they’re doing, such as “Codex · Editing”. It goes when the work ends or you come back. Its × hides it until you’ve been back to Codeshi.'), keywords: 'progress pill live status running working panel top of the screen', control: [preview, switchBox(settings.progressPill, t('Pill under the menu bar'), value => save({ progressPill: value }))] });
+        kit.row(live, { label: t('Status pill'), description: t('While you’re in another app, a small pill under the menu bar says what needs you or what agents are doing, such as “Codex · Editing”. Click it to open that in Codeshi, or drag it anywhere on each display. Its × hides it until you’re back in Codeshi or something new needs you.'), keywords: 'progress pill live status running working panel top of the screen drag move', control: [pillPreview(), switchBox(settings.progressPill, t('Status pill'), value => save({ progressPill: value }))] });
+        // A server from before #156 doesn't send it.
+        if (typeof settings.pillOverFullScreen === 'boolean') kit.toggle(live, { label: t('Show the pill over full-screen apps'), description: t('Keeps it on screen in full-screen apps, such as a browser, a video or a presentation. Anyone looking at the screen can read it, so it never names commands, files or chat.'), keywords: 'full screen fullscreen pill presentation video floating above', checked: settings.progressPill && settings.pillOverFullScreen, disabled: !settings.progressPill, onChange: value => save({ pillOverFullScreen: value }) });
       }
     } else if (platform === 'win32') {
       const live = kit.group(host, t('While agents work'));
       kit.toggle(live, { label: t('Show Codeshi in the notification area'), description: t('Codeshi’s mark beside the clock gets a dot when something needs you. Point at it to read what is happening, click it to open Codeshi, or right-click for a menu of your workspaces.'), keywords: 'status item tray taskbar system tray icon', checked: settings.statusItem, onChange: value => save({ statusItem: value }) });
+      // Windows keeps the pill above every other window, full-screen ones included, so its one switch turns on both
+      // (pillPlacement in src/alerts.mjs). A server from before #156 doesn't send the second.
+      if (typeof settings.progressPill === 'boolean' && typeof settings.pillOverFullScreen === 'boolean') {
+        const on = settings.progressPill && settings.pillOverFullScreen;
+        kit.row(live, { label: t('Status pill'), description: t('While you’re in another app, a small pill above the taskbar says what needs you or what agents are doing, such as “Codex · Editing”. It stays above other windows, full-screen ones too, and never names commands, files or chat. Click it to open that in Codeshi, or drag it anywhere on each display. Its × hides it until you’re back in Codeshi or something new needs you.'), keywords: 'progress pill live status running working floating above full screen drag move', control: [pillPreview(), switchBox(on, t('Status pill'), value => save({ progressPill: value, pillOverFullScreen: value }))] });
+      }
     }
 
     const moments = kit.group(host, t('When something happens'), t('Codeshi lets you know when an agent needs you, finishes or stops while you’re in another app. Pick the ways for each moment, then use Try it to see and hear exactly what you’ll get.'));

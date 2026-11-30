@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { CLI_ENTRY, MAX_SESSIONS, SCROLLBACK, TerminalSessions, cliCommand, loginShell, prepareHelper, processTree, shellArguments, windowsCliLaunch } from '../src/terminal.mjs';
 import { createRelayServer } from '../src/server.mjs';
+import { processDirectory, workspaceFile } from '../src/terminal-paths.mjs';
 import { writeConnection } from '../desktop/cli.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -339,6 +340,63 @@ test('a real shell runs commands and resizes through the HTTP routes, streams it
   await until(() => !alive(background) && closed);
   assert.match(received, /^id: \d+\nevent: reset\n/);
   assert.equal((await post('input', { id, data: 'ls\r' })).status, 409);
+});
+
+test('a path a shell printed is a file link only when it names a file in one of the workspace’s folders, read from where the shell is now (#161)', async t => {
+  const { root, registry, projects } = workspaces(t, 1), pty = fakePty(), project = projects.get('project-0'), [web, api] = project.folders;
+  const write = (where, text = 'x') => { fs.mkdirSync(path.dirname(where), { recursive: true }); fs.writeFileSync(where, text); };
+  write(path.join(web.path, 'src', 'app.js')); write(path.join(web.path, 'packages', 'ui', 'src', 'app.js')); write(path.join(api.path, 'lib', 'db.ts'));
+  write(path.join(root, 'secret.txt'));
+  fs.symlinkSync(path.join(root, 'secret.txt'), path.join(web.path, 'escape.txt'));
+  fs.symlinkSync(path.join(api.path, 'lib', 'db.ts'), path.join(web.path, 'db-link.ts'));
+  let here = null;
+  const sessions = new TerminalSessions({ registry, pty, shell: '/bin/zsh', flushMs: 1, directoryOf: async () => here });
+  t.after(() => sessions.close());
+  const shell = sessions.start('project-0', { folderId: 'web' });
+  const ask = async list => (await sessions.paths('project-0', shell.id, list)).paths;
+  const file = (folder, relative) => ({ folderId: folder.id, folderName: folder.name, relative, absolute: path.join(folder.path, relative) });
+  // Relative to the shell's folder, then the other folders; starting with a folder's name; or in full.
+  assert.deepEqual(await ask(['src/app.js', './src/app.js', 'lib/db.ts', 'api/lib/db.ts', path.join(api.path, 'lib', 'db.ts')]), [file(web, 'src/app.js'), file(web, 'src/app.js'), file(api, 'lib/db.ts'), file(api, 'lib/db.ts'), file(api, 'lib/db.ts')]);
+  // A link inside the workspace is the file it leads to; one that leads out isn't a file of the workspace.
+  assert.deepEqual(await ask(['db-link.ts', 'escape.txt']), [file(api, 'lib/db.ts'), null]);
+  // Outside every folder, missing, a folder, or not a path at all: plain text.
+  assert.deepEqual(await ask(['../../secret.txt', path.join(root, 'secret.txt'), 'missing.js', 'src', '', 'x'.repeat(2000), 42, 'src/app.js\0', '~/secret.txt']), Array(9).fill(null));
+  // After a cd, where the shell is now comes first.
+  here = path.join(web.path, 'packages', 'ui');
+  sessions.sessions.get(shell.id).here = null;
+  assert.deepEqual(await ask(['src/app.js', 'lib/db.ts']), [file(web, 'packages/ui/src/app.js'), file(api, 'lib/db.ts')]);
+  // Another workspace's session, or a session that ended, is refused; at most 40 are answered at once.
+  await assert.rejects(sessions.paths('project-0', 'missing', []), /session ended/);
+  await assert.rejects(sessions.paths('project-0', shell.id, 'src/app.js'), /as a list/);
+  assert.equal((await ask(Array(60).fill('src/app.js'))).length, 40);
+
+  // Show in Finder takes a folder and a place in it, and reveals only a file that is there.
+  assert.equal(workspaceFile(project, 'api', 'lib/db.ts'), path.join(api.path, 'lib', 'db.ts'));
+  for (const [folderId, relative] of [['web', 'escape.txt'], ['web', '../api/lib/db.ts'], ['web', path.join(api.path, 'lib', 'db.ts')], ['missing', 'src/app.js'], ['web', 'src'], ['web', 'nope.js'], ['web', '']]) {
+    assert.throws(() => workspaceFile(project, folderId, relative), /isn’t in this workspace/, `${folderId}:${relative}`);
+  }
+});
+
+test('a real shell’s printed paths are read from the folder it has moved to', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, async t => {
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'throughline-terminal-paths-')));
+  fs.mkdirSync(path.join(workspace, 'packages', 'ui', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'packages', 'ui', 'src', 'app.js'), 'ui');
+  const saved = process.env.SHELL; process.env.SHELL = '/bin/sh';
+  const relay = createRelayServer({ workspace, dataDir: path.join(workspace, '.relay-data'), lock: false });
+  process.env.SHELL = saved;
+  t.after(async () => { await relay.close({ force: true }); fs.rmSync(workspace, { recursive: true, force: true }); });
+  await new Promise(resolve => relay.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${relay.server.address().port}`, [project] = relay.registry.list();
+  const post = async (name, body) => { const response = await fetch(`${base}/api/terminal/${name}?projectId=${project.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AI-Relay': '1' }, body: JSON.stringify(body) }); return { status: response.status, data: await response.json() }; };
+  const { data: started } = await post('start', { folderId: project.folders[0].id, cols: 80, rows: 24 });
+  assert.deepEqual((await post('paths', { id: started.id, paths: ['src/app.js'] })).data, { paths: [null] }, 'Not in the folder the shell started in.');
+  await post('input', { id: started.id, data: 'cd packages/ui\r' });
+  let found = null;
+  for (let tries = 0; tries < 40 && !found; tries++) { await wait(100); found = (await post('paths', { id: started.id, paths: ['src/app.js'] })).data.paths[0]; }
+  assert.deepEqual(found, { folderId: project.folders[0].id, folderName: project.folders[0].displayName || project.folders[0].name, relative: 'packages/ui/src/app.js', absolute: path.join(project.folders[0].path, 'packages', 'ui', 'src', 'app.js') });
+  assert.equal(await processDirectory(process.pid), fs.realpathSync(process.cwd()), 'This process’s own folder, read the same way.');
+  assert.equal(await processDirectory(-1), null);
+  await post('stop', { id: started.id });
 });
 
 test('on Windows, a real shell runs commands through the HTTP routes, and ending it stops what it started', { skip: process.platform !== 'win32' }, async t => {

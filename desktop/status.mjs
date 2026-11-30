@@ -108,6 +108,61 @@ export function progressLine(snapshot, latest, { t, tn } = english) {
   return { title: tn(running.length, '1 working', '{count} working'), detail: clip(`${row.name}: ${row.text}`, 70), projectId: row.projectId };
 }
 
+// The pill's line (#156): what needs the person first, in the menu bar's words ("Approval needed · Codex" and the
+// workspace, or "2 need you" and the first of them), then live progress as above. `skip` holds approvals whose alert
+// was dismissed, so the pill doesn't bring back what was just put away. `target` is what a click opens: an
+// approval's own request card, which is never answered from the pill, or else the workspace. `keys` name what needs
+// the person, so a new one can bring back a pill hidden with its ×; a handoff offer's changing percentage isn't new.
+const rowTarget = row => row.kind === 'approval' && row.approvalId ? { projectId: row.projectId, approvalId: row.approvalId, ...(row.taskId ? { taskId: row.taskId } : {}) } : { projectId: row.projectId };
+const attentionKey = row => row.approvalId || `${row.kind}:${row.projectId}:${String(row.text).replace(/\d+/g, '#')}`;
+export function pillLine(snapshot, latest, text = english, { skip = null } = {}) {
+  const waiting = (snapshot?.rows || []).filter(row => row.attention && !(row.approvalId && skip?.has(row.approvalId)));
+  if (waiting.length) {
+    const [row] = waiting;
+    const words = waiting.length === 1 ? { title: clip(row.text, 60), detail: clip(row.name, 40) } : { title: text.tn(waiting.length, '1 needs you', '{count} need you'), detail: clip(`${row.name}: ${row.text}`, 70) };
+    return { kind: 'attention', ...words, projectId: row.projectId, target: rowTarget(row), keys: waiting.map(attentionKey) };
+  }
+  const line = progressLine(snapshot, latest, text);
+  return line && { kind: 'progress', ...line, target: { projectId: line.projectId }, keys: [] };
+}
+
+// Where the pill goes on a display (#156). Its own place is centred under the menu bar on a Mac, as #75 had it, and
+// on Windows centred just above the taskbar, clear of title bars, tabs and the notifications in the corner. Dragged
+// elsewhere, it goes where it was last dropped on that display, kept inside it. `places` maps a display's id to the
+// pill's offset from the top left of the display's work area, so it stays on that display if they're rearranged.
+export const PILL_SNAP = 24;
+export function pillHome(display, size, platform = process.platform) {
+  if (platform !== 'win32') return overlayBounds(display, size);
+  const area = display.workArea;
+  return { x: Math.round(area.x + (area.width - size.width) / 2), y: Math.round(area.y + area.height - size.height - 8), width: size.width, height: size.height };
+}
+export function keepInside(bounds, area) {
+  const x = Math.min(Math.max(bounds.x, area.x), area.x + area.width - bounds.width), y = Math.min(Math.max(bounds.y, area.y), area.y + area.height - bounds.height);
+  return { x: Math.round(x), y: Math.round(y), width: bounds.width, height: bounds.height };
+}
+export function pillBounds(display, places, size, platform = process.platform) {
+  const place = places?.[String(display.id)];
+  return place ? keepInside({ x: display.workArea.x + place.x, y: display.workArea.y + place.y, ...size }, display.workArea) : pillHome(display, size, platform);
+}
+// A dragged pill dropped on a display: kept inside it, and back in its own place, forgetting the other, when dropped
+// near there. Returns where it goes and the places to keep.
+export function dropPill(display, bounds, places, size, platform = process.platform) {
+  const area = display.workArea, home = pillHome(display, size, platform), inside = keepInside({ ...bounds, ...size }, area), next = { ...places }, id = String(display.id);
+  if (Math.abs(inside.x - home.x) <= PILL_SNAP && Math.abs(inside.y - home.y) <= PILL_SNAP) { delete next[id]; return { bounds: home, places: next, home: true }; }
+  next[id] = { x: inside.x - area.x, y: inside.y - area.y };
+  return { bounds: inside, places: next, home: false };
+}
+// Places as read back from the file: whole-number offsets, for at most 16 displays. Anything else is left out.
+export function readPlaces(value) {
+  const places = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return places;
+  for (const [id, place] of Object.entries(value)) {
+    if (Object.keys(places).length >= 16) break;
+    if (/^\d{1,12}$/.test(id) && place && Number.isInteger(place.x) && Number.isInteger(place.y) && Math.abs(place.x) <= 100000 && Math.abs(place.y) <= 100000) places[id] = { x: place.x, y: place.y };
+  }
+  return places;
+}
+
 // Windows shows no words beside a notification area icon (#74), so they go in its tooltip, after the app's name.
 export function statusTooltip(snapshot, text = english) {
   const title = statusTitle(snapshot, text);
@@ -160,11 +215,15 @@ export function alertMenu(preferences, { platform = 'darwin', text = english, st
     const value = preferences[channel], some = moments.some(moment => value[moment]), checked = Boolean(value.on && some);
     return { label, type: 'checkbox', checked, click: () => set({ [channel]: checked ? { on: false } : { on: true, ...some ? {} : Object.fromEntries(moments.map(moment => [moment, true])) } }) };
   };
-  // Live status after the alerts, as in Settings: the menu bar status and the pill under it (#75) both say what
-  // agents are doing, quietly. The status item's own menu leaves its status out, as it has Hide from Menu Bar.
+  // Live status after the alerts, as in Settings: the menu bar status and the status pill (#75, #156) both say what
+  // agents are doing, quietly. The status item's own menu leaves its status out, as it has Hide from Menu Bar. On
+  // Windows the pill is always over full-screen apps, so its one item turns both on or off (see pillPlacement).
+  const pill = typeof preferences.progressPill === 'boolean', windowsPill = windows && pill && preferences.progressPill === true && preferences.pillOverFullScreen === true;
   const live = [
     ...(mac || windows) && statusItem ? [{ label: mac ? t('Status in the Menu Bar') : t('Status in the Notification Area'), type: 'checkbox', checked: preferences.statusItem, click: () => set({ statusItem: !preferences.statusItem }) }] : [],
-    ...mac && typeof preferences.progressPill === 'boolean' ? [{ label: t('Pill Under the Menu Bar'), type: 'checkbox', checked: preferences.progressPill, click: () => set({ progressPill: !preferences.progressPill }) }] : [],
+    ...mac && pill ? [{ label: t('Status Pill'), type: 'checkbox', checked: preferences.progressPill, click: () => set({ progressPill: !preferences.progressPill }) }] : [],
+    ...mac && pill && typeof preferences.pillOverFullScreen === 'boolean' ? [{ label: t('Pill Over Full-Screen Apps'), type: 'checkbox', checked: preferences.progressPill && preferences.pillOverFullScreen, enabled: preferences.progressPill, click: () => set({ pillOverFullScreen: !preferences.pillOverFullScreen }) }] : [],
+    ...windows && pill && typeof preferences.pillOverFullScreen === 'boolean' ? [{ label: t('Status Pill'), type: 'checkbox', checked: windowsPill, click: () => set({ progressPill: !windowsPill, pillOverFullScreen: !windowsPill }) }] : [],
   ];
   return [
     way(t('Banners'), 'banner'),

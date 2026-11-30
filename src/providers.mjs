@@ -13,6 +13,8 @@ import { localEndpoint, verifyLocalModel } from './local-models.mjs';
 import { claudeQuestions, claudeAnswers, codexQuestions, codexAnswers } from './agent-questions.mjs';
 import { isToolApproval, toolApprovalRequest, toolApprovalAnswer, isToolApprovalQuestion, toolQuestionRequest, toolQuestionAnswer, permissionsRequest, permissionsAnswer, elicitationQuestions, elicitationCancelled, cannotShow, toolCallOutcome } from './codex-requests.mjs';
 import { claudePlanName, readClaudeProfile } from './claude-plan.mjs';
+import { accountEnvironment, googleProfileRoot } from './account-environment.mjs';
+import { identityOf } from './account-registry.mjs';
 
 export function classifyError(error) {
   const text = typeof error === 'string' ? error : `${error?.code || ''} ${error?.message || ''} ${JSON.stringify(error?.data || error || {})}`;
@@ -47,14 +49,15 @@ const ASSESSOR_INSTRUCTIONS = 'You rate coding requests for a router. Reply with
 const ASSESSOR_DISABLED_FEATURES = ['apps', 'browser_use', 'browser_use_external', 'code_mode_host', 'computer_use', 'goals', 'guardian_approval', 'image_generation', 'in_app_browser', 'multi_agent', 'plugins', 'remote_plugin', 'shell_snapshot', 'shell_tool', 'skill_mcp_dependency_install', 'skill_search', 'sleep_tool', 'tool_suggest', 'unified_exec', 'view_image', 'worktrees', 'workspace_dependencies'];
 const ASSESSOR_CONFIG = ['skills.include_instructions=false', 'include_permissions_instructions=false', 'include_apps_instructions=false', 'include_collaboration_mode_instructions=false', 'include_environment_context=false', 'include_apply_patch_tool=false', 'project_doc_max_bytes=0'];
 export class CodexClient extends EventEmitter {
-  constructor({ bin, cwd = os.homedir(), spawnImpl = spawn, local, reviewSnapshot, routingAssessment } = {}) {
+  // env: the account's own environment (src/account-environment.mjs); the server's when none is given.
+  constructor({ bin, cwd = os.homedir(), spawnImpl = spawn, local, reviewSnapshot, routingAssessment, env: baseEnv = null } = {}) {
     super();
     this.pending = new Map(); this.counter = 0; this.closed = false;
     const args = ['-c', 'features.hooks=false', '-c', 'notify=[]'];
     if (reviewSnapshot) args.push('-c', 'mcp_servers={}', '-c', 'web_search="disabled"');
     if (routingAssessment) for (const setting of [...ASSESSOR_DISABLED_FEATURES.map(feature => `features.${feature}=false`), ...ASSESSOR_CONFIG]) args.push('-c', setting);
     if (local) for (const [key, value] of Object.entries(localCodexConfig(local))) args.push('-c', key + '=' + toml(value));
-    const env = withBinaryPath(bin, { ...process.env });
+    const env = withBinaryPath(bin, { ...(baseEnv || process.env) });
     if (local) for (const key of Object.keys(env)) if (/^(?:OPENAI|CODEX_API|OLLAMA|ANTHROPIC)_/.test(key)) delete env[key];
     this.child = spawnImpl(bin, [...args, 'app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], shell: false, env });
     let diagnostic = '';
@@ -135,7 +138,7 @@ export async function runCodex(config, { event, approval, question = null, metad
   if (config.routingAssessment) { if (config.mode !== 'read' || config.sessionId) throw new Error('Routing assessments require read-only access and a fresh session.'); config = { ...config, reviewSnapshot: true }; }
   if (config.reviewSnapshot && (config.mode !== 'read' || config.sessionId)) throw new Error('Snapshot reviews require read-only access and a fresh native session.');
   if (config.local) config.local = { ...config.local, ...await verifyLocal(config.local.model, config.local.digest, { endpoint: config.local.endpoint }) };
-  const client = clientFactory({ bin: config.bin, cwd: config.workspace, ...(config.local ? { local: config.local } : {}), ...(config.reviewSnapshot ? { reviewSnapshot: true } : {}), ...(config.routingAssessment ? { routingAssessment: true } : {}) });
+  const client = clientFactory({ bin: config.bin, cwd: config.workspace, ...(config.account?.managed && !config.local ? { env: accountEnvironment(config.account) } : {}), ...(config.local ? { local: config.local } : {}), ...(config.reviewSnapshot ? { reviewSnapshot: true } : {}), ...(config.routingAssessment ? { routingAssessment: true } : {}) });
   let threadId, turnId, resolveEnd, rejectEnd, compactionId = null, compactionNumber = 0;
   // The files each change is about to write, from when it started: its approval names only the change.
   const changing = new Map();
@@ -328,7 +331,7 @@ export async function runClaude(config, { event, approval, refusal = () => null,
       // Plan mode runs a Haiku request on Sonnet in Claude Code 2.1 (#84). An assessment has no tools at all, so it doesn't need it.
       cwd: config.workspace, pathToClaudeCodeExecutable: config.bin, permissionMode: config.mode === 'read' && !config.routingAssessment ? 'plan' : 'default',
       // Current versions of Claude Code replace TodoWrite with task tools unless told otherwise, and Claude's plan comes from TodoWrite.
-      env: { ...process.env, CLAUDE_CODE_ENABLE_TASKS: 'false', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
+      env: { ...accountEnvironment(config.account), CLAUDE_CODE_ENABLE_TASKS: 'false', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       additionalDirectories: [...new Set(config.workspaces || [])].filter(directory => directory !== config.workspace),
       settingSources: [], settings: { disableAllHooks: true, ...(skills ? { disableSkillShellExecution: true, disableBundledSkills: true, syncClaudeAiSkills: false } : {}) }, mcpServers: {}, strictMcpConfig: true, disallowedTools: ['mcp__*'],
       // Skills you enabled, through Claude's own skill system (#86): Codeshi's private plugin, and only its skills. Shell
@@ -447,17 +450,25 @@ function withoutTodos(message, todoIds, event) {
   return kept.length === content.length ? message : { ...message, message: { ...message.message, content: kept } };
 }
 
+// Sign-ins in progress, by agent and account. Codex's sign-in listens on one fixed port, so a second one would cancel the
+// first: only one Codex sign-in is open at a time, across every account.
 const logins = new Map();
-export function closeAccountConnections() { closeGoogleConnections(); for (const client of logins.values()) client.close(); logins.clear(); googleChecks.clear(); }
+export function closeAccountConnections() { closeGoogleConnections(); for (const login of logins.values()) login.close(); logins.clear(); googleChecks.clear(); }
+const loginKey = (provider, account) => `${provider}:${account?.accountId || 'existing'}`;
+export function signingIn(provider, accountId = 'existing') { return logins.has(`${provider}:${accountId}`); }
+// Every agent's accounts as the app shows them (src/account-registry.mjs view), each with its sign-in in progress.
+export const accountsView = registry => Object.fromEntries(Object.entries(registry.view()).map(([provider, item]) => [provider, { ...item, accounts: item.accounts.map(entry => ({ ...entry, ...(signingIn(provider, entry.id) ? { signingIn: true } : {}) })) }]));
+// Cancelling closes only that account's sign-in.
+export function cancelSignIn(provider, accountId = 'existing') { const login = logins.get(`${provider}:${accountId}`); if (!login) return { cancelled: false }; login.close(); logins.delete(`${provider}:${accountId}`); return { cancelled: true }; }
 // Each Google check starts the Antigravity runtime and a session, which takes seconds. The app asks for the account
-// and its models together, so both share one check, and a signed-in result is reused briefly.
+// and its models together, so both share one check, and a signed-in result is reused briefly. Each account has its own.
 const googleChecks = new Map();
-function sharedGoogleMetadata({ bin, googleRoot, refresh = false, clientFactory }) {
-  if (clientFactory) return googleMetadata({ bin, googleRoot }, clientFactory);
-  const key = JSON.stringify([bin, googleRoot || null]), current = googleChecks.get(key);
+function sharedGoogleMetadata({ bin, googleRoot, googleProfile, refresh = false, clientFactory }) {
+  if (clientFactory) return googleMetadata({ bin, googleRoot, googleProfile }, clientFactory);
+  const key = JSON.stringify([bin, googleRoot || null, googleProfile || null]), current = googleChecks.get(key);
   if (current && (current.pending || !refresh && Date.now() - current.at < 60000)) return current.promise;
   const entry = { pending: true, at: 0 };
-  entry.promise = googleMetadata({ bin, googleRoot }).then(result => {
+  entry.promise = googleMetadata({ bin, googleRoot, googleProfile }).then(result => {
     entry.pending = false; entry.at = Date.now();
     if (result.authenticated !== true && googleChecks.get(key) === entry) googleChecks.delete(key);
     return result;
@@ -465,12 +476,18 @@ function sharedGoogleMetadata({ bin, googleRoot, refresh = false, clientFactory 
   googleChecks.set(key, entry);
   return entry.promise;
 }
-export async function accountStatus(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, refresh = false, clientFactory } = {}) {
-  const base = { installed: false, available: false, authenticated: 'unknown', authMode: 'unknown', billingSource: 'unknown', usage: 'unknown', path: bin, capabilities: capabilities(provider) };
+// account: which of the agent's accounts (src/account-registry.mjs descriptor); the existing one when none is given.
+// An added account that turns out not to be kept apart from the others reports isolation 'failed' and is never used.
+export async function accountStatus(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, refresh = false, clientFactory, account = null } = {}) {
+  const base = { installed: false, available: false, authenticated: 'unknown', authMode: 'unknown', billingSource: 'unknown', usage: 'unknown', path: bin, capabilities: capabilities(provider), ...(account ? { account: account.accountId } : {}) };
   if (!bin) return { ...base, ...(provider === 'gemini' ? { message: geminiSetup } : {}) };
+  const env = accountEnvironment(account);
+  // An added account works only through a connection that keeps its sign-in apart: Claude Code, Codex's app-server and
+  // Google's Antigravity connection. A path you set for the agent, or the Gemini CLI, keeps today's single account.
+  if (account?.managed && provider === 'gemini' && !isAntigravityACP(bin)) return { ...base, installed: true, authenticated: 'unknown', isolation: 'unsupported', error: 'Added Google accounts need Codeshi’s Google connection. Install it in Settings.' };
   if (provider === 'gemini' && isAntigravityACP(bin)) {
     try {
-      const { models, ...status } = await sharedGoogleMetadata({ bin, googleRoot, refresh, clientFactory });
+      const { models, ...status } = await sharedGoogleMetadata({ bin, googleRoot, googleProfile: googleProfileRoot(account, googleRoot), refresh, clientFactory });
       return { ...base, ...status, capabilities: { ...base.capabilities, ...status.capabilities, readOnly: 'unavailable', hooks: 'Antigravity manages native hooks and workspace trust. Codeshi does not grant workspace-trust questions automatically.' }, message: 'Google Antigravity connection. Sign in with Google to use the models and allowance available to your account. Coding uses native approvals; read-only work uses Codex or Claude.' };
     } catch (error) {
       const category = error?.category || classifyError(error);
@@ -478,7 +495,8 @@ export async function accountStatus(provider, { bin = resolveBinary(provider), w
       return { ...base, installed: !missing, available: category === 'timeout', authenticated: 'unknown', capabilities: { ...base.capabilities, readOnly: 'unavailable' }, error: error?.message || 'Google Antigravity connection status could not be checked.', errorCategory: category, message: error?.message || geminiSetup };
     }
   }
-  const version = await probeCli(bin, ['--version'], 4000);
+  if (account?.managed && provider === 'gemini') return { ...base, installed: true, authenticated: 'unknown', isolation: 'unsupported', error: 'Added Google accounts need Codeshi’s Google connection. Install it in Settings.' };
+  const version = await probeCli(bin, ['--version'], 4000, env);
   // An installed CLI that answers too slowly is unverified, not missing.
   if (version.timedOut) return { ...base, installed: true, errorCategory: 'timeout' };
   if (version.status !== 0) return { ...base, errorCategory: 'installation' };
@@ -490,25 +508,31 @@ export async function accountStatus(provider, { bin = resolveBinary(provider), w
     return { ...base, authMode: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY ? 'api-key-present' : 'native-cli', billingSource: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY ? 'api' : 'unknown', message: geminiSetup };
   }
   if (provider === 'claude') {
-    const result = await probeCli(bin, ['auth', 'status', '--json'], 5000);
+    const result = await probeCli(bin, ['auth', 'status', '--json'], 5000, env);
     if (result.timedOut) return { ...base, errorCategory: 'timeout' };
     try {
       const status = JSON.parse(result.stdout);
+      // An added account is checked to be reading its own folder: a Claude Code that ignored CLAUDE_CONFIG_DIR would report
+      // the default sign-in as this account's.
+      if (account?.managed && typeof status.configDirectory === 'string' && !sameFolder(status.configDirectory, account.home)) return { ...base, authenticated: 'unknown', isolation: 'failed', error: 'This version of Claude Code didn’t keep the added account’s sign-in in its own folder, so Codeshi won’t use it. Update Claude Code, then try again.' };
       // The CLI says "pro" for Max accounts too; the profile in its config knows the plan and its tier (Max 5x, Max 20x).
-      const plan = status.loggedIn === true ? claudePlanName({ subscriptionType: status.subscriptionType, ...readClaudeProfile() }) : null;
-      return { ...base, authenticated: status.loggedIn ?? 'unknown', authMode: status.authMethod || status.apiKeySource || 'unknown', billingSource: /oauth|claude.?ai/i.test(status.authMethod || '') ? 'subscription' : /api.?key/i.test(status.authMethod || '') ? 'api' : 'unknown', subscriptionType: status.subscriptionType || null, ...(plan ? { planType: plan } : {}) };
+      const plan = status.loggedIn === true ? claudePlanName({ subscriptionType: status.subscriptionType, ...readClaudeProfile({ env }) }) : null;
+      const identity = status.loggedIn === true ? identityOf('claude', status.email) : null;
+      return { ...base, authenticated: status.loggedIn ?? 'unknown', authMode: status.authMethod || status.apiKeySource || 'unknown', billingSource: /oauth|claude.?ai/i.test(status.authMethod || '') ? 'subscription' : /api.?key/i.test(status.authMethod || '') ? 'api' : 'unknown', subscriptionType: status.subscriptionType || null, ...(plan ? { planType: plan } : {}), ...(identity ? { identity } : {}) };
     } catch { return base; }
   }
-  const client = new CodexClient({ bin, cwd: workspace });
+  const client = new CodexClient({ bin, cwd: workspace, env });
   try {
     await client.initialize();
-    const { account, requiresOpenaiAuth } = await client.request('account/read', { refreshToken: false });
+    const { account: signedIn, requiresOpenaiAuth } = await client.request('account/read', { refreshToken: false });
     let usage = 'unknown';
     try { usage = (await client.request('account/rateLimits/read', {}, 5000)).rateLimits || 'unknown'; } catch {}
-    return { ...base, authenticated: account ? (['chatgpt', 'apiKey'].includes(account.type) ? true : 'unknown') : requiresOpenaiAuth === false ? 'unknown' : false, authMode: account?.type || 'unknown', billingSource: account?.type === 'chatgpt' ? 'subscription' : account?.type === 'apiKey' ? 'api' : 'unknown', planType: account?.planType || null, usage };
+    const identity = signedIn ? identityOf('codex', signedIn.email) : null;
+    return { ...base, authenticated: signedIn ? (['chatgpt', 'apiKey'].includes(signedIn.type) ? true : 'unknown') : requiresOpenaiAuth === false ? 'unknown' : false, authMode: signedIn?.type || 'unknown', billingSource: signedIn?.type === 'chatgpt' ? 'subscription' : signedIn?.type === 'apiKey' ? 'api' : 'unknown', planType: signedIn?.planType || null, usage, ...(identity ? { identity } : {}) };
   } catch (error) { return { ...base, error: error.message, errorCategory: classifyError(error) }; }
   finally { client.close(); }
 }
+const sameFolder = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(a) === path.resolve(b); } };
 // Plan usage windows, normalized for both providers: [{ id, label, usedPercent, resetsAt, scope? }].
 const windowLabel = minutes => minutes >= 10080 ? 'Weekly' : minutes >= 1440 ? 'Daily' : minutes >= 60 ? `${Math.round(minutes / 60)}-hour` : 'Current';
 export function codexUsageWindows(limits) {
@@ -520,18 +544,22 @@ export function claudeUsageWindows(limits) {
   return rows.filter(row => typeof row.period?.utilization === 'number').map(({ id, label, scope, period }) => ({ id, label, usedPercent: period.utilization, resetsAt: period.resets_at || null, ...(scope ? { scope } : {}) }));
 }
 const usageCache = new Map();
-function clearUsage(provider) { for (const key of usageCache.keys()) if (JSON.parse(key)[0] === provider) usageCache.delete(key); }
-export function providerUsage(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, refresh = false } = {}) {
-  const key = JSON.stringify([provider, bin, workspace, googleRoot || null]);
+// Readings are kept per account and sign-in (#186): one account's usage is never another's, and a reading from before a
+// sign-in or sign-out isn't used after it. accountId: one account's readings, else all of the agent's.
+export function clearUsage(provider, accountId = null) { for (const key of usageCache.keys()) { const [agent, account] = JSON.parse(key); if (agent === provider && (!accountId || account === accountId)) usageCache.delete(key); } }
+export function providerUsage(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, refresh = false, account = null } = {}) {
+  const key = JSON.stringify([provider, account?.accountId || 'existing', account?.revision || 0, bin, workspace, googleRoot || null]);
   const cached = usageCache.get(key);
   if (!refresh && cached && Date.now() - cached.at < 60000) return cached.promise;
-  const promise = readUsage(provider, bin, workspace, googleRoot).catch(error => ({ available: false, reason: error.message || 'Usage could not be read.' })).then(result => ({ provider, checkedAt: new Date().toISOString(), ...result }));
+  const promise = readUsage(provider, bin, workspace, googleRoot, account).catch(error => ({ available: false, reason: error.message || 'Usage could not be read.' })).then(result => ({ provider, ...(account ? { account: account.accountId, accountRevision: account.revision } : {}), checkedAt: new Date().toISOString(), ...result }));
   usageCache.set(key, { at: Date.now(), promise });
   return promise;
 }
-async function readUsage(provider, bin, workspace, googleRoot) {
+async function readUsage(provider, bin, workspace, googleRoot, account = null) {
+  const env = accountEnvironment(account);
   if (provider === 'gemini') {
-    if (isAntigravityACP(bin)) return googleQuota({ bin, googleRoot });
+    if (isAntigravityACP(bin)) return googleQuota({ bin, googleRoot, googleProfile: googleProfileRoot(account, googleRoot) });
+    if (account?.managed) return { available: false, reason: 'Added Google accounts need Codeshi’s Google connection.' };
     return { available: false, reason: 'Gemini CLI does not expose account quota metadata through this connection. Check your Google account for usage and reset times.' };
   }
   if (!bin) return { available: false, reason: 'Install the provider CLI first.' };
@@ -539,7 +567,7 @@ async function readUsage(provider, bin, workspace, googleRoot) {
     const { query } = await import('@anthropic-ai/claude-agent-sdk');
     const controller = new AbortController();
     async function* noPrompt() { await new Promise(resolve => controller.signal.addEventListener('abort', resolve, { once: true })); }
-    const stream = query({ prompt: noPrompt(), options: { cwd: workspace, pathToClaudeCodeExecutable: bin, settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, disallowedTools: ['mcp__*'], abortController: controller } });
+    const stream = query({ prompt: noPrompt(), options: { cwd: workspace, pathToClaudeCodeExecutable: bin, env, settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, disallowedTools: ['mcp__*'], abortController: controller } });
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
       // Claude Code only exposes plan usage through an experimental SDK call; treat its absence as "not reported".
@@ -547,10 +575,10 @@ async function readUsage(provider, bin, workspace, googleRoot) {
       if (typeof read !== 'function') return { available: false, reason: 'This Claude Code version does not report plan usage.' };
       const result = await read.call(stream, { skipBehaviors: true });
       const windows = result?.rate_limits_available ? claudeUsageWindows(result.rate_limits) : [];
-      return windows.length ? { available: true, plan: claudePlanName({ subscriptionType: result.subscription_type, ...readClaudeProfile() }), windows } : { available: false, reason: 'Plan usage is reported only for Claude subscription accounts.' };
+      return windows.length ? { available: true, plan: claudePlanName({ subscriptionType: result.subscription_type, ...readClaudeProfile({ env }) }), windows } : { available: false, reason: 'Plan usage is reported only for Claude subscription accounts.' };
     } finally { clearTimeout(timeout); controller.abort(); stream.close(); }
   }
-  const client = new CodexClient({ bin, cwd: workspace });
+  const client = new CodexClient({ bin, cwd: workspace, env });
   try {
     await client.initialize();
     const limits = (await client.request('account/rateLimits/read', {}, 5000)).rateLimits, windows = codexUsageWindows(limits);
@@ -603,7 +631,7 @@ export async function listModels(provider, options = {}) {
     const bin = options.bin || resolveBinary(provider);
     if (isAntigravityACP(bin)) {
       try {
-        const result = await sharedGoogleMetadata({ bin, googleRoot: options.googleRoot, refresh: options.refresh, clientFactory: options.clientFactory });
+        const result = await sharedGoogleMetadata({ bin, googleRoot: options.googleRoot, googleProfile: googleProfileRoot(options.account, options.googleRoot), refresh: options.refresh, clientFactory: options.clientFactory });
         if (Array.isArray(result?.models) && result.models.length > 0 && result.authenticated !== false) {
           return { ...result, models: result.models.filter(m => String(m.id || m.model || m.value || '').toLowerCase().startsWith('gemini')) };
         }
@@ -626,54 +654,67 @@ export async function listModels(provider, options = {}) {
     const { query } = await import('@anthropic-ai/claude-agent-sdk');
     const controller = new AbortController();
     async function* noPrompt() { await new Promise(resolve => controller.signal.addEventListener('abort', resolve, { once: true })); }
-    const stream = query({ prompt: noPrompt(), options: { cwd: options.workspace || os.homedir(), pathToClaudeCodeExecutable: options.bin || resolveBinary(provider), settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, disallowedTools: ['mcp__*'], abortController: controller } });
+    const stream = query({ prompt: noPrompt(), options: { cwd: options.workspace || os.homedir(), pathToClaudeCodeExecutable: options.bin || resolveBinary(provider), env: accountEnvironment(options.account), settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, disallowedTools: ['mcp__*'], abortController: controller } });
     const timeout = setTimeout(() => controller.abort(), 6000);
     try { const models = await stream.supportedModels(); return { models: models.map(model => ({ ...model, id: model.value, model: model.value })), source: 'provider', manualSelection: true }; }
     finally { clearTimeout(timeout); controller.abort(); stream.close(); }
   }
-  const client = new CodexClient({ bin: options.bin || resolveBinary(provider), cwd: options.workspace || os.homedir() });
+  const client = new CodexClient({ bin: options.bin || resolveBinary(provider), cwd: options.workspace || os.homedir(), env: accountEnvironment(options.account) });
   try { await client.initialize(); const result = await client.request('model/list', { limit: 100, includeHidden: false }); return { models: result.data, source: 'provider', nextCursor: result.nextCursor }; }
   finally { client.close(); }
 }
-export async function connectAccount(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, clientFactory } = {}) {
-  clearUsage(provider);
+// Sign-in through the agent's own flow, for one account. An added Claude account signs in to a Claude subscription only:
+// Claude Console's keyless sign-in is kept outside CLAUDE_CONFIG_DIR, so it couldn't be kept apart from other accounts.
+export async function connectAccount(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, clientFactory, account = null } = {}) {
+  clearUsage(provider, account?.accountId || 'existing');
+  const env = accountEnvironment(account), key = loginKey(provider, account);
   if (provider === 'gemini') {
     if (isAntigravityACP(bin)) {
       googleChecks.clear();
-      try { return await connectGoogle({ bin, googleRoot }, clientFactory); }
+      try { return await connectGoogle({ bin, googleRoot, googleProfile: googleProfileRoot(account, googleRoot) }, clientFactory); }
       catch (error) { throw error?.status ? error : Object.assign(error instanceof Error ? error : new Error(String(error)), { status: /timed? out/i.test(error?.message || '') || error?.category === 'timeout' ? 504 : 502 }); }
     }
+    if (account?.managed) throw Object.assign(new Error('Added Google accounts need Codeshi’s Google connection. Install it in Settings.'), { status: 409 });
     if (isAgy(bin)) return { started: false, nativeFlow: true, message: 'Sign in to Google using the Antigravity app or CLI (agy), then refresh status in Codeshi.' };
     return { started: false, nativeFlow: true, message: geminiSetup };
   }
   if (!bin) throw Object.assign(new Error('Install the provider CLI first.'), { status: 503 });
   if (provider === 'claude') {
-    const child = spawn(bin, ['auth', 'login'], { stdio: ['ignore', 'pipe', 'pipe'], cwd: workspace, shell: false });
-    const id = `claude:${child.pid}:${Date.now()}`;
-    const timer = setTimeout(() => { child.kill('SIGTERM'); logins.delete(id); }, 10 * 60 * 1000); timer.unref();
-    logins.set(id, { close() { clearTimeout(timer); child.kill('SIGTERM'); } });
-    child.on('close', () => { clearTimeout(timer); logins.delete(id); });
+    logins.get(key)?.close(); logins.delete(key);
+    const child = spawn(bin, ['auth', 'login', ...(account?.managed ? ['--claudeai'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], cwd: workspace, shell: false, env: withBinaryPath(bin, env) });
+    const timer = setTimeout(() => { child.kill('SIGTERM'); if (logins.get(key) === entry) logins.delete(key); }, 10 * 60 * 1000); timer.unref();
+    const entry = { close() { clearTimeout(timer); child.kill('SIGTERM'); } };
+    logins.set(key, entry);
+    child.on('close', () => { clearTimeout(timer); if (logins.get(key) === entry) logins.delete(key); });
     child.on('error', () => {}); child.stdout.resume(); child.stderr.resume();
-    return { started: true, nativeFlow: true, message: 'Claude Code started its own browser authentication flow. Complete sign-in there, then refresh status. All native authentication choices remain available in the installed CLI.' };
+    return { started: true, nativeFlow: true, message: account?.managed ? 'Claude Code started its own browser sign-in for a Claude subscription. Sign in there with the account you want here, then refresh status.' : 'Claude Code started its own browser authentication flow. Complete sign-in there, then refresh status. All native authentication choices remain available in the installed CLI.' };
   }
-  const client = new CodexClient({ bin, cwd: workspace }); await client.initialize();
+  // One Codex sign-in at a time: asking again for the same account shows the one that is open.
+  const open = [...logins.entries()].find(([name]) => name.startsWith('codex:'));
+  if (open && open[0] === key && open[1].login) return { ...open[1].login, message: 'Codex sign-in is already open. Finish it in your browser, then refresh status.' };
+  if (open) throw Object.assign(new Error('Another Codex sign-in is open. Finish it in your browser, or cancel it, then try again.'), { status: 409, category: 'account' });
+  const client = new CodexClient({ bin, cwd: workspace, env }); await client.initialize();
   try {
     const login = await client.request('account/login/start', { type: 'chatgpt' });
-    logins.set(login.loginId, client);
-    const timer = setTimeout(() => { client.close(); logins.delete(login.loginId); }, 10 * 60 * 1000); timer.unref();
-    client.on('message', message => { if (message.method === 'account/login/completed') { clearTimeout(timer); client.close(); logins.delete(login.loginId); } });
+    const timer = setTimeout(() => entry.close(), 10 * 60 * 1000); timer.unref();
+    const entry = { login, close() { clearTimeout(timer); client.close(); if (logins.get(key) === entry) logins.delete(key); } };
+    logins.set(key, entry);
+    client.on('message', message => { if (message.method === 'account/login/completed') entry.close(); });
+    client.on('closed', () => { clearTimeout(timer); if (logins.get(key) === entry) logins.delete(key); });
     return login;
   } catch (error) { client.close(); throw error; }
 }
-export async function disconnectAccount(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, clientFactory } = {}) {
-  clearUsage(provider);
+export async function disconnectAccount(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, clientFactory, account = null } = {}) {
+  clearUsage(provider, account?.accountId || 'existing');
+  cancelSignIn(provider, account?.accountId || 'existing');
+  const env = accountEnvironment(account);
   if (provider === 'gemini' && isAntigravityACP(bin)) {
     googleChecks.clear();
-    try { return await disconnectGoogle({ bin, googleRoot }, clientFactory); }
+    try { return await disconnectGoogle({ bin, googleRoot, googleProfile: googleProfileRoot(account, googleRoot) }, clientFactory); }
     catch (error) { throw error?.status ? error : Object.assign(error instanceof Error ? error : new Error(String(error)), { status: /timed? out/i.test(error?.message || '') || error?.category === 'timeout' ? 504 : 502 }); }
   }
   if (provider === 'gemini') throw Object.assign(new Error('Manage Google and Gemini authentication in the native Antigravity or Gemini CLI. Codeshi stores no credentials.'), { status: 400 });
   if (!bin) throw Object.assign(new Error('Install the provider CLI first.'), { status: 503 });
-  if (provider === 'claude') { const result = spawnSync(bin, ['auth', 'logout'], { cwd: workspace, encoding: 'utf8', timeout: 5000, shell: false }); if (result.status !== 0) throw new Error(result.stderr || 'Claude logout failed.'); return { disconnected: true }; }
-  const client = new CodexClient({ bin, cwd: workspace }); try { await client.initialize(); await client.request('account/logout'); return { disconnected: true }; } finally { client.close(); }
+  if (provider === 'claude') { const result = spawnSync(bin, ['auth', 'logout'], { cwd: workspace, encoding: 'utf8', timeout: 5000, shell: false, env: withBinaryPath(bin, env) }); if (result.status !== 0) throw new Error(result.stderr || 'Claude logout failed.'); return { disconnected: true }; }
+  const client = new CodexClient({ bin, cwd: workspace, env }); try { await client.initialize(); await client.request('account/logout'); return { disconnected: true }; } finally { client.close(); }
 }

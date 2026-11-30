@@ -134,7 +134,8 @@
     // A finished run states its duration in the action text.
     $('run-elapsed').textContent = running && Number.isFinite(elapsed) ? duration(elapsed) : '';
     $('run-progress').dataset.state = running ? state.streamConnected === false ? 'quiet' : phase === 'approval' ? 'approval' : quiet ? 'quiet' : 'active' : run.status === 'complete' ? 'complete' : 'quiet';
-    const agent = run.connection === 'local' ? 'Local · Ollama' : name(run.provider);
+    // With several accounts for the agent, the run names the one it is on (#186).
+    const agent = run.connection === 'local' ? 'Local · Ollama' : window.relayAccounts?.multiple(run.provider) ? window.relayAccounts.name(run.provider, run.accountId || run.account || 'existing') : name(run.provider);
 
     // One live line, the last step of the run's thread: what the agent is doing in a word, and for how long. The steps
     // above it say what it did, and the agent, model and effort head the thread, so this line repeats none of them.

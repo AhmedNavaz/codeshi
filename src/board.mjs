@@ -76,6 +76,12 @@ const labelList = value => {
 // Mermaid reads quotes and angle brackets in a label as its own syntax; these are its entity codes.
 const label = value => String(value).replace(/\s+/g, ' ').replace(/[#"<>]/g, char => ({ '#': '#35;', '"': '#quot;', '<': '#lt;', '>': '#gt;' })[char]);
 // Who wrote a comment, as the export names them.
+// Who did a card's run, for the export (#97): “Codex (gpt-6.1-sol), then Claude after a handoff”.
+const BECAUSE = { handoff: ' after a handoff', model: ' after a model switch', retry: ' on a retry', 'follow-up': ' for a follow-up', repair: ' for a repair' };
+export const workedBy = list => list.map((item, index) => {
+  const name = `${item.provider[0].toUpperCase()}${item.provider.slice(1)}${item.model ? ` (${item.model}${item.effort ? `, ${item.effort}` : ''})` : ''}`;
+  return index ? `then ${name}${BECAUSE[item.why] || ''}` : name;
+}).join(', ');
 const author = by => by?.kind === 'agent' ? [by.provider, by.model].filter(Boolean).join(' ') || 'An agent' : by?.kind === 'guest' ? `${by.name || 'A guest'} (guest)` : 'You';
 const clip = (value, limit) => { const line = String(value || '').trim(); return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line; };
 
@@ -187,8 +193,9 @@ export class Board {
     this.main.record(c, { type: 'board_card_update', id: card.id, changes: { ...changes, updatedAt: new Date().toISOString() } });
     // A card reaching Done counts toward the day's activity, and so does a group whose last open card it was.
     if (done) {
-      noteActivity('cards');
-      if (card.group && this.cards(c).filter(item => item.group === card.group && !item.draft).every(item => item.column === 'done')) noteActivity('groups');
+      const where = { workspace: this.main.workspaceId };
+      noteActivity('cards', 1, where);
+      if (card.group && this.cards(c).filter(item => item.group === card.group && !item.draft).every(item => item.column === 'done')) noteActivity('groups', 1, where);
     }
   }
   task(c, card) { return card.task ? (c.parallelTasks || []).find(task => task.id === card.task) || null : null; }
@@ -1289,7 +1296,7 @@ export class Board {
     let worker, savedId = null, job = null, watchedRun = null;
     try {
       const Worker = this.main.BrokerClass || this.main.constructor;
-      worker = new Worker({ workspace: this.main.workspace, workspaces: this.main.workspaces, workspaceFolders: this.main.workspaceFolders, bins: this.main.configuredBins, googleRoot: this.main.googleRoot, dataDir: path.join(directory, 'journal'), lane: true });
+      worker = new Worker({ workspace: this.main.workspace, workspaces: this.main.workspaces, workspaceFolders: this.main.workspaceFolders, bins: this.main.configuredBins, googleRoot: this.main.googleRoot, accounts: this.main.accounts, dataDir: path.join(directory, 'journal'), lane: true });
       const conversation = worker.get(worker.create().id), suggestId = randomUUID(), requestId = `${kind}-${suggestId}`;
       worker.budget.remainingSpend = () => this.main.budget.remainingSpend(c, suggestId);
       worker.updateContext(conversation, c.context);
@@ -1421,6 +1428,8 @@ export class Board {
         if (this.folders().length > 1 && folderName(this.folderOf(card) || this.folders()[0].id)) facts.push(`Works in: ${folderName(this.folderOf(card) || this.folders()[0].id)}`);
         const after = (card.dependsOn || []).map(id => all.find(item => item.id === id)?.title).filter(Boolean);
         if (after.length) facts.push(`Waits for: ${after.map(title => `“${title.replace(/\s+/g, ' ')}”`).join(', ')}`);
+        const ran = ['review', 'done'].includes(card.column) ? card.attempts?.at(-1) : null;
+        if (ran?.provider) facts.push(`Done by: ${workedBy(ran.by || [ran])}`);
         if (card.result?.tests && ['review', 'done'].includes(card.column)) facts.push(`Tests: ${card.result.tests}`);
         if (card.acceptedAt && card.column === 'done') facts.push(`Accepted: ${card.acceptedAt.slice(0, 10)}`);
         if (card.reason && card.column === 'ready') facts.push(`Note: ${card.reason}`);
@@ -2053,7 +2062,25 @@ export class Board {
     const copy = task.mode === 'worktree' && !ENDED.has(status) && !['lost', 'detached'].includes(status) ? ' Its copy is still in Tasks, to merge or discard.' : '';
     return { column: 'ready', order: this.lastOrder(c, 'ready') + 1, reason: why + copy, task: null, attempts: this.ended(card, task) };
   }
-  ended(card, task) { return (card.attempts || []).map(item => item.taskId === task.id ? { ...item, outcome: task.status, endedAt: task.endedAt || new Date().toISOString(), provider: task.provider, model: task.model ?? null, effort: task.effort ?? null } : item); }
+  ended(card, task) { const by = this.workers(task); return (card.attempts || []).map(item => item.taskId === task.id ? { ...item, outcome: task.status, endedAt: task.endedAt || new Date().toISOString(), provider: task.provider, model: task.model ?? null, effort: task.effort ?? null, ...(by ? { by } : {}) } : item); }
+  // Who did a card's work in its task, in order (#97): one entry each time the agent or model changed, and why. Saved with
+  // the run, so it's still there once the task's conversation is closed. Reviews and conflict resolving aren't the card's
+  // work, a context refresh on the same model isn't a change, and a run that didn't name its model keeps the one before.
+  // Only kept when more than one agent or model worked on it: otherwise the run's agent and model already say it.
+  workers(task) {
+    const runs = this.main.tasks.lanes.get(task.id)?.c?.runs;
+    if (!runs?.length) return null;
+    const kinds = new Map((task.laterRuns || []).filter(item => item.runId).map(item => [item.runId, item.kind])), out = [];
+    for (const run of runs) {
+      const kind = kinds.get(run.id);
+      if (!run.provider || run.review || run.relation === 'review' || kind === 'resolve' || kind === 'rereview') continue;
+      const last = out.at(-1);
+      if (last && last.provider === run.provider && (!run.model || !last.model || run.model === last.model)) { last.model ||= run.model || null; continue; }
+      const why = !last ? null : kind === 'repair' || kind === 'follow-up' ? kind : run.relation === 'retry' || run.retryOf ? 'retry' : run.relation === 'continuation' ? (last.provider === run.provider ? 'model' : 'handoff') : null;
+      out.push({ provider: run.provider, model: run.model || null, effort: run.effort ?? null, ...(why ? { why } : {}) });
+    }
+    return out.length > 1 ? out.slice(-8) : null;
+  }
   // What a finished card shows in Review: the agent's own summary, the files it changed and its test result.
   result(task, c = null, known = null) {
     const lane = this.main.tasks.lanes.get(task.id), conversation = lane?.c, run = conversation?.lastRun;
@@ -2110,9 +2137,11 @@ export class Board {
     const checkedCards = REVIEW_ROLES.includes(card.role) ? this.reviews.checked(c, card).map(other => ({ id: other.id, title: other.title, role: other.role || 'builder', column: other.column })) : null;
     const review = task?.review ? { status: task.review.status, verdict: task.review.verdict ?? null, round: task.review.round || 0, reason: task.review.reason || null, waiting: task.review.waiting || null, accepted: task.review.accepted === true, findings: (task.review.findings || []).map(item => ({ ...item, cardTitle: item.cardId ? this.cards(c).find(other => other.id === item.cardId)?.title || null : null })), repairs: this.reviews.reconcileRepairs(c, task.review.repairs || []), earlier: task.review.earlier?.length || 0, earlierFindings: (task.review.earlier || []).map(item => ({ ...item, cardTitle: item.cardId ? this.cards(c).find(other => other.id === item.cardId)?.title || null : null })), checked: checkedCards || [] } : null;
     const reviewer = REVIEW_ROLES.includes(card.role) && task ? (lane?.c?.activeRun?.provider || task.provider) : null;
+    // Each agent and model that has worked on it so far (#97), read from its open task, or as saved when the run ended.
+    const by = task ? this.workers(task) || card.attempts?.findLast(item => item.taskId === task.id)?.by || null : null;
     // The folder it runs in: the one chosen, or the one its files point to, which the page says it guessed.
     const folderId = this.folderOf(card), folderGuessed = Boolean(folderId && folderId !== card.folderId);
-    return { ...rest, folderId: folderId || null, ...(folderGuessed ? { folderGuessed } : {}), managed: this.managed(c, card), labels: card.labels || [], group: card.group || null, role: card.role || 'builder', artifact: card.artifact || null, check: card.check || null, files: card.files || [], tier: card.tier || 'standard', auto: card.auto === true, routingMode: card.routingMode || null, closed: card.closed === true, split: card.split === true, subtasks: card.subtasks || [], subtasksPaused: card.subtasksPaused === true, splitting: Boolean(card.splitting && task && card.splitting.taskId === task.id), draft: card.draft || null, ...(card.needsRecheck ? { needsRecheck: true, ...(card.invalidatedBy ? { invalidatedBy: card.invalidatedBy } : {}) } : {}), commentCount: comments?.length || 0, ...(waiting ? { agentComments: waiting } : {}), ...(checkedCards ? { checkedCards } : {}), ...(task ? { taskState: { id: task.id, status: task.status, reason: task.reason || null, held: Boolean(task.held), mode: task.mode || null, hasWorktree: Boolean(task.worktree) && !ENDED.has(task.status), ...(task.integration ? { integration: { files: task.integration.files ?? null, branch: task.integration.branch || null, at: task.integration.at || null, folder: task.folderName || null } } : {}), ...(Number.isInteger(task.copyFiles) ? { copyFiles: task.copyFiles } : {}), ...(task.resolve?.open ? { resolving: true } : {}), conversationId: task.conversationId || null, provider: lane?.c?.activeRun?.provider || task.provider, model: lane?.c?.activeRun?.model ?? task.model ?? null, effort: lane?.c?.activeRun?.effort ?? task.effort ?? null, approvals: lane?.broker.pendingCount() || 0, usage: this.main.tasks.usageOf?.(task, lane) || null, ...(check ? { tests: this.tests(task), testsReason: check.reason || null, testCommand: check.command || null, ...(check.unrunnable ? { testsUnrunnable: true } : {}), testOutput: check.outcome === 'failed' ? String(check.output || '').slice(-2000) : null } : {}), ...(check || review || planUpdate ? { holds: held } : {}), ...(planUpdate ? { planUpdate } : {}), ...(review ? { review } : {}), ...(reviewer && !this.reviews.independent(c, card, reviewer) ? { notIndependent: true } : {}), ...(task.repairOf ? { repairOf: { cardId: task.repairOf.cardId, title: this.cards(c).find(other => other.id === task.repairOf.cardId)?.title || null, running: LIVE.has(task.status) } } : {}) } } : {}) };
+    return { ...rest, folderId: folderId || null, ...(folderGuessed ? { folderGuessed } : {}), managed: this.managed(c, card), labels: card.labels || [], group: card.group || null, role: card.role || 'builder', artifact: card.artifact || null, check: card.check || null, files: card.files || [], tier: card.tier || 'standard', auto: card.auto === true, routingMode: card.routingMode || null, closed: card.closed === true, split: card.split === true, subtasks: card.subtasks || [], subtasksPaused: card.subtasksPaused === true, splitting: Boolean(card.splitting && task && card.splitting.taskId === task.id), draft: card.draft || null, ...(card.needsRecheck ? { needsRecheck: true, ...(card.invalidatedBy ? { invalidatedBy: card.invalidatedBy } : {}) } : {}), commentCount: comments?.length || 0, ...(waiting ? { agentComments: waiting } : {}), ...(checkedCards ? { checkedCards } : {}), ...(task ? { taskState: { id: task.id, status: task.status, reason: task.reason || null, held: Boolean(task.held), mode: task.mode || null, hasWorktree: Boolean(task.worktree) && !ENDED.has(task.status), ...(task.integration ? { integration: { files: task.integration.files ?? null, branch: task.integration.branch || null, at: task.integration.at || null, folder: task.folderName || null } } : {}), ...(Number.isInteger(task.copyFiles) ? { copyFiles: task.copyFiles } : {}), ...(task.resolve?.open ? { resolving: true } : {}), conversationId: task.conversationId || null, provider: lane?.c?.activeRun?.provider || task.provider, model: lane?.c?.activeRun?.model ?? task.model ?? null, effort: lane?.c?.activeRun?.effort ?? task.effort ?? null, ...(by ? { by } : {}), approvals: lane?.broker.pendingCount() || 0, usage: this.main.tasks.usageOf?.(task, lane) || null, ...(check ? { tests: this.tests(task), testsReason: check.reason || null, testCommand: check.command || null, ...(check.unrunnable ? { testsUnrunnable: true } : {}), testOutput: check.outcome === 'failed' ? String(check.output || '').slice(-2000) : null } : {}), ...(check || review || planUpdate ? { holds: held } : {}), ...(planUpdate ? { planUpdate } : {}), ...(review ? { review } : {}), ...(reviewer && !this.reviews.independent(c, card, reviewer) ? { notIndependent: true } : {}), ...(task.repairOf ? { repairOf: { cardId: task.repairOf.cardId, title: this.cards(c).find(other => other.id === task.repairOf.cardId)?.title || null, running: LIVE.has(task.status) } } : {}) } } : {}) };
   }
   list(c) { return [...this.cards(c)].sort((a, b) => COLUMNS.indexOf(a.column) - COLUMNS.indexOf(b.column) || a.order - b.order).map(card => this.public(c, card)); }
   // The Plan chat, once opened: its task, whether it is working, and its approvals waiting.

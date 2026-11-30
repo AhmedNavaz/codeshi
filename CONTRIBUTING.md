@@ -145,3 +145,13 @@ To release, move completed `## [Unreleased]` items into a new version section in
 Before tagging, compare the README and website with the release's user-facing features. Update their descriptions and refresh images when the interface changes; move shipped features out of their planned lists while keeping unfinished work clearly marked. The README should explain the current release without requiring a visit to the website.
 
 The in-app **What’s New** panel reads versioned entries from the bundled changelog. Move completed **Unreleased** entries into the matching release section before packaging; unreleased and newer-version entries are excluded from the panel.
+
+### Homebrew tap updates
+
+Homebrew reads `Casks/codeshi.rb` from [`AhmedNavaz/homebrew-codeshi`](https://github.com/AhmedNavaz/homebrew-codeshi), not the copy under `packaging/homebrew` in this repository. After each stable release, **Update the Homebrew cask** downloads both published Mac zips, verifies them against `SHA256SUMS.txt`, and commits the version and checksums to the tap. Pre-releases do not update the tap.
+
+Before releasing, create a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) with access to **only** `AhmedNavaz/homebrew-codeshi` and **Contents: Read and write**. Save it as `HOMEBREW_TAP_TOKEN` under **Settings → Secrets and variables → Actions → Repository secrets** in the [Codeshi repository](https://github.com/AhmedNavaz/codeshi/settings/secrets/actions). An environment secret, a variable, or a secret in the tap repository is not available to this job. Renew the token before its expiration.
+
+If the secret is missing, the Homebrew job fails with setup instructions; the GitHub release has already been published. After adding or renewing the token, re-run only **Update the Homebrew cask** from the **latest stable release's** Actions run. Do not rerun the whole release workflow to repair the tap, because its publish step attempts to create the existing release again. Do not rerun an older tag's Homebrew job, which would write that older version into the tap.
+
+To diagnose an old Homebrew version, compare the tap's `version` with [GitHub's latest release](https://github.com/AhmedNavaz/codeshi/releases/latest). If they match, refresh the local tap with `brew update` and upgrade with `brew upgrade --cask codeshi`. If they differ, inspect the latest stable release's Homebrew job and repair its token or reported failure first.

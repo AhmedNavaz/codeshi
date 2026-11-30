@@ -90,7 +90,7 @@ function realXterm(){
 }
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
 
-async function browser({existing=true,available=true,providers={},authenticated=true,billingSource='subscription',accountErrors=[],workbench=false,insights=false,historyUI=insights,empty=false,moreProjects=false,desktop=false,wide=false,stored={},usage=null,setup=false,updatesUI=setup,savedPreferences={},desktopControls=false,filesUI=false,searchUI=false,reviewsUI=false,automaticReviewUI=false,orchestrationUI=false,localUI=false,modelPickerUI=false,agentsUI=false,layoutUI=false,commandsUI=false,cliUI=false,terminalUI=false,tabsUI=commandsUI||terminalUI||cliUI,realTerminal=false,voiceUI=false,recapUI=false,previewUI=false,rewindUI=false,flowUI=false,experimentalUI=false,splitUI=false,questionsUI=false,alertsUI=false,githubUI=false,boardUI=false,clock=null,launch=null,update=null,theme=false,systemDark=true,locale=null,address=null,windows=null,lanesUI=false,lanesWidth=1400}={}){
+async function browser({existing=true,available=true,providers={},authenticated=true,billingSource='subscription',accountErrors=[],workbench=false,insights=false,historyUI=insights,empty=false,moreProjects=false,desktop=false,wide=false,stored={},usage=null,setup=false,updatesUI=setup,savedPreferences={},desktopControls=false,filesUI=false,searchUI=false,reviewsUI=false,automaticReviewUI=false,orchestrationUI=false,localUI=false,modelPickerUI=false,agentsUI=false,layoutUI=false,commandsUI=false,cliUI=false,terminalUI=false,tabsUI=commandsUI||terminalUI||cliUI,realTerminal=false,voiceUI=false,recapUI=false,previewUI=false,rewindUI=false,flowUI=false,experimentalUI=false,splitUI=false,questionsUI=false,alertsUI=false,githubUI=false,boardUI=false,clock=null,launch=null,update=null,theme=false,systemDark=true,locale=null,address=null,windows=null,lanesUI=false,lanesWidth=1400,accountsUI=false}={}){
   const document=documentFixture(),window=new Events(),storage=new Map(Object.entries(stored)),timers=new Map(),requests=[],handoffs=[],pickedFolders=[],updateAcknowledgements=[],externalLinks=[],copiedTexts=[];let timerId=0,intercept=null;
   let preferences=clone(savedPreferences),handoffPreferences={threshold:90,automatic:false};
   window.innerWidth=1280;window.innerHeight=800;
@@ -282,7 +282,7 @@ async function browser({existing=true,available=true,providers={},authenticated=
   // Workspaces in windows of their own (#203): windows.elsewhere lists those another window shows.
   if(windows)window.relayDesktop=Object.assign(window.relayDesktop||{},{claimWorkspace:async input=>{windowClaims.push(clone(input));return !input.initial&&windows.elsewhere?.includes(input.projectId)?{elsewhere:true}:{here:true};},workspacesElsewhere:async()=>[...(windows.elsewhere||[])],openWorkspaceWindow:async id=>{windowOpens.push(id);return {opened:true};},workspaceMenu:async(id,extra)=>{windowMenus.push([id,clone(extra||{})]);return windows.menu??null;},setLanes:ids=>{laneReports.push([...ids]);},onWindowsChanged:callback=>{windowListeners.push(callback);return ()=>{};}});
   if(previewUI)window.relayDesktop=Object.assign(window.relayDesktop||{},{openPreview:async input=>{previewOpens.push(clone(input));return true;},closePreviews:async input=>{previewCloses.push(clone(input));return input.urls.length;},onPreviewPick:callback=>{previewListeners.push(callback);return ()=>{};}});
-  vm.runInContext(fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),context,{filename:'public/app.js'});if(questionsUI)vm.runInContext(fs.readFileSync(new URL('../public/questions.js',import.meta.url),'utf8'),context,{filename:'public/questions.js'});if(workbench){vm.runInContext(fs.readFileSync(new URL('../public/settings.js',import.meta.url),'utf8'),context,{filename:'public/settings.js'});vm.runInContext(fs.readFileSync(new URL('../public/workbench.js',import.meta.url),'utf8'),context,{filename:'public/workbench.js'});}
+  vm.runInContext(fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),context,{filename:'public/app.js'});if(accountsUI)vm.runInContext(fs.readFileSync(new URL('../public/accounts.js',import.meta.url),'utf8'),context,{filename:'public/accounts.js'});if(questionsUI)vm.runInContext(fs.readFileSync(new URL('../public/questions.js',import.meta.url),'utf8'),context,{filename:'public/questions.js'});if(workbench){vm.runInContext(fs.readFileSync(new URL('../public/settings.js',import.meta.url),'utf8'),context,{filename:'public/settings.js'});vm.runInContext(fs.readFileSync(new URL('../public/workbench.js',import.meta.url),'utf8'),context,{filename:'public/workbench.js'});}
   if(tabsUI||commandsUI)for(const name of ['main-tabs','sidebar-tools'])vm.runInContext(fs.readFileSync(new URL(`../public/${name}.js`,import.meta.url),'utf8'),context,{filename:`public/${name}.js`});
   if(insights)vm.runInContext(fs.readFileSync(new URL('../public/insights.js',import.meta.url),'utf8'),context,{filename:'public/insights.js'});
   if(modelPickerUI)vm.runInContext(fs.readFileSync(new URL('../public/model-picker.js',import.meta.url),'utf8'),context,{filename:'public/model-picker.js'});
@@ -322,6 +322,7 @@ async function browser({existing=true,available=true,providers={},authenticated=
     if(realTerminal){const xterm=realXterm();window.Terminal=class extends xterm.Terminal{constructor(options){super(options);terminals.push(this);}open(host){this.host=host;}};window.WebLinksAddon=xterm.WebLinksAddon;}
     else window.Terminal=class{constructor(options){this.options=options;this.written='';this.cols=80;this.rows=24;this.focused=0;terminals.push(this);}loadAddon(){}open(host){this.host=host;}onData(fn){this.type=fn;}onResize(fn){this.resized=fn;}write(data){this.written+=data;}reset(){this.written='';}focus(){this.focused++;}dispose(){this.disposed=true;}};
     window.FitAddon={FitAddon:class{activate(){}dispose(){}fit(){}}};
+    vm.runInContext(fs.readFileSync(new URL('../public/terminal-links.js',import.meta.url),'utf8'),context,{filename:'public/terminal-links.js'});
     if(terminalUI)vm.runInContext(fs.readFileSync(new URL('../public/terminal.js',import.meta.url),'utf8'),context,{filename:'public/terminal.js'});
     if(cliUI)vm.runInContext(fs.readFileSync(new URL('../public/cli-tab.js',import.meta.url),'utf8'),context,{filename:'public/cli-tab.js'});
   }
@@ -543,6 +544,41 @@ test('Settings shows every connection at once, with progress on the card being r
   assert.match(text('codex'),/Checking…/);assert.match(text('claude'),/Connected/,'A slow Codex check does not hide Claude.');assert.doesNotMatch(text('claude'),/Checking…/);
   assert.equal(ui.$('settings').getAttribute('aria-busy'),null,'The dialog stays usable while the check runs.');
   held.resolve();await flush();assert.match(text('codex'),/Connected/);assert.doesNotMatch(text('codex'),/Checking…/);
+});
+
+test('Settings lists an agent’s added accounts under it, and the message goes with the account chosen in the model menu (#186)',async()=>{
+  const one=provider=>({default:'existing',accounts:[{id:'existing',provider,label:null,managed:false,enabled:true,default:true,revision:1,name:{codex:'Codex',claude:'Claude',gemini:'Gemini'}[provider]}]});
+  const work='a0123456789abcdef';
+  let view={codex:{default:'existing',accounts:[...one('codex').accounts,{id:work,provider:'codex',label:'Work',managed:true,enabled:true,default:false,revision:2,name:'Codex · Work'}]},claude:one('claude'),gemini:one('gemini')};
+  const ui=await browser({workbench:true,modelPickerUI:true,accountsUI:true}),posts=[],sent=[];
+  ui.setIntercept((request,next)=>{
+    if(request.path==='/api/accounts')return response({providers:view});
+    if(request.path===`/api/accounts/codex/${work}`&&request.method==='POST'){posts.push(request.body);view={...view,codex:{default:work,accounts:view.codex.accounts.map(entry=>({...entry,default:entry.id===work}))}};return response({providers:view});}
+    if(request.path==='/api/providers/codex/account'&&request.params.account===work)return accountReply(true,{planType:'pro',account:work});
+    if(request.path==='/api/providers/codex/usage'&&request.params.account===work)return response({available:true,windows:[{id:'primary',label:'5-hour',usedPercent:12}]});
+    if(request.path.endsWith('/messages'))sent.push(request.body);
+    return next();
+  });
+  await ui.window.relayAccounts.refresh({force:true});await flush();
+  await ui.window.relaySettings.open('accounts');await flush();
+  const rows=()=>ui.document.querySelectorAll('.settings-account').filter(row=>row.dataset.provider==='codex');
+  assert.deepEqual(rows().map(row=>row.dataset.account),['existing',work],'An added account sits right under its agent.');
+  assert.match(rows()[0].textContent,/Codex · This computer’s sign-in/);assert.match(rows()[0].textContent,/Used for new tasks/);
+  assert.match(rows()[1].textContent,/Codex · Work/);assert.match(rows()[1].textContent,/Connected/);assert.match(rows()[1].textContent,/5-hour: 12% used/);
+  assert.doesNotMatch(rows()[1].textContent,/accounts\/codex/,'No profile folder is shown.');
+  assert.equal(ui.document.querySelectorAll('.settings-account').filter(row=>row.dataset.provider==='claude').length,1,'An agent with one account shows one row, as before.');
+  rows()[1].querySelectorAll('button').find(button=>button.textContent==='Use for new tasks').click();await flush();
+  assert.deepEqual(posts,[{default:true}]);assert.match(rows()[1].textContent,/Used for new tasks/);
+  ui.window.relaySettings.close();await flush();
+  // The model menu lists the agent's accounts under its models; the message goes with the one chosen.
+  ui.$('model-picker-button').click();await flush();
+  const choices=()=>ui.$('picker-models').querySelectorAll('.account-choice');
+  assert.deepEqual(choices().map(row=>row.querySelector('.picker-row-name').textContent),['This computer’s sign-in','Work'],'The agent heads the section, so each row names only the account.');
+  assert.equal(choices().find(row=>row.getAttribute('aria-selected')==='true').textContent.includes('Work'),true,'The account new tasks use is selected first.');
+  choices()[0].click();await flush();
+  assert.equal(ui.$('picked-agent').textContent,'Codex');
+  ui.$('message-input').value='Use the account on this computer';ui.fire('composer','submit');await flush();
+  assert.equal(sent.at(-1).account,'existing');
 });
 
 test('Settings retries a connection that has not been checked successfully yet',async()=>{
@@ -3473,6 +3509,29 @@ test('after a usage limit the task can wait for a reset without raising access, 
   assert.equal(ui.$('resume-waiting').hidden, true); assert.equal(ui.$('continuation').hidden, false);
 });
 
+test('after a model’s own limit, Continue suggests another model of the same agent, and a switch within the agent names both models (#198)', async () => {
+  const ui = await browser({ insights: true, modelPickerUI: true }), conversation = ui.canonical.get('project-one');
+  conversation.status = 'incomplete'; conversation.lastRun = { id: 'run-sol', provider: 'codex', model: 'gpt-6.1-sol', errorCategory: 'quota' };
+  conversation.limitSuggestion = { runId: 'run-sol', provider: 'codex', model: 'gpt-6.1-terra', modelName: 'GPT-6.1 Terra', effort: null, billingSource: 'subscription', from: { model: 'gpt-6.1-sol', modelName: 'GPT-6.1 Sol' } };
+  await ui.window.relayUI.refresh(); await flush();
+  assert.match(ui.$('continue-button').textContent, /^Continue with Codex · GPT-6\.1 Terra/, 'The same agent first, on the model with room.');
+  assert.equal(ui.$('continuation-text').textContent, 'GPT-6.1 Sol reached its usage limit. GPT-6.1 Terra still has room.');
+  ui.$('continue-button').click(); await flush(); await flush(); await flush();
+  const continued = ui.requests.filter(request => request.path.endsWith('/continue'));
+  assert.equal(continued.length, 1); assert.equal(continued[0].body.provider, 'codex'); assert.equal(continued[0].body.model, 'gpt-6.1-terra', 'Continue runs on the suggested model.');
+  // A suggestion for an earlier run is not this one's.
+  conversation.lastRun = { id: 'run-other', provider: 'codex', errorCategory: 'quota' }; conversation.status = 'incomplete';
+  await ui.window.relayUI.refresh(); await flush();
+  assert.doesNotMatch(ui.$('continue-button').textContent, /Terra/);
+
+  conversation.status = 'running'; conversation.activeRun = { id: 'run-two', provider: 'codex' };
+  conversation.handoffOffer = { id: 'within', runId: 'run-two', from: { provider: 'codex', model: 'gpt-6.1-sol', modelName: 'GPT-6.1 Sol', usedPercent: 99, window: 'Weekly · Sol' }, to: { provider: 'codex', model: 'gpt-6.1-terra', modelName: 'GPT-6.1 Terra', mode: 'edit', approvalPolicy: 'ask', billingSource: 'subscription', usedPercent: 20, quota: 'ok' }, task: 'Build the feature', queue: null };
+  await ui.window.relayUI.refresh(); await flush();
+  assert.equal(ui.$('handoff-title').textContent, 'GPT-6.1 Sol has used 99% of its Weekly · Sol limit.', 'The model is named, not only the agent.');
+  assert.match(ui.$('handoff-detail').textContent, /^Switch to GPT-6\.1 Terra \(subscription\), another Codex model with room, to continue “Build the feature”\. Can edit files/);
+  assert.equal(ui.$('handoff-accept').textContent, 'Switch model');
+});
+
 test('after a usage limit any agent and model can continue the task, including the one that stopped', async () => {
   const ui = await browser({ insights: true, modelPickerUI: true }), conversation = ui.canonical.get('project-one');
   conversation.status = 'incomplete'; conversation.lastRun = { provider: 'codex', errorCategory: 'quota' };
@@ -4305,12 +4364,16 @@ test('the terminal opens shells as main tabs named after their folders, splits a
 });
 
 // A shell in the real xterm.js: a test prints to it, finds the links a pointer over a row would find (addresses the web
-// links addon spots, and links a program marked up itself with OSC 8), and clicks them as xterm does.
-async function realShell(options = {}) {
-  const ui = await browser({ terminalUI: true, realTerminal: true, ...options }), inputs = [], sessions = [];
+// links addon spots, and links a program marked up itself with OSC 8), and clicks them as xterm does: with Ctrl held
+// unless it says otherwise, which opens a link at once (#161). files stands in for the server's answers about printed
+// paths: each path the workspace has, and where.
+async function realShell({ files = {}, intercept = null, ...options } = {}) {
+  const ui = await browser({ terminalUI: true, realTerminal: true, ...options }), inputs = [], sessions = [], asked = [];
   ui.setIntercept((request, next) => {
+    if (intercept) { const answer = intercept(request); if (answer) return answer; }
     if (!request.path.startsWith('/api/terminal')) return next();
     if (request.path === '/api/terminal') return response({ sessions: clone(sessions), shell: 'zsh' });
+    if (request.path === '/api/terminal/paths') { asked.push(clone(request.body)); return response({ paths: request.body.paths.map(path => files[path] || null) }); }
     if (request.path === '/api/terminal/input') inputs.push(request.body.data);
     if (request.path === '/api/terminal/start') { const started = { id: 'shell-1', projectId: 'project-one', folderId: 'frontend', folderName: 'Frontend', cwd: '/workspace/example/frontend', shell: '/bin/zsh', status: 'running', exitCode: null, signal: null, error: null, startedAt: '2026-11-06T00:00:00.000Z', endedAt: null, cols: request.body.cols, rows: request.body.rows, tabId: 'shell-1', pane: 0, split: null, order: 1 }; sessions.push(started); return response(started, 201); }
     return response({ written: 1 });
@@ -4322,12 +4385,15 @@ async function realShell(options = {}) {
   const row = text => { const buffer = term.buffer.active; for (let y = 0; y < buffer.length; y++) if (buffer.getLine(y).translateToString(true).includes(text)) return y + 1; throw new Error(`Nothing printed ${text}`); };
   // xterm asks each of its link providers about the row under the pointer; rows count from 1.
   const links = (text, below = 0) => [...term._core._linkProviderService.linkProviders].flatMap(provider => { let found = []; provider.provideLinks(row(text) + below, list => { found = list || []; }); return found; });
-  const click = async (link, button = 0) => { link.activate(new UIEvent('mouseup', { button }), link.text); await flush(); };
+  // File paths are checked with the server first, so their links come a moment later.
+  const later = async (text, below = 0) => { const lists = await Promise.all([...term._core._linkProviderService.linkProviders].map(provider => new Promise(resolve => provider.provideLinks(row(text) + below, list => resolve(list || []))))); await flush(); return lists.flat(); };
+  const click = async (link, button = 0, keys = { ctrlKey: true }) => { link.activate(new UIEvent('mouseup', { button, clientX: 120, clientY: 200, ...keys }), link.text); await flush(); };
   const notice = () => { const node = ui.$('tab-primary').querySelector('.terminal-message') || ui.$('terminal-message'); return !node || node.hidden ? '' : node.textContent; };
-  return { ui, term, inputs, print, row, links, click, notice };
+  const menu = ui.$('terminal-link-menu'), items = () => menu.querySelectorAll('.terminal-link-item').map(item => [item.dataset.action, item.textContent]);
+  return { ui, term, inputs, asked, print, row, links, later, click, notice, menu, items };
 }
 
-test('links in the terminal open in the browser through the desktop app, also when they wrap or a program marks them up, and one that can’t open says why', async () => {
+test('links in the terminal open in the browser at once with Ctrl-click, also when they wrap or a program marks them up, and one that can’t open says why', async () => {
   const { ui, term, inputs, print, row, links, click, notice } = await realShell({ desktop: true });
   const refused = 'That link didn’t open. The terminal opens HTTPS links, and HTTP links to localhost, without a name or password.';
   await print('  VITE v7.1.0  ready in 312 ms\r\n\r\n  Local:   http://localhost:5173/\r\n');
@@ -4362,7 +4428,11 @@ test('links in the terminal open in the browser through the desktop app, also wh
   await print('Docs: http://example.com/docs or https://ahmed@github.com/AhmedNavaz or \x1b]8;;https://:secret@github.com/AhmedNavaz\x1b\\the repository\x1b]8;;\x1b\\\r\n');
   const [secret, plain, named] = links('Docs:');
   assert.deepEqual([secret.text, plain.text, named.text], ['https://:secret@github.com/AhmedNavaz', 'http://example.com/docs', 'https://ahmed@github.com/AhmedNavaz']);
-  for (const [link, why] of [[hosts, 'A file link stays closed.'], [plain, 'So does plain HTTP to another computer.'], [named, 'And an address with a name in it.'], [secret, 'Or a password.']]) {
+  // A file link to a file outside the workspace's folders stays closed too (#161).
+  await click(hosts);
+  assert.equal(notice(), 'That file isn’t in this workspace’s folders, so it stays closed.');
+  await click(local);
+  for (const [link, why] of [[plain, 'Plain HTTP to another computer stays closed.'], [named, 'So does an address with a name in it.'], [secret, 'Or a password.']]) {
     const opened = ui.externalLinks.length;
     await click(link);
     assert.deepEqual([notice(), ui.externalLinks.length], [refused, opened], why);
@@ -4452,6 +4522,115 @@ test('in a web browser, a link in the terminal opens in a new tab, under the sam
     await click(found[0]);
     assert.equal(notice(), '');
   }
+});
+
+test('a click on a terminal link opens a menu with the whole address, Copy, your browser and, for a local address, Codeshi’s preview; Escape, a click elsewhere or scrolling closes it (#161)', async () => {
+  const { ui, term, print, links, click, menu, items, notice } = await realShell({ desktop: true, previewUI: true });
+  const plain = {}, activeAction = () => ui.document.activeElement?.dataset?.action, key = name => menu.dispatchEvent(new UIEvent('keydown', { key: name }));
+  await print('  Local:   http://localhost:5173/\r\n  Docs:    https://vite.dev/guide/\r\n');
+  const [local] = links('Local:'), [docs] = links('Docs:');
+  await click(local, 0, plain);
+  assert.deepEqual([menu.hidden, ui.$('terminal-link-target').textContent, menu.getAttribute('aria-label')], [false, 'http://localhost:5173/', 'Link']);
+  assert.deepEqual(items(), [['copy', ''], ['browser', 'Open in your browserCtrl+click'], ['preview', 'Open in Codeshi’s previewCtrl+Shift+click']]);
+  assert.deepEqual([ui.externalLinks, ui.previewOpens], [[], []], 'Nothing opens until an item is chosen.');
+  // It opens on its first choice and moves with the arrow keys, round to Copy beside the address.
+  assert.equal(activeAction(), 'browser');
+  key('ArrowDown'); assert.equal(activeAction(), 'preview');
+  key('ArrowDown'); assert.equal(activeAction(), 'copy');
+  key('End'); assert.equal(activeAction(), 'preview');
+  ui.document.activeElement.click(); await flush();
+  assert.deepEqual([menu.hidden, ui.previewOpens], [true, [{ projectId: 'project-one', url: 'http://localhost:5173/' }]]);
+  // Copy takes the whole address.
+  await click(local, 0, plain);
+  menu.querySelector('.terminal-link-copy').click(); await flush();
+  assert.deepEqual([menu.hidden, ui.copiedTexts.at(-1)], [true, 'http://localhost:5173/']);
+  // Escape, a click elsewhere or scrolling closes it, and nothing opens.
+  await click(local, 0, plain); key('Escape');
+  assert.equal(menu.hidden, true);
+  await click(local, 0, plain); ui.document.dispatchEvent(new UIEvent('mousedown', { target: ui.$('message-input') }));
+  assert.equal(menu.hidden, true);
+  await click(local, 0, plain); ui.document.dispatchEvent(new UIEvent('wheel', { target: term.host }));
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(ui.externalLinks, []);
+  // Another computer's address has no preview, and the shortcut for it shows the menu rather than doing nothing.
+  await click(docs, 0, plain);
+  assert.deepEqual(items().map(([action]) => action), ['copy', 'browser']);
+  await click(docs, 0, { ctrlKey: true, shiftKey: true });
+  assert.equal(menu.hidden, false);
+  key('Escape');
+  // The shortcuts skip the menu: Ctrl-click opens the browser, Ctrl+Shift-click the preview.
+  await click(local, 0, { ctrlKey: true, shiftKey: true });
+  await click(docs);
+  assert.deepEqual([menu.hidden, ui.previewOpens.length, ui.externalLinks], [true, 2, ['https://vite.dev/guide/']]);
+  // A right-click still does what it did, and the rules for which links open are unchanged.
+  await click(local, 2, plain);
+  assert.equal(menu.hidden, true);
+  await print('See http://example.com/\r\n');
+  await click(links('See')[0], 0, plain);
+  assert.deepEqual([menu.hidden, notice()], [true, 'That link didn’t open. The terminal opens HTTPS links, and HTTP links to localhost, without a name or password.']);
+});
+
+test('file paths a command prints open from the same menu: in Codeshi at their line, in Finder, or copied, and only files in the workspace are links (#161)', async () => {
+  const lines = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n'), previews = [], revealed = [];
+  const frontend = { folderId: 'frontend', folderName: 'Frontend', relative: 'src/app.js', absolute: '/workspace/example/frontend/src/app.js' };
+  const files = { 'src/app.js': frontend, '/workspace/example/frontend/src/app.js': frontend, '/workspace/example/backend/lib/db.ts': { folderId: 'backend', folderName: 'Backend', relative: 'lib/db.ts', absolute: '/workspace/example/backend/lib/db.ts' } };
+  const intercept = request => request.path === '/api/files/preview' ? (previews.push(clone(request.params)), response({ name: request.params.path.split('/').pop(), kind: 'text', mime: 'text/plain', bytes: lines.length, text: lines })) : null;
+  const { ui, print, later, click, menu, items, asked } = await realShell({ desktop: true, files, intercept });
+  ui.window.relayDesktop.revealFile = async input => { revealed.push(clone(input)); return true; };
+  await print('FAIL  src/app.js:42:7 expected 1, got 2\r\n/workspace/example/backend/lib/db.ts(3,5): error TS2322\r\n    at file:///workspace/example/frontend/src/app.js:10:3\r\nsee missing.js:1 and/or v1.2.3 http://localhost:5173/\r\n');
+  const [failure] = await later('FAIL'), [typed] = await later('error TS2322'), [traced] = await later('at file:'), others = await later('see missing');
+  assert.deepEqual([failure.text, typed.text, traced.text], ['src/app.js:42:7', '/workspace/example/backend/lib/db.ts(3,5)', 'file:///workspace/example/frontend/src/app.js:10:3']);
+  assert.deepEqual(others.map(link => link.text), ['http://localhost:5173/'], 'A path that isn’t a file of the workspace stays plain text.');
+  assert.deepEqual(asked.map(body => body.paths), [['src/app.js'], ['/workspace/example/backend/lib/db.ts'], ['/workspace/example/frontend/src/app.js'], ['missing.js', 'and/or']]);
+  assert(asked.every(body => body.id === 'shell-1'));
+  // The answers are kept a moment, so pointing along the output again doesn't ask again.
+  await later('FAIL');
+  assert.equal(asked.length, 4);
+  // A plain click shows the menu with the full path and its line.
+  await click(failure, 0, {});
+  assert.deepEqual([menu.hidden, ui.$('terminal-link-target').textContent, menu.getAttribute('aria-label')], [false, '/workspace/example/frontend/src/app.js:42:7', 'File']);
+  assert.deepEqual(items(), [['codeshi', 'Open in CodeshiCtrl+click'], ['reveal', 'Show in FolderCtrl+Shift+click'], ['copy-path', 'Copy path']]);
+  menu.querySelectorAll('.terminal-link-item')[0].click(); await flush();
+  assert.deepEqual(previews, [{ folderId: 'frontend', path: 'src/app.js', projectId: 'project-one' }], 'The folder’s own file, never a task’s copy.');
+  assert.equal(ui.$('file-preview').hidden, false);
+  assert.deepEqual(ui.$('file-preview-content').querySelectorAll('.review-line').map(row => row.textContent), ['42line 42']);
+  await click(failure, 0, {});
+  menu.querySelectorAll('.terminal-link-item')[2].click(); await flush();
+  assert.equal(ui.copiedTexts.at(-1), '/workspace/example/frontend/src/app.js');
+  // The shortcuts skip the menu.
+  await click(typed, 0, { ctrlKey: true, shiftKey: true });
+  assert.deepEqual([menu.hidden, revealed], [true, [{ projectId: 'project-one', folderId: 'backend', relative: 'lib/db.ts' }]]);
+  await click(traced);
+  assert.deepEqual(previews.at(-1), { folderId: 'frontend', path: 'src/app.js', projectId: 'project-one' });
+  // A program's own file link (OSC 8) to a workspace file opens the same way.
+  await print('Open \x1b]8;;file:///workspace/example/backend/lib/db.ts\x1b\\the database file\x1b]8;;\x1b\\\r\n');
+  const marked = (await later('the database file')).find(link => link.text.startsWith('file:'));
+  await click(marked, 0, {});
+  assert.deepEqual([menu.hidden, ui.$('terminal-link-target').textContent], [false, '/workspace/example/backend/lib/db.ts']);
+});
+
+test('Settings can make a plain click open a terminal link or file at once, and in a web browser the menu offers only what a browser can do (#161)', async () => {
+  const files = { 'src/app.js': { folderId: 'frontend', folderName: 'Frontend', relative: 'src/app.js', absolute: '/workspace/example/frontend/src/app.js' } };
+  const intercept = request => request.path === '/api/files/preview' ? response({ name: 'app.js', kind: 'text', mime: 'text/plain', bytes: 3, text: 'one' }) : null;
+  const { ui, print, links, later, click, menu, items } = await realShell({ files, intercept, workbench: true });
+  const tabs = []; ui.window.open = (...args) => { tabs.push(args); return null; };
+  await print('Local: http://localhost:5173/ and src/app.js:1\r\n');
+  const [local] = links('Local:'), [file] = (await later('Local:')).filter(link => !link.text.startsWith('http'));
+  await click(local, 0, {});
+  assert.deepEqual(items(), [['copy', ''], ['browser', 'Open in a new tabCtrl+click']], 'No preview in a web browser.');
+  await click(file, 0, {});
+  assert.deepEqual(items(), [['codeshi', 'Open in CodeshiCtrl+click'], ['copy-path', 'Copy path']], 'No Finder either.');
+  ui.document.dispatchEvent(new UIEvent('mousedown', { target: ui.$('message-input') }));
+  // Settings › General › Terminal: a plain click does the first item, as clicks did before.
+  await ui.window.relaySettings.open('general'); await flush();
+  const select = ui.$('settings-terminal-click');
+  assert.equal(select.value, 'menu');
+  select.value = 'open'; select.dispatchEvent(new UIEvent('change'));
+  assert.equal(ui.storage.get('codeshi:terminal-click'), 'open');
+  await click(local, 0, {});
+  assert.deepEqual([menu.hidden, tabs], [true, [['http://localhost:5173/', '_blank', 'noopener,noreferrer']]]);
+  await click(file, 0, {});
+  assert.deepEqual([menu.hidden, ui.$('file-preview').hidden], [true, false]);
 });
 
 test('voice input fills the message box as you speak, Esc cancels it, and a run started by voice is summarized aloud', async () => {
@@ -4818,17 +4997,52 @@ test('a message whose run changed files offers Undo beside Copy with Undo change
   assert.equal(undoButton().disabled, true);
 });
 
-test('Timeline lists saved points, previews a restore, and closes it when switching to a parallel task', async () => {
+test('a task’s own message offers Undo, which previews and applies in that task, and says why its copy can’t go back further (#88)', async () => {
+  const ui = await browser({ rewindUI: true }), runId = '44444444-4444-4444-8444-444444444444', taskId = 'eeeeeeee-0000-4000-8000-000000000005';
+  const chat = ui.canonical.get('project-one'), moved = 'The task’s copy took in newer files from your folder since this checkpoint. Undo one message’s changes instead.';
+  const task = { id: taskId, title: 'Fix the tray', folderName: 'web', folderId: 'f', status: 'complete', mode: 'worktree', approvals: 0, conversationId: 'lane-e', hasWorktree: true };
+  const lane = () => ({ ...clone(chat), id: 'lane-e', status: 'complete', activeRun: null, lastRun: { id: runId, provider: 'codex', status: 'complete' }, cursor: 2, task, parallelTasks: [task],
+    checkpoints: { [runId]: { files: 2, beforeReason: moved } },
+    messages: [{ id: 'tu1', role: 'user', text: 'Fix the tray', runId, provider: 'codex', seq: 1 }, { id: 'ta1', role: 'assistant', text: 'Fixed.', runId, provider: 'codex', status: 'complete', seq: 2 }] });
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/conversation' && request.params.task === taskId) return response(lane());
+    if (request.path === '/api/checkpoints/preview') return response({ target: request.body.target, runId, provider: 'codex', prompt: 'Fix the tray', digest: 'task-digest', unchanged: 0, files: [{ folderId: 'f', folder: 'web', path: 'tray.js', action: 'restore', diff: '@@ -1 +1 @@\n-new\n+old' }] });
+    if (request.path === '/api/checkpoints/apply') return response({ id: 'undo-1', counts: { restore: 1 }, left: [] });
+    return next();
+  });
+  await ui.window.relayUI.setTask(taskId); await flush();
+  const undo = () => ui.$('message-tu1')?.querySelector('.message-undo');
+  assert.ok(undo(), 'The task’s message has Undo beside Copy.');
+  undo().click(); await flush();
+  assert.equal(ui.$('message-undo-remove').disabled, true, 'Its copy moved past the point before the message.');
+  assert.equal(ui.$('message-undo-remove').title, moved);
+  assert.equal(ui.$('message-undo-changes').disabled, false, 'Its own changes can still come out.');
+  ui.$('message-undo-changes').click(); await flush();
+  const preview = ui.requests.filter(request => request.path === '/api/checkpoints/preview').at(-1);
+  assert.deepEqual([preview.params.task, preview.body], [taskId, { target: { kind: 'run', id: runId } }]);
+  assert.equal(ui.$('rewind-title').textContent, 'Undo Codex’s changes?');
+  ui.$('confirm-rewind').click(); await flush();
+  const apply = ui.requests.filter(request => request.path === '/api/checkpoints/apply').at(-1);
+  assert.deepEqual([apply.params.task, apply.body], [taskId, { target: { kind: 'run', id: runId }, digest: 'task-digest' }]);
+  assert.equal(ui.$('rewind-dialog').open, false);
+});
+
+test('Timeline lists saved points, previews a restore, and switches to a parallel task’s own checkpoints (#88)', async () => {
   const ui = await browser({ insights: true, agentsUI: true, rewindUI: true, moreProjects: true });
   const id = '11111111-1111-4111-8111-111111111111', target = { kind: 'checkpoint', id, phase: 'after' };
+  const taskRun = '33333333-3333-4333-8333-333333333333', taskTarget = { kind: 'checkpoint', id: taskRun, phase: 'before' };
   const conversation = ui.canonical.get('project-one');
   const entry = { id, kind: 'run', provider: 'claude', prompt: 'Add the promo field', at: '2026-11-06T08:00:00Z', status: 'complete', files: 1,
     checkpoints: [{ target: { ...target, phase: 'before' }, available: false, reason: 'Not every folder was saved.' }, { target, available: true }] };
+  // A task's run: the point before it is from before its copy took in newer files, so only after can be restored.
+  const taskEntry = { id: taskRun, kind: 'run', provider: 'codex', prompt: 'Fix the tray', at: '2026-11-06T09:00:00Z', status: 'complete', files: 2,
+    checkpoints: [{ target: taskTarget, available: false, reason: 'The task’s copy took in newer files from your folder since this checkpoint. Undo one message’s changes instead.' }, { target: { ...taskTarget, phase: 'after' }, available: true }] };
   let applied = 0;
+  const applies = [];
   ui.setIntercept((request, next) => {
-    if (request.path === '/api/checkpoints') return response({ entries: [entry] });
-    if (request.path === '/api/checkpoints/preview') return response({ target, digest: 'restore-digest', provider: 'claude', prompt: entry.prompt, files: [{ folderId: 'frontend', folder: 'Frontend', path: 'promo.js', action: 'restore', diff: '@@ -1 +1 @@\n-later edit\n+checkpoint' }] });
-    if (request.path === '/api/checkpoints/apply') { applied++; assert.deepEqual(request.body, { target, digest: 'restore-digest' }); return response({ id: 'restore' }); }
+    if (request.path === '/api/checkpoints') return response({ entries: request.params.task === 'parallel' ? [taskEntry] : [entry] });
+    if (request.path === '/api/checkpoints/preview') return response({ target: request.body.target, digest: request.params.task ? 'task-digest' : 'restore-digest', provider: 'claude', prompt: entry.prompt, files: [{ folderId: 'frontend', folder: 'Frontend', path: 'promo.js', action: 'restore', diff: '@@ -1 +1 @@\n-later edit\n+checkpoint' }] });
+    if (request.path === '/api/checkpoints/apply') { applied++; applies.push({ task: request.params.task || null, body: clone(request.body) }); return response({ id: 'restore' }); }
     return next();
   });
   ui.window.relayUI.showSidePanel('timeline'); await flush();
@@ -4843,14 +5057,28 @@ test('Timeline lists saved points, previews a restore, and closes it when switch
   assert.equal(applied, 0);
   ui.$('confirm-rewind').click(); await flush();
   assert.equal(applied, 1);
+  assert.deepEqual(applies[0], { task: null, body: { target, digest: 'restore-digest' } });
   points()[1].click(); await flush();
   assert.equal(ui.$('rewind-dialog').open, true);
+  // Opening a task closes the workspace chat's restore, and Timeline shows the task's own checkpoints.
   ui.window.relayUI.getState().taskId = 'parallel';
   ui.window.dispatchEvent(new UIEvent('relay-state')); await flush();
   assert.equal(ui.$('rewind-dialog').open, false);
-  assert.match(ui.$('timeline-content').textContent, /main workspace conversation/);
   assert.equal(applied, 1);
+  assert.equal(ui.requests.filter(request => request.path === '/api/checkpoints').at(-1).params.task, 'parallel');
+  assert.match(ui.$('timeline-content').textContent, /Fix the tray.*Codex · 2 files changed/);
+  assert.deepEqual([points()[0].disabled, points()[0].title], [true, taskEntry.checkpoints[0].reason]);
+  points()[1].click(); await flush();
+  assert.deepEqual([ui.requests.filter(request => request.path === '/api/checkpoints/preview').at(-1).params.task, ui.requests.filter(request => request.path === '/api/checkpoints/preview').at(-1).body], ['parallel', { target: { ...taskTarget, phase: 'after' } }]);
+  ui.$('confirm-rewind').click(); await flush();
+  assert.deepEqual(applies[1], { task: 'parallel', body: { target: { ...taskTarget, phase: 'after' }, digest: 'task-digest' } }, 'The restore goes to the task.');
+  // A restore opened in a task closes when the workspace chat opens again, so it never applies to the wrong place.
+  points()[1].click(); await flush();
+  assert.equal(ui.$('rewind-dialog').open, true);
   ui.window.relayUI.getState().taskId = null;
+  ui.window.dispatchEvent(new UIEvent('relay-state')); await flush();
+  assert.equal(ui.$('rewind-dialog').open, false);
+  assert.equal(applied, 2);
   Object.assign(conversation, { status: 'running', activeRun: { id: 'working' }, checkpointRevision: 2 });
   await ui.window.relayUI.refresh(); await flush();
   assert.equal(points()[1].disabled, true, 'Restores wait for active work.');
@@ -4971,7 +5199,7 @@ test('alerts play their sound once, only when allowed, and Settings chooses whic
 // A stand-in for the saved alert settings, which records each change and keeps it the way the server does.
 function alertSettings(ui) {
   const every = { attention: true, finished: true, stopped: true }, posts = [];
-  let saved = { banner: { on: true, ...every, panel: false }, sound: { on: false, ...every, volume: 70, background: false }, bounce: { on: true, ...every }, badge: { on: true, ...every }, phone: { on: true, ...every }, statusItem: true, progressPill: false };
+  let saved = { banner: { on: true, ...every, panel: false }, sound: { on: false, ...every, volume: 70, background: false }, bounce: { on: true, ...every }, badge: { on: true, ...every }, phone: { on: true, ...every }, statusItem: true, progressPill: false, pillOverFullScreen: false };
   const reply = data => ({ ok: true, status: 200, text: async () => JSON.stringify(data), json: async () => clone(data) });
   ui.setIntercept((request, next) => {
     if (request.path !== '/api/notifications') return next();
@@ -4981,7 +5209,7 @@ function alertSettings(ui) {
   return { posts, saved: () => saved };
 }
 
-test('setup ends with Needs you: a chip for each way, Try it, and the pill under the menu bar', async () => {
+test('setup ends with Needs you: a chip for each way, Try it, and the status pill', async () => {
   const ui = await browser({ setup: true, alertsUI: true, desktop: true, savedPreferences: { onboarding: { step: 4 } } }), { posts, saved } = alertSettings(ui), played = [], tried = [];
   // A stand-in for Web Audio that records the first note of each sound played: 880 Hz is Needs you.
   ui.window.AudioContext = class { constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; this.notes = 0; }
@@ -5002,7 +5230,7 @@ test('setup ends with Needs you: a chip for each way, Try it, and the pill under
   assert.deepEqual(tried, ['attention']); assert.deepEqual(played.at(-1), ['attention', 70]);
   assert.match(ui.document.querySelector('.alert-try-result').textContent, /The sound played\. The banner showed in the corner of the screen\. The Dock icon shows a 1 for a few seconds\. Switch to another app/);
   ui.findButton('Show the pill').click(); await flush(); assert.deepEqual(tried.at(-1), 'pill');
-  const pill = ui.document.querySelectorAll('input').find(input => input.getAttribute('aria-label') === 'Pill under the menu bar'); assert.equal(pill.checked, false);
+  const pill = ui.document.querySelectorAll('input').find(input => input.getAttribute('aria-label') === 'Status pill'); assert.equal(pill.checked, false);
   pill.checked = true; pill.dispatchEvent(new UIEvent('change')); await flush(); await flush();
   assert.deepEqual(posts.at(-1), { progressPill: true });
   chips().find(chip => chip.dataset.channel === 'banner').click(); await flush(); await flush();
@@ -5034,17 +5262,38 @@ test('Alerts in Settings: live status first, then a card for each moment with a 
   assert.match(card('attention').querySelector('.alert-try-result').textContent, /A connected phone gets it for real alerts only/);
   // The pill and the menu bar status are live status, with the pill shown on request.
   ui.findButton('Show the pill').click(); await flush(); assert.equal(tried.at(-1), 'pill');
-  const pill = ui.document.querySelectorAll('input').find(input => input.getAttribute('aria-label') === 'Pill under the menu bar'); assert.deepEqual([pill.disabled, pill.checked], [false, false]);
+  const pill = ui.document.querySelectorAll('input').find(input => input.getAttribute('aria-label') === 'Status pill'); assert.deepEqual([pill.disabled, pill.checked], [false, false]);
+  // Over full-screen apps (#156) is a choice for a pill that is on.
+  assert.deepEqual([ui.labelledInput('Show the pill over full-screen apps').disabled, ui.labelledInput('Show the pill over full-screen apps').checked], [true, false]);
   pill.checked = true; pill.dispatchEvent(new UIEvent('change')); await flush();
+  const fullScreen = ui.labelledInput('Show the pill over full-screen apps'); assert.equal(fullScreen.disabled, false);
+  fullScreen.checked = true; fullScreen.dispatchEvent(new UIEvent('change')); await flush();
   ui.findButton('Panel under the menu bar').click(); await flush();
   assert.equal(ui.findButton('Panel under the menu bar').getAttribute('aria-pressed'), 'true');
   assert.equal(chip('attention', 'banner').textContent, 'Panel', 'The chip names the banner style chosen.');
   const status = ui.labelledInput('Status in the menu bar'); status.checked = false; status.dispatchEvent(new UIEvent('change')); await flush();
-  assert.deepEqual(posts, [{ bounce: { finished: false } }, { progressPill: true }, { banner: { panel: true } }, { statusItem: false }]);
-  assert.deepEqual([saved().bounce.finished, saved().banner.panel, saved().progressPill, saved().statusItem], [false, true, true, false]);
+  assert.deepEqual(posts, [{ bounce: { finished: false } }, { progressPill: true }, { pillOverFullScreen: true }, { banner: { panel: true } }, { statusItem: false }]);
+  assert.deepEqual([saved().bounce.finished, saved().banner.panel, saved().progressPill, saved().pillOverFullScreen, saved().statusItem], [false, true, true, true, false]);
   // The menus' Alert Settings… opens this section, even with Settings already open on another tab.
   await ui.window.relaySettings.open('accounts'); ui.menu('alert-settings'); await flush();
   assert.equal(ui.$('settings-title').textContent, 'Alerts');
+});
+
+test('on Windows the status pill is one switch, since it stays above full-screen windows there too (#156)', async () => {
+  const ui = await browser({ workbench: true, alertsUI: true, desktop: true, desktopControls: true }), { posts, saved } = alertSettings(ui), tried = [];
+  ui.window.relayDesktop = { ...ui.window.relayDesktop, platform: 'win32', tryPill: async () => { tried.push('pill'); return true; } };
+  await ui.window.relaySettings.open('preferences', 'Alerts'); await flush();
+  assert(!ui.document.querySelectorAll('label').some(item => item.textContent.startsWith('Show the pill over full-screen apps')), 'No separate full-screen switch.');
+  const pill = () => ui.document.querySelectorAll('input').find(input => input.getAttribute('aria-label') === 'Status pill');
+  assert.equal(pill().checked, false);
+  assert.match(ui.$('settings-content').textContent, /It stays above other windows, full-screen ones too/);
+  ui.findButton('Show the pill').click(); await flush(); assert.deepEqual(tried, ['pill']);
+  pill().checked = true; pill().dispatchEvent(new UIEvent('change')); await flush();
+  assert.deepEqual(posts.at(-1), { progressPill: true, pillOverFullScreen: true });
+  assert.equal(pill().checked, true);
+  // A pill turned on for the Mac's place under the menu bar isn't on here until chosen here.
+  pill().checked = false; pill().dispatchEvent(new UIEvent('change')); await flush();
+  assert.deepEqual([saved().progressPill, saved().pillOverFullScreen], [false, false]);
 });
 
 test('steps are coloured by kind, changed files show their line counts, and a cut-off Write still names its file', async () => {
@@ -8392,6 +8641,9 @@ assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('open-plan-st
   assert.equal(ui.$('board-drawer-error').hidden, true, 'A Run that goes ahead clears it.');
   // A card with its own agent needs no Auto pick (#162).
   assert.deepEqual(posted.at(-1), { path: '/api/board/run', body: { ids: [ids.first], assignments: {}, billingConfirmed: false } });
+  // Starting cards follows them in Run (#191); Run Ready is Draft's.
+  const toDraft = async () => { assert.equal(ui.$('board-view').dataset.mode, 'run', 'Starting cards switches to Run.'); ui.$('board-mode-draft').click(); await flush(); assert.equal(ui.$('board-view').dataset.mode, 'draft'); };
+  await toDraft();
   // Run Ready: cards with an agent are ticked, one waiting for an unticked card can't run alone, one without an agent can't be ticked.
   ui.$('board-run-ready').click(); await flush();
   assert.equal(ui.$('board-drawer-title').textContent, 'Run Ready cards');
@@ -8409,6 +8661,7 @@ assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('open-plan-st
   tick(0).checked = true; tick(0).dispatchEvent(new UIEvent('change')); await flush();
   action('Run 2 cards').click(); await flush();
   assert.deepEqual(posted.at(-1), { path: '/api/board/run', body: { ids: [ids.first, ids.second], assignments: {}, billingConfirmed: false } });
+  await toDraft();
   // Billing up front (#108): once accounts are checked, a card whose agent bills by use says so, and running it asks once.
   const accounts = ui.window.relayUI.getState().accounts, before = posted.length;
   accounts.codex = { installed: true, authenticated: true, billingSource: 'api' }; accounts.claude = { installed: true, authenticated: true, billingSource: 'subscription' };
@@ -8422,6 +8675,7 @@ assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('open-plan-st
   ui.window.confirm = text => { asked.push(text); return true; };
   action('Run').click(); await flush();
   assert.deepEqual(posted.at(-1).body, { ids: [ids.first], assignments: {}, billingConfirmed: true });
+  await toDraft();
   find(ids.second).click(); await flush();
   assert.match(drawer().textContent, /Uses your Claude subscription\./);
   // Run Ready marks the card and asks once for the whole run.
@@ -8430,11 +8684,13 @@ assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('open-plan-st
   action('Run 2 cards').click(); await flush();
   assert.equal(asked.length, 1); assert.match(asked[0], /^Run “Move the templates” with charges\?/);
   assert.equal(posted.at(-1).body.billingConfirmed, true);
+  await toDraft();
   // Allowed in Settings for this session: no question, and the run says yes.
   asked = []; ui.window.relayBillingConfirmed = true;
   ui.$('board-run-ready').click(); await flush();
   action('Run 2 cards').click(); await flush();
   assert.deepEqual([asked.length, posted.at(-1).body.billingConfirmed], [0, true]);
+  await toDraft();
   // An unchecked account isn't guessed at.
   ui.window.relayBillingConfirmed = false; delete accounts.codex;
   find(ids.first).click(); await flush();
@@ -8489,23 +8745,83 @@ test('the Plan view shows the Plan chat, not the Workspace chat, lists each card
   assert.equal(ui.$('plan-chat-title'), null, 'No redundant header competes for space.');
   const tabs = () => ui.$('plan-threads').querySelectorAll('.plan-thread');
   assert.equal(ui.$('plan-threads').hidden, false);
-  assert.deepEqual(tabs().map(tab => [tab.querySelector('.plan-thread-name').textContent, tab.getAttribute('aria-selected')]), [['Plan chat', 'true'], ['Cart page', 'false']], 'The Plan chat, then each card that has a task.');
-  assert.match(tabs()[1].title, /Cart page: Finished, waiting for your review/);
+  assert.deepEqual(tabs().map(tab => [tab.querySelector('.plan-thread-name').textContent, tab.getAttribute('aria-selected')]), [['Plan chat', 'true']], 'Draft has the Plan chat; the cards’ tasks are in Run (#191).');
   // The Plan chat isn't listed with the workspace's tasks.
   assert.doesNotMatch(ui.$('task-list').textContent, /Plan chat/);
   // A message there carries what the Workspace chat said, then the Plan.
   ui.$('message-input').value = 'What is left?'; ui.fire('message-input', 'input'); ui.fire('composer', 'submit'); await flush(); await flush(); await flush();
   assert.equal(state.sends.length, 1); assert.equal(state.sends[0].lane, 'plan-lane');
   assert.deepEqual(state.sends[0].attachments, ['w'.repeat(64), 'p'.repeat(64)]); assert.equal(state.contexts, 1);
-  // A card's task opens from the bar, as an ordinary chat: nothing from the Plan goes with it, and Ask and Draft step aside.
-  tabs()[1].click(); await flush(); await flush();
+  // A card's task opens in Run, as an ordinary chat: nothing from the Plan goes with it, and Ask and Draft step aside.
+  ui.$('board-mode-run').click(); await flush(); await flush();
   assert.equal(ui.state().taskId, 'card-task'); assert.equal(ui.$('plan-chat-modes'), null);
+  assert.deepEqual(tabs().map(tab => [tab.querySelector('.plan-thread-name').textContent, tab.getAttribute('aria-selected')]), [['Cart page', 'true']], 'The bar names the card whose chat this is.');
+  assert.match(tabs()[0].title, /Cart page: Finished, waiting for your review/);
   assert.equal(ui.$('composer').classList.contains('plan-asking'), false);
   assert.match(ui.$('task-banner').textContent, /Card/);
   assert.equal(ui.$('task-banner').querySelector('.task-banner-back'), null, 'The thread tabs already provide navigation.');
   assert.equal(ui.$('task-banner').querySelector('.task-banner-state'), null, 'The thread tab already shows the state, and no folder name crowds the card title.');
   assert.match(ui.$('task-banner').querySelector('.task-banner-name').title, /Cart page · Finished/);
   // Leaving the Plan view goes back to the chat you were on before it.
+  ui.window.relayFlow.leave(); await flush(); await flush(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.state().taskId, null);
+});
+
+test('a Plan’s work stays in the Plan: one line in Normal and Flow opens Run, which lists what started, and Draft keeps the Plan chat (#191)', async () => {
+  const ui = await flowBrowser({ boardUI: true, wide: true }), state = planChatBrowserRoutes(ui);
+  const chat = ui.canonical.get('project-one'), base = state.cards[0];
+  // Flow lists the Plan as one row, which opens Run, here on the card in Review.
+  chat.parallelTasks.find(task => task.id === 'card-task').cardColumn = 'review';
+  await ui.window.relayUI.refresh(); await flush();
+  ui.window.relayFlow.enter(); await flush(); await flush();
+  const flowRows = ui.$('flow-card-tasks').querySelectorAll('.flow-task');
+  assert.doesNotMatch(flowRows.map(row => row.textContent).join(' '), /Cart page/, 'A card’s task isn’t listed in Flow.');
+  flowRows.find(row => row.dataset.taskId === 'plan').querySelector('button').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.window.relayBoard.isOpen(), true); assert.equal(ui.$('board-view').dataset.mode, 'run'); assert.equal(ui.state().taskId, 'card-task');
+  ui.window.relayFlow.leave(); await flush(); await flush(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.state().taskId, null);
+  // A card working that waits for an approval, and one that was stopped.
+  chat.parallelTasks.push({ id: 'work-task', title: 'Checkout form', status: 'running', approvals: 1, conversationId: 'work-lane', folderId: 'one', folderName: 'one', mode: 'direct', board: { cardId: 'c3' }, cardColumn: 'doing' });
+  state.cards.push({ ...base, id: 'c3', title: 'Checkout form', column: 'doing', order: 2, taskState: { id: 'work-task', status: 'running', conversationId: 'work-lane', provider: 'codex', model: null, approvals: 1 } },
+    { ...base, id: 'c4', title: 'Shipping rates', column: 'ready', order: 3, reason: 'Stopped before it finished.', attempts: [{ taskId: 'gone', provider: 'claude', outcome: 'stopped' }] });
+  await ui.window.relayUI.refresh(); await flush();
+  // Normal: no card is listed with the workspace's tasks; one line says how the Plan stands.
+  const list = ui.$('task-list');
+  assert.doesNotMatch(list.textContent, /Cart page|Checkout form/, 'A card’s task isn’t listed in Normal.');
+  const line = list.querySelector('.task-row-plan');
+  assert.ok(line, 'One line stands for the Plan.');
+  assert.equal(line.querySelector('.task-row-title').textContent, 'Plan'); assert.equal(line.querySelector('.task-row-badge').textContent, '1');
+  assert.match(line.textContent, /1 needs you · 1 to review/);
+  // It opens the Plan in Run, on the card that needs you, with that card's chat beside it.
+  line.click(); await flush(); await flush(); await flush();
+  assert.equal(ui.window.relayBoard.isOpen(), true); assert.equal(ui.$('board-view').dataset.mode, 'run');
+  assert.equal(ui.state().taskId, 'work-task');
+  const run = ui.$('board-run-view'), groups = () => run.querySelectorAll('.plan-run-group'), rows = kind => groups().find(group => group.dataset.kind === kind).querySelectorAll('.plan-run-item');
+  assert.equal(run.hidden, false);
+  assert.deepEqual(groups().map(group => group.dataset.kind), ['needs', 'stopped'], 'Only what started: the card still to plan isn’t in Run.');
+  assert.deepEqual(rows('needs').map(row => row.querySelector('.plan-run-name').textContent), ['Checkout form', 'Cart page'], 'An approval comes before a card to review.');
+  const chosen = () => run.querySelectorAll('.plan-run-face').find(face => face.getAttribute('aria-pressed') === 'true');
+  assert.equal(chosen().dataset.runCard, 'c3');
+  const acts = row => [...(row.querySelector('.plan-run-acts')?.querySelectorAll('button') || [])].map(item => item.textContent);
+  assert.deepEqual(acts(rows('needs')[0]), ['Stop'], 'A working card is stopped from its row; its chat is the row itself.');
+  assert.ok(acts(rows('needs')[1]).includes('Accept'));
+  assert.deepEqual(acts(rows('stopped')[0]), ['Run again']); assert.match(rows('stopped')[0].textContent, /Stopped before it finished/);
+  assert.equal(ui.$('board-mode-run-count').textContent, '2'); assert.equal(ui.$('board-stop-all').hidden, false);
+  // Choosing another card shows its chat and where it stands.
+  rows('needs')[1].querySelector('.plan-run-face').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.state().taskId, 'card-task'); assert.equal(chosen().dataset.runCard, 'c2');
+  assert.ok(rows('needs')[1].querySelector('.plan-run-detail')?.querySelector('.board-result'), 'The chosen card shows its result.');
+  // Draft has the Plan chat. A working card is locked there and is followed in Run.
+  ui.$('board-mode-draft').click(); await flush(); await flush();
+  assert.equal(ui.$('board-view').dataset.mode, 'draft'); assert.equal(ui.state().taskId, 'plan-chat'); assert.equal(run.hidden, true);
+  ui.$('board-columns').querySelectorAll('.board-card').find(item => item.dataset.card === 'c3').click(); await flush(); await flush();
+  const buttons = () => [...(ui.$('board-drawer-actions')?.querySelectorAll('button') || []), ...ui.$('board-drawer-body').querySelectorAll('button')].map(item => item.textContent);
+  assert.ok(buttons().includes('Follow it in Run')); assert.ok(!buttons().includes('Stop'), 'Nothing is stopped from Draft.');
+  assert.equal(ui.state().taskId, 'plan-chat', 'Opening it in Draft keeps the Plan chat.');
+  assert.equal(ui.$('board-drawer-body').querySelector('.board-field-title').disabled, true);
+  [...ui.$('board-drawer-actions').querySelectorAll('button')].find(item => item.textContent === 'Follow it in Run').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.$('board-view').dataset.mode, 'run'); assert.equal(ui.state().taskId, 'work-task'); assert.equal(chosen().dataset.runCard, 'c3');
+  // Leaving goes back to the chat you were on.
   ui.window.relayFlow.leave(); await flush(); await flush(); await flush();
   assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.state().taskId, null);
 });
@@ -8537,6 +8853,51 @@ test('a finished card’s result is headed as its own, leaves out the review ver
   assert.equal(state.sends[0].text, 'Answers to your questions:\n\n1. Should totals include tax?\n2. Keep the old `cart.js`?\n\nYes, and no.');
   assert.deepEqual(state.sends[0].attachments, [], 'Nothing from the Plan goes with it.');
   assert.equal(ui.state().taskId, 'card-task'); assert.equal(ui.$('board-drawer').hidden, true, 'The card closes, so the chat shows its task carrying on.');
+});
+
+test('a card names everyone who worked on its run: a handoff to another agent, and a move to another model of the same agent (#97, #198)', async () => {
+  const ui = await browser({ boardUI: true, layoutUI: true, wide: true }), state = planChatBrowserRoutes(ui), [base, review] = state.cards;
+  // Codex started it and Claude finished it after a handoff; its task is still listed with it.
+  const handed = [{ provider: 'codex', model: 'gpt-6.1-sol', effort: null }, { provider: 'claude', model: 'claude-sonnet-5-5', effort: null, why: 'handoff' }];
+  Object.assign(review, { agent: { provider: 'codex', model: 'gpt-6.1-sol' }, auto: false, attempts: [{ taskId: 'card-task', provider: 'claude', model: 'claude-sonnet-5-5', outcome: 'complete', endedAt: '2026-11-14T10:00:00.000Z', by: handed }] });
+  review.taskState.by = handed;
+  // Done, its task gone: two Gemini models, the second after the first's own weekly limit, then a follow-up on it.
+  const moved = [{ provider: 'gemini', model: 'gemini-4-argon', effort: null }, { provider: 'gemini', model: 'gemini-4-neon', effort: null, why: 'model' }];
+  state.cards.push({ ...base, id: 'c3', title: 'Receipt email', column: 'done', order: 1, agent: { provider: 'gemini', model: 'gemini-4-argon' }, auto: false, acceptedAt: '2026-11-14T11:00:00.000Z', result: { status: 'integrated', files: 1, at: '2026-11-14T10:30:00.000Z' },
+    attempts: [{ taskId: 'gone', provider: 'gemini', model: 'gemini-4-neon', outcome: 'integrated', endedAt: '2026-11-14T10:30:00.000Z', by: moved }] });
+  // One agent all along says just that, with its model.
+  state.cards.push({ ...base, id: 'c4', title: 'Tax rules', column: 'done', order: 2, agent: null, auto: true, acceptedAt: '2026-11-14T11:00:00.000Z', result: { status: 'integrated', files: 1, at: '2026-11-14T10:40:00.000Z' },
+    attempts: [{ taskId: 'gone-too', provider: 'claude', model: 'claude-sonnet-5-5', outcome: 'integrated', endedAt: '2026-11-14T10:40:00.000Z' }] });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('open-plan').click(); await flush(); await flush(); await flush();
+  const face = title => ui.$('board-columns').querySelectorAll('.board-card').find(item => item.textContent.includes(title));
+  const agentOf = title => face(title).querySelector('.board-card-agent');
+  // The face names the agents in order, and says the whole of it in its tooltip and label.
+  assert.equal(agentOf('Cart page').textContent, 'Codex, then Claude');
+  assert.equal(agentOf('Cart page').title, 'Codex · gpt-6.1-sol, then Claude · Sonnet 5.5 after a handoff');
+  assert.match(face('Cart page').getAttribute('aria-label'), /Codex · gpt-6\.1-sol, then Claude · Sonnet 5\.5 after a handoff/);
+  assert.equal(agentOf('Receipt email').textContent, 'Gemini', 'A move within one agent keeps the face short.');
+  assert.equal(agentOf('Receipt email').title, 'Gemini · gemini-4-argon, then Gemini · gemini-4-neon after a model switch');
+  assert.equal(agentOf('Tax rules').textContent, 'Claude', 'A finished Auto card names who did it, not Auto.');
+  // The card's drawer: its title, its result and its runs.
+  face('Cart page').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.$('board-drawer-title').textContent, 'Review · Codex, then Claude', 'Not the Codex the card was set to alone.');
+  const body = ui.$('board-drawer-body');
+  assert.match(body.querySelector('.board-result-who').textContent, /^Codex · gpt-6\.1-sol, then Claude · Sonnet 5\.5 after a handoff · /);
+  assert.match(body.querySelector('.board-history').textContent, /^Codex · gpt-6\.1-sol, then Claude · Sonnet 5\.5 after a handoff · Finished · /);
+  face('Receipt email').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.$('board-drawer-title').textContent, 'Done · Gemini');
+  assert.match(ui.$('board-drawer-body').querySelector('.board-result-who').textContent, /^Gemini · gemini-4-argon, then Gemini · gemini-4-neon after a model switch · /);
+  face('Tax rules').click(); await flush(); await flush(); await flush();
+  assert.equal(ui.$('board-drawer-title').textContent, 'Done · Claude');
+  assert.match(ui.$('board-drawer-body').querySelector('.board-history').textContent, /^Claude · Sonnet 5\.5 · Merged · /, 'A run with one agent names its model too.');
+  // Run lists the same.
+  ui.$('board-drawer-close')?.click(); await flush();
+  ui.$('board-mode-run').click(); await flush(); await flush(); await flush();
+  const who = title => ui.$('board-run-view').querySelectorAll('.plan-run-item').find(row => row.textContent.includes(title)).querySelector('.plan-run-who').textContent;
+  assert.equal(who('Cart page'), 'Codex · gpt-6.1-sol, then Claude · Sonnet 5.5 after a handoff');
+  assert.equal(who('Receipt email'), 'Gemini · gemini-4-argon, then Gemini · gemini-4-neon after a model switch');
+  assert.equal(who('Tax rules'), 'Claude · Sonnet 5.5');
 });
 
 test('a finished card offers to update the Plan from what it found, and says how the update went', async () => {
@@ -9441,11 +9802,13 @@ test('a running Plan shows each card’s agent, step and usage live, marks its a
   await ui.window.relayUI.refresh(); await flush();
   assert.equal(face(ids.search).querySelector('.board-card-now').textContent, 'Needs you: an approval or a question');
   assert.ok(face(ids.search).querySelector('.board-card-now').classList.contains('attention'));
-  // Choosing a running card opens its task in the chat beside the Plan, with the run's lines in the card too.
+  // Choosing a running card in Draft opens it locked, with the run's lines, and its task is followed in Run (#191): the
+  // chat stays as you left it.
   ui.$('plan-chat-hide').click(); await flush();
   assert.equal(ui.$('board-chat').getAttribute('aria-pressed'), 'false');
   face(ids.search).click(); await flush();
-  assert.equal(ui.$('board-chat').getAttribute('aria-pressed'), 'true', 'The chat opens beside the Plan for the card’s task.');
+  assert.equal(ui.$('board-chat').getAttribute('aria-pressed'), 'false', 'Choosing a working card in Draft doesn’t open its task.');
+  assert.ok([...ui.$('board-drawer-actions').querySelectorAll('button')].some(item => item.textContent === 'Follow it in Run'));
   const watch = ui.$('board-drawer-body').querySelector('.board-watch');
   assert.equal(watch.querySelector('.board-card-who').textContent, 'Codex · gpt-6.1-terra · High effort');
   assert.match(watch.querySelector('.board-card-now').textContent, /Needs you/);

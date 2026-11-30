@@ -205,7 +205,9 @@
   }
 
   function connection(provider) {
-    const account=state.accounts[provider];
+    // The account the next message to this agent uses (#186): an added one has its own sign-in, checked by accounts.js.
+    const accountId=window.relayAccounts?.effective(provider)||'existing';
+    const account=accountId==='existing'?state.accounts[provider]:window.relayAccounts.status(provider,accountId)||(state.accounts[provider]?{...state.accounts[provider],authenticated:'unknown'}:null);
     const installed=state.status ? available(provider) : account?.installed === true;
     const checking=Boolean(state.accountsChecking[provider]);
     const needsSignIn=installed && account?.authenticated === false;
@@ -233,7 +235,7 @@
         else {state.accounts[provider]=account;state.accountChecks[provider]={checkedAt:Date.now()};if(force)window.dispatchEvent(new CustomEvent('relay-account',{detail:{provider,account}}));}
       }
       renderStatus();renderControls();window.dispatchEvent(new CustomEvent('relay-state'));
-    })).then(()=>{state.accountsCheckedAt=Date.now();});
+    })).then(()=>{state.accountsCheckedAt=Date.now();window.relayAccounts?.refresh({force}).catch(()=>{});});
     try {await refresh;} finally {if(state.accountRefresh===refresh)state.accountRefresh=null;render();}
   }
   const installGuides = {
@@ -575,8 +577,9 @@
       rows[line - 1]?.scrollIntoView({ block: "center" });
     }
   }
+  // taskId false opens the folder's own file even while a task's copy of it is open.
   async function openWorkspaceFile(folder, relative, line, endLine, fallbackRelative = null, taskId = null) {
-    const projectId = state.projectId, tid = taskId || activeTaskForFolder(folder)?.id || null;
+    const projectId = state.projectId, tid = taskId === false ? null : taskId || activeTaskForFolder(folder)?.id || null;
     try {
       const query = `${folder?.id ? `folderId=${encodeURIComponent(folder.id)}&` : ""}path=${encodeURIComponent(relative)}${tid ? `&taskId=${encodeURIComponent(tid)}` : ""}`;
       const file = await api(`/api/files/preview?${query}`, {}, projectId);
@@ -612,6 +615,13 @@
     }
     showNotice(results[0]?.error?.message || `Could not find ${relative} in this workspace.`);
     return false;
+  }
+  // A file a terminal printed (#161): it names the folder's own file, since a shell works in the folder, not in a
+  // task's copy of it.
+  async function openFolderFile(folderId, relative, line = null) {
+    const folder = foldersFor(currentProject()).find(item => item.id === folderId);
+    if (!folder) { showNotice("That folder isn’t in this workspace any more."); return false; }
+    return openWorkspaceFile(folder, relative, Number.isSafeInteger(line) && line > 0 ? line : null, Number.isSafeInteger(line) && line > 0 ? line : null, null, false);
   }
   async function openReference(raw) {
     if (isFolderReference(raw)) return;
@@ -1305,8 +1315,8 @@
       });
       actions.append(jumpRun);
     }
-    if (user && !message.steer && !message.rewound && !state.taskId && turnCheckpoint?.files) {
-      const undo = window.relayRewind?.button?.({ runId: turnCheckpoint.runId, beforeRunId: turnCheckpoint.beforeRunId, undone: turnCheckpoint.undone, files: turnCheckpoint.files, disabled: state.conversation?.status === "running" });
+    if (user && !message.steer && !message.rewound && turnCheckpoint?.files) {
+      const undo = window.relayRewind?.button?.({ runId: turnCheckpoint.runId, beforeRunId: turnCheckpoint.beforeRunId, undone: turnCheckpoint.undone, files: turnCheckpoint.files, beforeReason: turnCheckpoint.beforeReason, disabled: state.conversation?.status === "running" });
       if (undo) actions.append(undo);
     }
     if (message.text) {
@@ -1483,7 +1493,7 @@
       // A reply written as a draft plan redraws once its cards are on the Plan, and when the chat moves into a task.
       else if (message.role === "assistant" && replyPlan(message)) extra += `|reply-plan:${Boolean(c?.orchestrations?.some(item => item.fromMessage === message.id && item.status === "moved"))}:${Boolean(state.taskId)}`;
       if (message.routing) extra += (window.relayModelPicker?.modelName?.(message.provider, message.routing.model) || "") + (window.relayRouting?.modeNames?.[message.routing.mode] || "");
-      if (message.role === "user" && !message.steer && !message.rewound && !state.taskId && turnCheckpoint?.files) extra += `|undo:${turnCheckpoint.runId}:${turnCheckpoint.beforeRunId || ""}:${turnCheckpoint.files}:${turnCheckpoint.undone || ""}:${running}:${Boolean(window.relayRewind)}`;
+      if (message.role === "user" && !message.steer && !message.rewound && turnCheckpoint?.files) extra += `|undo:${turnCheckpoint.runId}:${turnCheckpoint.beforeRunId || ""}:${turnCheckpoint.files}:${turnCheckpoint.undone || ""}:${turnCheckpoint.beforeReason || ""}:${running}:${Boolean(window.relayRewind)}`;
       if (message.attachments?.length && window.relayFiles) extra += "attachments";
       if (!message.provider) extra += c?.provider || "";
       return extra;
@@ -1505,9 +1515,10 @@
       for (let at = segment.from; at < segment.to; at++) { const message = messages[at]; if (message.runId) runIds.add(message.runId); }
       const activeRunId = running ? c?.activeRun?.id : null;
       let turnCheckpoint = null;
-      if (!segment.loose && !state.taskId && first?.role === "user" && !first.steer && !first.rewound) {
+      // A task's messages have Undo too (#88): its checkpoints are of its own copy, or of its folder when it works there.
+      if (!segment.loose && first?.role === "user" && !first.steer && !first.rewound) {
         const pick = first.runId && first.runId !== activeRunId && c?.checkpoints?.[first.runId]?.files ? first.runId : [...runIds].findLast(id => id !== activeRunId && c?.checkpoints?.[id]?.files);
-        if (pick) { const cp = c.checkpoints[pick]; turnCheckpoint = { runId: pick, beforeRunId: cp.beforeRunId || pick, files: cp.files, undone: cp.undone || null }; }
+        if (pick) { const cp = c.checkpoints[pick]; turnCheckpoint = { runId: pick, beforeRunId: cp.beforeRunId || pick, files: cp.files, undone: cp.undone || null, beforeReason: cp.beforeReason || null }; }
       }
       for (let at = segment.from; at < segment.to; at++) { const extra = messageExtra(messages[at], at === segment.from ? turnCheckpoint : null); if (extra) extras.push(extra); }
       const extra = JSON.stringify([last, extras, shownRun && runIds.has(shownRun.id) ? [shownRun.id, shownRun.provider, shownRun.effectiveModel, shownRun.model, shownRun.effectiveEffort, shownRun.effort, liveRun?.id] : null]);
@@ -1658,7 +1669,8 @@
   }
   function resumeText(resume) {
     const time = iso => { const date = new Date(iso), today = date.toDateString() === new Date().toDateString(); return date.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit", hour12: true } : { weekday: "short", hour: "numeric", minute: "2-digit", hour12: true }); };
-    const agents = resume.providers.map(provider => {
+    const several = (resume.accountStates || []).some(row => window.relayAccounts?.multiple(row.provider));
+    const agents = several ? resume.accountStates.map(status => (status.name || label(status.provider)) + (status.quota === 'unknown' || status.quota === 'stale' ? " (waiting for fresh usage)" : status.limited === false ? " (ready)" : status.resetsAt ? ` (resets ${time(status.resetsAt)})` : " (checking every 10 min)")) : resume.providers.map(provider => {
       const status = resume.agents?.[provider];
       return label(provider) + (status?.quota === 'unknown' || status?.quota === 'stale' ? " (waiting for fresh usage)" : status?.limited === false ? " (ready)" : status?.resetsAt ? ` (resets ${time(status.resetsAt)})` : status ? " (checking every 10 min)" : "");
     });
@@ -1735,7 +1747,8 @@
     const routed = routeFor(text, attachments.length);
     if (routed?.error) { showNotice(routed.error); return; }
     state.pending = "queue"; takeDraft(); window.relayFiles?.take?.(projectId, attachments); renderControls();
-    const added = await queueAction({ executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, action: "add", text, provider: routed?.provider || state.provider, model: (routed ? routed.model : state.model) || null, effort: (routed ? routed.effort : state.effort) || null, mode: state.mode, approvalPolicy: state.approvalPolicy || "ask", attachments, billingConfirmed: window.relayBillingConfirmed === true, ...(routed ? { routing: { mode: routed.mode, reason: routed.reason, tier: routed.tier, escalation: routed.escalation || null } } : {}) });
+    const queuedAccount = routed ? null : window.relayAccounts?.choice(state.provider) || null;
+    const added = await queueAction({ executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, action: "add", text, provider: routed?.provider || state.provider, ...(queuedAccount ? { account: queuedAccount } : {}), model: (routed ? routed.model : state.model) || null, effort: (routed ? routed.effort : state.effort) || null, mode: state.mode, approvalPolicy: state.approvalPolicy || "ask", attachments, billingConfirmed: window.relayBillingConfirmed === true, ...(routed ? { routing: { mode: routed.mode, reason: routed.reason, tier: routed.tier, escalation: routed.escalation || null } } : {}) });
     if (added) {
       window.relayFiles?.accepted(projectId, attachments);
       asking?.sent();
@@ -2048,10 +2061,14 @@
     section.hidden = !offer || !isRunning();
     updateJump();
     if (section.hidden) return;
-    const model = offer.to.model ? window.relayModelPicker?.modelName?.(offer.to.provider, offer.to.model) || offer.to.model : "";
+    const model = offer.to.modelName || (offer.to.model ? window.relayModelPicker?.modelName?.(offer.to.provider, offer.to.model) || offer.to.model : "");
     const billing = { subscription: "subscription", api: "API billing" }[offer.to.billingSource] || "unknown billing";
-    $("handoff-title").textContent = `${label(offer.from.provider)} has used ${Math.round(offer.from.usedPercent)}% of its ${offer.from.window ? offer.from.window + " " : ""}limit.`;
-    $("handoff-detail").textContent = `Hand off to ${label(offer.to.provider)}${model ? ` · ${model}` : ""} (${billing}) to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, "")}”` : " this task"}. ${offer.to.mode === "read" ? "Read only" : "Can edit files"} · ${offer.to.approvalPolicy === "auto" ? "full auto-approval" : "asks before changes"}.${offer.to.quota === "unknown" ? " It doesn’t report its usage, so it may be near a limit." : offer.to.quota === "stale" ? " Its usage reading is out of date." : ""}`;
+    // A move to another model of the same agent names both models (#198), and one to another account names both accounts (#186).
+    const sameAgent = offer.from.provider === offer.to.provider, otherAccount = sameAgent && (offer.from.account?.id || "existing") !== (offer.to.account?.id || "existing");
+    const fromName = otherAccount ? offer.from.account?.name || label(offer.from.provider) : sameAgent ? offer.from.modelName || (offer.from.model ? window.relayModelPicker?.modelName?.(offer.from.provider, offer.from.model) : "") || label(offer.from.provider) : offer.from.account?.name || label(offer.from.provider);
+    const toName = offer.to.account?.name || label(offer.to.provider);
+    $("handoff-title").textContent = `${fromName} has used ${Math.round(offer.from.usedPercent)}% of its ${offer.from.window ? offer.from.window + " " : ""}limit.`;
+    $("handoff-detail").textContent = `${otherAccount ? `Switch to ${toName} (${billing}), another ${label(offer.to.provider)} account with room, keeping ${model || "the same model"},` : sameAgent ? `Switch to ${model || "another model"} (${billing}), another ${label(offer.to.provider)} model with room,` : `Hand off to ${toName}${model ? ` · ${model}` : ""} (${billing})`} to continue${offer.task ? ` “${offer.task.replace(/[.!?]+$/, "")}”` : " this task"}. ${offer.to.mode === "read" ? "Read only" : "Can edit files"} · ${offer.to.approvalPolicy === "auto" ? "full auto-approval" : "asks before changes"}.${offer.to.quota === "unknown" ? " It doesn’t report its usage, so it may be near a limit." : offer.to.quota === "stale" ? " Its usage reading is out of date." : ""}`;
     const charges = offer.to.billingSource !== "subscription";
     $("handoff-billing").hidden = !charges;
     if (charges) $("handoff-billing-text").textContent = offer.to.billingSource === "api" ? `Accept charges: ${label(offer.to.provider)} bills your API account.` : `Accept possible charges: ${label(offer.to.provider)}'s billing could not be confirmed.`;
@@ -2063,7 +2080,7 @@
     if (queued?.billingRequired) $("handoff-queue-text").textContent = `Also accept charges for ${plural(moving)}. Without this, ${moving === 1 ? "it stays" : "they stay"} with ${label(offer.from.provider)}.`;
     if (section.dataset.offerId !== offer.id) { section.dataset.offerId = offer.id; $("handoff-billing-confirm").checked = false; $("handoff-queue-confirm").checked = false; }
     $("handoff-accept").disabled = Boolean(state.pending) || charges && !$("handoff-billing-confirm").checked;
-    $("handoff-accept").textContent = state.pending === "handoff" ? "Handing off…" : "Hand off";
+    $("handoff-accept").textContent = state.pending === "handoff" ? (sameAgent ? "Switching…" : "Handing off…") : otherAccount ? "Switch account" : sameAgent ? "Switch model" : "Hand off";
     $("handoff-dismiss").disabled = Boolean(state.pending);
   }
   // A retry one step up after failed tests, when routing asks first (#12): Saver, or an agent near its limit.
@@ -2297,15 +2314,22 @@
     const reason={quota:t('Usage limit reached.'),budget:t('Task limit reached.'),authentication:t('Sign-in required.'),permission:t('A permission request was declined.'),protocol:t('The assistant connection stopped.'),interrupted:t('Run stopped.')}[previous?.errorCategory] || t('The previous run did not finish.');
     ui.continueText.textContent = reason;
     const alternative=['codex','claude','gemini'].find(provider=>provider!==state.provider&&!connection(provider).blocked) || state.provider;
-    const continuationProvider=previous?.errorCategory==='quota' && previous.provider===state.provider && !connection(alternative).blocked ? alternative : state.provider;
+    // After a model's own limit, another model of the same agent comes first when Codeshi found one with room (#198).
+    const sibling = state.conversation?.limitSuggestion;
+    const suggestion = previous?.id && previous.errorCategory === 'quota' && sibling?.runId === previous.id && !connection(sibling.provider).blocked ? sibling : null;
+    const continuationProvider=suggestion ? suggestion.provider : previous?.errorCategory==='quota' && previous.provider===state.provider && !connection(alternative).blocked ? alternative : state.provider;
     state.continuationProvider=continuationProvider;
+    state.continuationModel = suggestion ? suggestion.model : null;
+    state.continuationAccount = suggestion?.account?.id || null;
     // The suggestion names its model too; the menu beside it continues with any agent and model.
-    const continuationModel = continuationProvider === state.provider ? state.model : state.conversation?.models?.[continuationProvider];
-    const modelLabel = continuationModel ? window.relayModelPicker?.modelName?.(continuationProvider, continuationModel) || continuationModel : "";
+    const continuationModel = suggestion ? suggestion.model : continuationProvider === state.provider ? state.model : state.conversation?.models?.[continuationProvider];
+    const modelLabel = suggestion?.modelName || (continuationModel ? window.relayModelPicker?.modelName?.(continuationProvider, continuationModel) || continuationModel : "");
+    if (suggestion?.account) ui.continueText.textContent = t("{model} reached its usage limit. {other} still has room.", { model: suggestion.from?.account?.name || label(suggestion.provider), other: suggestion.account.name });
+    else if (suggestion) ui.continueText.textContent = t("{model} reached its usage limit. {other} still has room.", { model: suggestion.from?.modelName || (suggestion.from?.model ? window.relayModelPicker?.modelName?.(suggestion.provider, suggestion.from.model) : "") || label(suggestion.provider), other: modelLabel });
     // Continuing on another agent after a limit is a handoff, so queued prompts for the limited agent go along if they can (#93).
     const followers = previous?.errorCategory === "quota" && continuationProvider !== previous.provider ? (state.conversation?.queue || []).filter(item => item.provider === previous.provider).length : 0;
     if (followers) ui.continueText.textContent = `${reason} ${connection(continuationProvider).account?.billingSource === "subscription" ? tn(followers, "1 queued prompt moves too.", "{count} queued prompts move too.") : tn(followers, "1 queued prompt stays with {agent}.", "{count} queued prompts stay with {agent}.", { agent: label(previous.provider) })}`;
-    ui.continueButton.replaceChildren(document.createTextNode(state.pending === "continue" ? t("Continuing…") : `${t("Continue with {agent}", { agent: label(continuationProvider) })}${modelLabel ? ` · ${modelLabel}` : ""} `), element("span", "", "→"));
+    ui.continueButton.replaceChildren(document.createTextNode(state.pending === "continue" ? t("Continuing…") : suggestion?.account ? `${t("Continue with {agent}", { agent: suggestion.account.name })} ` : `${t("Continue with {agent}", { agent: label(continuationProvider) })}${modelLabel ? ` · ${modelLabel}` : ""} `), element("span", "", "→"));
     $("continue-choose").disabled = busy || otherRunning;
     ui.continueButton.disabled = busy || otherRunning || connection(continuationProvider).blocked;
     // After a usage limit, the task can wait for a reset and continue on whichever agent has room first.
@@ -2705,7 +2729,9 @@
     // A new plan replaces the open one: with unsaved edits, the plan card asks first.
     if (orchestrate && window.relayOrchestration && !(await window.relayOrchestration.mayReplace())) return;
     if (orchestrate && (state.pending || isRunning() || state.projectId !== projectAtStart)) return;
-    const payloadKey = JSON.stringify([state.projectId,state.conversation?.id,continuing,text,provider,mode,approvalPolicy,model,effort,attachments,localChoice,automaticReview,orchestrate]);
+    // The account chosen for this conversation (#186); routing chooses one for a routed message.
+    const chosenAccount = routed ? null : window.relayAccounts?.choice(provider) || null;
+    const payloadKey = JSON.stringify([state.projectId,state.conversation?.id,continuing,text,provider,chosenAccount,mode,approvalPolicy,model,effort,attachments,localChoice,automaticReview,orchestrate]);
     const requestId = state.retrySubmission?.key === payloadKey ? state.retrySubmission.id : crypto.randomUUID();
     state.retrySubmission = { ...(state.retrySubmission?.key === payloadKey ? state.retrySubmission : {}), key:payloadKey,id:requestId };
     const projectId = state.projectId;
@@ -2738,7 +2764,7 @@
       }
       if (!state.conversation) await ensureCanonicalConversation();
       const id = state.conversation.id;
-      state.retrySubmission.key = JSON.stringify([state.projectId,id,continuing,text,provider,mode,approvalPolicy,model,effort,attachments,localChoice,automaticReview,orchestrate]);
+      state.retrySubmission.key = JSON.stringify([state.projectId,id,continuing,text,provider,chosenAccount,mode,approvalPolicy,model,effort,attachments,localChoice,automaticReview,orchestrate]);
       let accepted;
       if (localChoice) {
         if (!state.retrySubmission.localContext) {
@@ -2748,7 +2774,7 @@
           state.retrySubmission.localContext = catalog.context;
         }
         await post('/api/local-models/start', { model:localChoice.model, digest:localChoice.digest, task:continuing ? 'Continue the unfinished task from the saved conversation. Inspect current files first.' : text, ...(continuing ? { continuing:true } : {}), attachments, requestId, context:state.retrySubmission.localContext }, projectId);
-      } else accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
+      } else accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
       state.retrySubmission = null;
       // Flow found separate parts (#107 stage 2): nothing started. The suggestion shows above the message box, holding the
       // message, or the parts are already running as tasks when you chose splitting without asking.
@@ -3488,7 +3514,14 @@
     renderControls();
     ui.continueButton.click();
   });
-  ui.continueButton.addEventListener("click", () => {const target=state.continuationProvider||state.provider;if(target!==state.provider)changeSettings(target,state.mode,state.approvalPolicy);run(true);});
+  ui.continueButton.addEventListener("click", async () => {
+    const target=state.continuationProvider||state.provider, model=state.continuationModel;
+    // Continuing on another account of the agent chooses that account for this conversation, as the model menu does (#186).
+    if (state.continuationAccount) window.relayAccounts?.choose(target, state.continuationAccount);
+    // Continuing on another model of the agent selects that model first, as choosing it in the menu does (#198).
+    if (model) { try { await window.relayUI.selectAgentModel(target, model); } catch (error) { showNotice(error.message); return; } return run(true); }
+    if(target!==state.provider)changeSettings(target,state.mode,state.approvalPolicy);run(true);
+  });
   // Any agent and model can continue: choosing one in this menu selects it and continues at once.
   $("continue-choose").addEventListener("click", () => window.relayModelPicker?.openFor($("continue-choose"), { title: "Continue with…", excludeLocal: true, first: state.continuationProvider, onChoose: () => run(true) }));
   // Waiting never raises access: with full auto-approval on, the person chooses whether it applies while they are away.
@@ -3522,7 +3555,7 @@
     jumpToRun, jumpToMessage, loadEarlierMessages, loadToRun, loadToMessage,
     getState: () => state, describeActivity: parseActivity, api, post, refresh, sendTo, renderSidebar: () => renderWorkspaceList(), renderControls, showNotice, selectProject, refreshAccounts, refreshProjects, announce, selectedFolderId: () => selectedFolderId(), selectFolder, highlightLines,
     commands, isRunning, filteredProjects, openWorkspaceMenu, wireWorkspaceButton, setRouting, routeFor, planAgain: again => run(false, again), stopRun: () => stop(), showSidePanel, setTask, openTaskDraft, sidebarLevel: () => sidebarLevelFor(), showFolderLevel: () => { setSidebarLevel(state.projectId, 'folder'); renderWorkspaceList(); window.dispatchEvent(new CustomEvent('relay-state')); },
-    ensureConversation: ensureCanonicalConversation,
+    ensureConversation: ensureCanonicalConversation, openFolderFile,
     // Sends text in the open conversation as if typed, such as an answer to a Plan card's questions (#162). A draft already
     // in the box isn't replaced: the text goes after it, unsent, and 'drafted' says so. true once the message is accepted.
     async sendMessage(text) {

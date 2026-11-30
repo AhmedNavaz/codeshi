@@ -50,7 +50,7 @@ Agreed direction, not released behavior: **Normal** is explicit agent/settings/t
 - [x] Persist versioned Normal/Flow policy per task, independently of browser layout, with allowed automation, routing preference, overrides and authorization provenance.
 - [x] Check current policy before initial/queued dispatch, handoff, quota/reset continuation, retry, review and child creation; reject stale clients and revoked automatic decisions.
 - [x] Let different tasks use different policies. Desktop, phone, restart recovery and CLI share backend authority; opening another view or closing a window does not change it.
-- [x] Take manual control revokes future discretionary dispatch at a safe boundary while preserving current/completed work; define in-flight turn behavior. Immediate Stop is distinct.
+- [x] Take manual control revokes future discretionary dispatch at a safe boundary while preserving current/completed work; define in-flight turn behavior. Immediate Stop is distinct. Since 0.57.0 the desktop takes over when you leave Flow, which it allows once the workspace is idle or its queue is paused; the **Take manual control** button was removed.
 - [x] Preserve/deduplicate queued work and counters through restart and takeover. Preview migration from existing routing/handoff settings without silently changing in-flight authorization.
 - [x] Keep tool access, approval mode and billing separate. Flow, quality preferences and schedules never grant permission to publish, push, deploy or release.
 
@@ -82,9 +82,9 @@ The **Testing cadence** preference shipped in 0.29.2 and applies in both views: 
 | Runtime authority, migration and takeover | [backend task policy #131](https://github.com/AhmedNavaz/codeshi/issues/131) | Backend task policy shared across clients |
 | Selection and automatic continuation | #12, #17, #32, #91 | Manual choice/fixed wait in Normal; common-policy automatic choices in Flow |
 | Queue editing | #113 | Normal explicit settings; Flow automatic versus pinned choices with policy provenance |
-| Manual concurrency and bounded fan-out | #88, #108 | Manual tasks remain shared; delegated creation/assignment belongs to Flow |
+| Manual concurrency and bounded fan-out | #88, #108 | Manual tasks remain shared; since 1.0.0 Flow runs each message as one task, and fan-out comes from the Plan |
 | Plans, board execution and schedules | #97, [One Plan #162](https://github.com/AhmedNavaz/codeshi/issues/162), [board/schedule execution #132](https://github.com/AhmedNavaz/codeshi/issues/132) | Shared cards, exact Normal execution, authorized Flow management |
-| Reviews and teams | #15, #89 | Explicit build/review stays in Normal; discretionary finite cycles and managed teams in Flow |
+| Reviews and teams | #15, #89 | Explicit build/review stays in Normal; discretionary finite review cycles in Flow; team workflows run as Plan cards |
 | Race comparisons | #16 | Explicit comparison in Normal; separately authorized managed comparison in Flow |
 | Voice and contextual suggestions | #72, #106 | Dictation/suggestions shared; continuous hands-free loop in Flow |
 | GitHub/CI and publication | #18 | Explicit Normal reads; authorized scoped Flow reads; no implied publishing authority |
@@ -93,9 +93,9 @@ The **Testing cadence** preference shipped in 0.29.2 and applies in both views: 
 | Onboarding and mode selection | #129 | Workspace-first setup; user-selected starting mode (Normal vs Flow) with presentable comparison |
 | Interface polish, typography & settings | #127, #130 | Typography scale, non-clipping workspace indicators, and categorized settings |
 
-1. **One managed task:** backend mode policy and safe takeover ([backend task policy #131](https://github.com/AhmedNavaz/codeshi/issues/131)), unified selection/handoff (#12, extending #17/#32/#91), visible decisions, checks and bounded recovery (#15), with measurements (#84) and controlled context (#85).
-2. **Managed task splitting:** build on manual task isolation (#88), bounded fan-out (#108), shared Plan cards (#97), board/schedule execution ([board/schedule execution #132](https://github.com/AhmedNavaz/codeshi/issues/132)) and one parent budget (#87).
-3. **Specialist teams and hands-free work:** managed contracts and integration (#89), then the continuous voice loop (#72), with verified lifecycle, context retention and measurable overhead.
+1. **One managed task:** backend mode policy and safe takeover ([backend task policy #131](https://github.com/AhmedNavaz/codeshi/issues/131)), unified selection/handoff (#12, extending #17/#32/#91), visible decisions, checks and bounded recovery (#15), with measurements (#84) and controlled context (#85). Checked live on a real account; a live handoff between two real accounts is still open.
+2. **Managed task splitting, withdrawn from Flow in 1.0.0:** Flow runs every message as one task and never splits it. Work in several parts is drafted and run in the Plan (#162, #108) on the same task isolation (#88) and budgets (#87). Flow's splits shipped from 0.50.0 to 0.65.1.
+3. **Specialist teams and hands-free work:** no longer Flow stages. Team workflows run as Plan cards with roles (#89), and the continuous voice loop is tracked in #72.
 
 Existing manual capabilities and exact user-configured sequences remain available throughout. These are implementation stages, not release promises.
 
@@ -105,7 +105,7 @@ Existing manual capabilities and exact user-configured sequences remain availabl
 - **Monthly model list refresh:** at the end of each month, check each agent's current model catalog (Claude, Codex, Antigravity/Gemini) and update `MODEL_LIST` and `MODEL_LIST_DATE` in `public/routing.js`. Add new models with a tier and bump `POLICY_VERSION` when choices change; models not listed stay unrated, so Smart, Saver and Ultra never choose them. Showing unrated models in the picker is planned, not shipped. Note the date in the commit message.
 - Context already favors task intent over tool logs, preserves the original journal and uses native-session deltas; see src/context.mjs and #69. Task-focused retrieval and reviewed memory shipped in 0.26.0; further retention/revalidation and context visibility remain planned.
 - Handoff/reset waiting, one test-triggered escalation, build/review and checkpoints already exist; see src/handoff.mjs, src/resume.mjs, src/run-checks.mjs and src/automatic-review.mjs.
-- Manual folder tasks already use separate brokers/journals, worktree isolation and shared mutation leases (#88). Flow fan-out must reuse that task/ownership model rather than removing guards.
+- Manual folder tasks already use separate brokers/journals, worktree isolation and shared mutation leases (#88). Fan-out from the Plan must reuse that task/ownership model rather than removing guards.
 - Native provider capabilities differ. Codeshi disables user/project hooks for its invocations and restricts tools; skills/plugins/team features need an explicit compatibility design.
 - Approval correctness (#81) and reliable Stop/completion/worker cleanup must be fixed before widening unattended orchestration. Record actual provider failures separately from frontend state errors.
 - First-run onboarding currently puts agent account setup before workspace creation, and drops users into Normal mode without explaining or offering Flow mode. Redesigning onboarding (#129) prompts workspace and folder selection in Step 1, followed by a clear, presentable choice between Normal and Flow execution modes.

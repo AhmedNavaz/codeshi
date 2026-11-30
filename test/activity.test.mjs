@@ -246,6 +246,94 @@ test('a run’s new tokens are read as it finishes, the way task limits count th
   assert.equal(finishingRun(c, { type: 'run_end', status: 'incomplete', at: iso }), null, 'refused before it started');
 });
 
+// Two workspaces, as their ids look (#199).
+const A = 'aaaaaaaaaaaaaaaa', B = 'bbbbbbbbbbbbbbbb';
+function workspacesSetup(t, options = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-activity-ws-'));
+  const clock = { now: options.start || at(16, 9), busy: [] }, file = options.file || path.join(directory, 'activity.json');
+  const store = createActivity({ file, now: () => clock.now, working: () => clock.busy.length > 0, busyWorkspaces: () => clock.busy, workspaces: () => [A, B], preferences: () => options.preferences || {} });
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const work = (ms, report) => { for (let done = 0; done < ms; done += 30_000) { clock.now += 30_000; store.beat({ idleMs: 0, ...report }); } };
+  const day = (workspace = null) => { const view = store.view({ workspace }); return view.months[0].days.find(item => item.date === view.today); };
+  return { store, clock, work, day, file, directory };
+}
+
+test('working time goes to the workspace open in front, else is shared by the workspaces whose agents work', t => {
+  const { store, clock, work, day } = workspacesSetup(t);
+  store.beat({ idleMs: 0, focused: true, workspace: A });
+  work(20 * MINUTE, { focused: true, workspace: A });
+  work(10 * MINUTE, { focused: true, workspace: B });
+  // The first report after switching still goes to A: the time before it was spent there.
+  assert.equal(day(A).activeMs, 20 * MINUTE + 30_000);
+  assert.equal(day(B).activeMs, 10 * MINUTE - 30_000);
+  // In another app with both agents working, the time is shared; with B's alone, it's B's.
+  clock.busy = [A, B];
+  work(10 * MINUTE, { focused: false, workspace: B });
+  clock.busy = [B];
+  work(4 * MINUTE, { focused: false, workspace: A });
+  // A: 20m, the 30s report after switching, half of 9m 30s shared, half of the 30s report after that. B has the rest.
+  assert.equal(day(A).activeMs, 20 * MINUTE + 30_000 + 4.75 * MINUTE + 15_000);
+  assert.equal(day(B).activeMs, 9.5 * MINUTE + 30_000 + 4.75 * MINUTE + 15_000 + 3.5 * MINUTE);
+  assert.equal(day(A).activeMs + day(B).activeMs, day().activeMs, 'the workspaces add up to the day');
+  // With no workspace open and none working, the time counts for the day only. An id that isn't yours is no workspace.
+  clock.busy = [];
+  work(3 * MINUTE, { focused: true, workspace: 'cccccccccccccccc' });
+  const all = day(), parts = day(A).activeMs + day(B).activeMs;
+  assert.equal(all.activeMs, 47 * MINUTE);
+  assert.equal(parts, all.activeMs - 2.5 * MINUTE, 'only the first report goes to B, where the time before it was counting');
+  assert.equal(store.view({ workspace: 'cccccccccccccccc' }).months[0].days.length, 0);
+  // A workspace's day has its own timeline, and none of the day's breaks or stretches.
+  assert.equal(day(A).spans.length >= 1, true);
+  assert.deepEqual([day(A).breaks, day(A).longestMs, day(A).games], [0, 0, 0]);
+});
+
+test('time still counting moves with the workspace it goes to, and a workspace view counts it', t => {
+  const { store, clock, work, day } = workspacesSetup(t);
+  store.beat({ idleMs: 0, focused: true, workspace: A });
+  work(10 * MINUTE, { focused: true, workspace: A });
+  // Two minutes reading an answer, with no input: counting, all of it A's.
+  for (let index = 0; index < 4; index++) { clock.now += 30_000; store.beat({ idleMs: (index + 1) * 30_000, focused: true, workspace: A }); }
+  assert.deepEqual(store.live().workspaceParts, { [A]: 1 });
+  assert.equal(day(A).activeMs, 12 * MINUTE);
+  assert.equal(day().activeMs, 12 * MINUTE);
+  assert.equal(day(B), undefined);
+});
+
+test('prompts, runs, tokens, cards, groups and merges count in their workspace too; games and unknown ids only for the day', t => {
+  const { store, day } = workspacesSetup(t);
+  noteActivity('prompts', 1, { workspace: A }); noteActivity('prompts', 1, { workspace: B }); noteActivity('prompts');
+  noteActivity('run', 1000, { provider: 'claude', workspace: A }); noteActivity('run', 500, { provider: 'codex', workspace: B }); noteActivity('run', 0, { provider: 'codex', workspace: A });
+  noteActivity('cards', 1, { workspace: A }); noteActivity('groups', 1, { workspace: A }); noteActivity('merges', 1, { workspace: B });
+  noteActivity('games', 1, { workspace: A }); noteActivity('prompts', 1, { workspace: '../../etc' });
+  const all = day(), a = day(A), b = day(B);
+  assert.deepEqual([all.prompts, all.runs, all.tokens, all.cards, all.groups, all.merges, all.games], [4, 3, 1500, 1, 1, 1, 1]);
+  assert.deepEqual([a.prompts, a.runs, a.tokens, a.cards, a.groups, a.merges, a.games], [1, 2, 1000, 1, 1, 0, 0]);
+  assert.deepEqual([b.prompts, b.runs, b.tokens, b.merges], [1, 1, 500, 1]);
+  assert.deepEqual(a.agents, { claude: 1000 });
+  const month = store.view({ workspace: A }).months[0];
+  assert.deepEqual(month.badges, [], 'badges are yours, not a workspace’s');
+  assert.equal(month.totals.runs, 2);
+  assert.equal(store.view().months[0].badges.length, 8);
+  assert.throws(() => store.view({ workspace: '../x' }), error => error.status === 400);
+});
+
+test('workspaces are counted from the first launch with them, kept with the file, checked on reading, and cleared with it', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-activity-since-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'activity.json');
+  // A file from before #199 has totals only.
+  fs.writeFileSync(file, JSON.stringify({ version: 1, days: { '2026-11-10': { prompts: 5, workspaces: { [A]: { ms: 60_000, prompts: 2, spans: [[1, 2], ['x']], agents: { claude: 10, 'B@D': 4 } }, nope: { prompts: 9 } } } } }));
+  const first = workspacesSetup(t, { file, start: at(16, 9) });
+  assert.equal(first.store.view().workspacesSince, at(16, 9));
+  const old = first.store.view({ workspace: A }).months[0].days[0];
+  assert.deepEqual([old.date, old.activeMs, old.prompts, old.spans, old.agents], ['2026-11-10', 60_000, 2, [[1, 2]], { claude: 10 }]);
+  first.store.close();
+  const again = workspacesSetup(t, { file, start: at(17, 9) });
+  assert.equal(again.store.view().workspacesSince, at(16, 9), 'the date is kept');
+  assert.equal(again.store.clear().workspacesSince, at(17, 9));
+  assert.equal(again.store.view({ workspace: A }).months[0].days.length, 0);
+});
+
 test('the activity routes report, count games, change settings and clear, and only on the computer', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-activity-http-'));
   fs.mkdirSync(path.join(directory, 'project'));
@@ -270,4 +358,14 @@ test('the activity routes report, count games, change settings and clear, and on
   assert.equal(cleared.months[0].totals.games, 0);
   assert.equal((await post('/nothing', {})).status, 404);
   assert.ok(IDLE_MS === 5 * MINUTE);
+  // One workspace's view (#199): the report names the open workspace, and its time goes there.
+  const project = app.registry.list()[0].id;
+  assert.equal(app.registry.broker(project).workspaceId, project, 'the workspace’s broker counts its runs there');
+  await post('/beat', { idleMs: 0, focused: true, workspace: project });
+  const counting = await (await post('/beat', { idleMs: 0, focused: true, workspace: project })).json();
+  assert.deepEqual(counting.workspaceParts, { [project]: 1 });
+  const scoped = await (await fetch(`${url}?workspace=${project}`)).json();
+  assert.equal(scoped.workspace, project);
+  assert.deepEqual(scoped.months[0].badges, []);
+  assert.equal((await fetch(`${url}?workspace=..%2Fx`)).status, 400);
 });

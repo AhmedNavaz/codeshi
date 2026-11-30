@@ -79,6 +79,8 @@ export class TaskCoordinator {
   constructor(main, { BrokerClass, acquireFolders = () => ({ release() {}, setProcess() {} }), withFolders = async (paths, operation, work) => work(), activeMutations = () => [], tests = null }) {
     Object.assign(this, { main, BrokerClass, acquireFolders, withFolders, activeMutations, tests });
     this.lanes = new Map(); this.closed = false; this.ticking = false; this.mainBusy = false; this.checking = new Map(); this.aborts = new Set();
+    // Tasks whose files an undo, redo or restore is changing (checkpointWork). Nothing merges, keeps or discards them meanwhile.
+    this.undoing = new Set();
     // Tasks whose copy is still being prepared. They hold a slot, and the queue leaves them alone until they start.
     this.preparing = new Map();
     // Waiting tasks look again when the main conversation's run begins or ends.
@@ -496,7 +498,7 @@ export class TaskCoordinator {
     const open = this.lanes.get(task.id);
     if (open) return open;
     if (!task.scopePath) return null;
-    const broker = new this.BrokerClass({ lane: true, workspace: task.scopePath, workspaceFolders: task.purpose === 'project-review' ? task.workspaceFolders : task.purpose === 'plan-chat' ? this.main.workspaceFolders.map(folder => ({ ...folder })) : [{ id: task.folderId, name: task.folderName, path: task.scopePath }], dataDir: path.join(this.directory(task), 'journal'), googleRoot: this.main.googleRoot, bins: this.main.configuredBins, contextPolicy: this.main.contextPolicy, handoffPreferences: this.main.handoff.preferences, verificationCadence: this.main.verificationCadence, contextLimit: this.main.contextLimit, contextRouting: () => c.routing?.mode || null, acquireMutation: operation => ['project-review', 'plan-chat'].includes(task.purpose) ? { release() {}, setProcess() {} } : this.acquireFolders([task.scopePath], `${operation} for “${task.title}”`) });
+    const broker = new this.BrokerClass({ lane: true, workspaceId: this.main.workspaceId, workspace: task.scopePath, workspaceFolders: task.purpose === 'project-review' ? task.workspaceFolders : task.purpose === 'plan-chat' ? this.main.workspaceFolders.map(folder => ({ ...folder })) : [{ id: task.folderId, name: task.folderName, path: task.scopePath }], dataDir: path.join(this.directory(task), 'journal'), googleRoot: this.main.googleRoot, accounts: this.main.accounts, bins: this.main.configuredBins, contextPolicy: this.main.contextPolicy, handoffPreferences: this.main.handoff.preferences, verificationCadence: this.main.verificationCadence, contextLimit: this.main.contextLimit, contextRouting: () => c.routing?.mode || null, acquireMutation: operation => ['project-review', 'plan-chat'].includes(task.purpose) ? { release() {}, setProcess() {} } : this.acquireFolders([task.scopePath], `${operation} for “${task.title}”`) });
     if (task.purpose === 'plan-chat') {
       broker.planChat = true; broker.mainConversation = c;
       // The Plan chat only reads, whatever the message box is set to, so it never holds a folder another chat writes to.
@@ -513,6 +515,9 @@ export class TaskCoordinator {
       };
     }
     broker.attachments = this.main.attachments; broker.skills.root = this.main.skills.root;
+    // The commit a copy's changes are measured from. Its checkpoints save it, so none from before the copy took in newer
+    // files from the folder is restored: merging would then take those files back out of the folder (src/checkpoints.mjs).
+    broker.copyBase = () => { const saved = (c.parallelTasks || []).find(item => item.id === task.id); return saved?.mode === 'worktree' ? saved.base || null : null; };
     // The workspace's real folders, which the task can't change: it works in its own copy, or directly in its own folder
     // (which its lane holds, so that one stays open to it). A copy is named, so the agent is told to make a change there.
     broker.guarded = this.guardedFor(task);
@@ -810,12 +815,56 @@ export class TaskCoordinator {
       return card ? { ...shown, cardColumn: card.task === task.id ? card.column : null } : shown;
     });
   }
-  // One task's conversation, as the page shows it. Undo works on the real folders from the main conversation, so a lane doesn't offer it.
+  // One task's conversation, as the page shows it. Its runs can be undone while its copy, or its folder, is there to change.
   view(c, id, options) {
     const task = this.find(c, id), lane = this.lane(c, task);
     if (!lane?.c) return { execution: { defaults: this.main.execution.defaults(c), active: this.main.execution.current(c, task.execution?.taskId), policies: [] }, id: null, messages: [], status: task.status, queue: [], runs: [], task: this.public(task), parallelTasks: this.list(c), checkpoints: {} };
+    const shown = lane.broker.view(lane.c, options);
     // The Plan's revision and suggestion come along, so the Plan beside a task's chat, such as the Plan chat (#162), stays current.
-    return { ...lane.broker.view(lane.c, options), task: this.public(task), parallelTasks: this.list(c), checkpoints: {}, boardRevision: c.boardRevision || 0, boardSuggest: c.boardSuggest ? (({ pid, pidStart, answers, ...rest }) => ({ ...rest, ...(answers ? { answered: true } : {}) }))(c.boardSuggest) : null, boardSplits: (c.boardSplits || []).map(({ pid, pidStart, ...rest }) => rest) };
+    return { ...shown, task: this.public(task), parallelTasks: this.list(c), checkpoints: this.undoBlocked(task) ? {} : shown.checkpoints || {}, boardRevision: c.boardRevision || 0, boardSuggest: c.boardSuggest ? (({ pid, pidStart, answers, ...rest }) => ({ ...rest, ...(answers ? { answered: true } : {}) }))(c.boardSuggest) : null, boardSplits: (c.boardSplits || []).map(({ pid, pidStart, ...rest }) => rest) };
+  }
+
+  // ---- Undo inside a task (#88). A task's runs save checkpoints of its own copy, or of its folder when it works there, in
+  // the task's own journal (src/checkpoints.mjs). Undo, redo and restore change only those files, under the lease the task's
+  // runs take, and never while it works, its tests run on the combined result, or its changes are being merged.
+  // Why a task has nothing to undo, or null when it has a copy or a folder to undo in.
+  undoBlocked(task) {
+    if (task.purpose === 'plan-chat') return 'The Plan chat only reads the workspace, so it has nothing to undo.';
+    if (task.purpose === 'project-review') return 'This task only prepares the app review, so it has nothing to undo.';
+    if (task.status === 'integrated') return `This task’s changes were merged into ${task.folderName}, and its copy is gone, so there is nothing to undo here.`;
+    if (task.status === 'kept') return `This task is kept as the branch ${task.integration?.branch || 'it was given'}, and its copy is gone, so there is nothing to undo here.`;
+    if (task.status === 'discarded') return 'This task’s changes were discarded with its copy, so there is nothing to undo.';
+    if (task.status === 'cancelled') return 'This task never started, so it has nothing to undo.';
+    if (task.closed) return 'This task is closed, so there is nothing to undo in it.';
+    if (!this.available(task) || task.status === 'detached') return `${task.folderName} is no longer in this workspace, so this task’s changes can’t be undone.`;
+    if (task.mode === 'worktree' && (!task.worktree || !fs.existsSync(task.worktree))) return 'This task’s working copy is gone, so there is nothing to undo.';
+    return null;
+  }
+  checkpointScope(c, id) {
+    const task = this.find(c, id), blocked = this.undoBlocked(task);
+    if (blocked) throw fail(blocked);
+    const lane = this.lane(c, task);
+    if (!lane?.c) throw fail('This task hasn’t started yet, so it has nothing to undo.');
+    return { task, lane };
+  }
+  // Runs work (broker, conversation) that changes the task's files: an undo, a redo or a restore.
+  async checkpointWork(c, id, work) {
+    const { task, lane } = this.checkpointScope(c, id);
+    if (lane.broker.running) throw fail('Wait for this task’s run to finish before undoing its changes.');
+    if (this.checking.has(task.id)) throw fail('Its tests are running on the combined result. Wait for them to finish.');
+    if (this.undoing.has(task.id)) throw fail('An undo in this task is already under way.');
+    const lease = lane.broker.acquireMutation('undo');
+    this.undoing.add(task.id);
+    try { return await work(lane.broker, lane.c); }
+    finally {
+      this.undoing.delete(task.id); lease.release();
+      // An undo can put back files an agent was resolving, with their markers, so resolving is open again until they're gone.
+      if (task.resolve && task.worktree && fs.existsSync(task.worktree)) {
+        const open = unfinishedFiles(task.worktree, task.resolve).length > 0;
+        if (open !== Boolean(task.resolve.open)) this.update(c, task, { resolve: { ...task.resolve, open } });
+      }
+      setImmediate(() => this.tick(c));
+    }
   }
 
   // A task's own changes, reviewed by another agent from inside the task (#88). The reviewer reads a copy of the files the
@@ -965,6 +1014,7 @@ export class TaskCoordinator {
     const task = this.find(c, id);
     if (task.mode !== 'worktree' || ENDED.has(task.status)) throw fail('This task has nothing to merge.');
     if (this.lanes.get(task.id)?.broker.running) throw fail('Wait for this task to finish, or stop it, before merging.');
+    if (this.undoing.has(task.id)) throw fail('Wait for the undo in this task to finish.');
     if (!fs.existsSync(task.worktree)) throw fail('This task’s working copy is gone, so there is nothing to merge.');
     if (!fs.existsSync(task.repoRoot)) throw fail(`${task.folderName} is unavailable, so nothing can be merged into it.`);
     return task;
@@ -1059,7 +1109,7 @@ export class TaskCoordinator {
       if (!quiet) this.main.message(c, 'system', count ? `Merged “${task.title}” into ${task.folderName}: ${count} file${count === 1 ? '' : 's'}.` : `“${task.title}” had nothing left to merge into ${task.folderName}.`);
       // Past the files saved with their diffs, the names alone are kept, so work that builds on this starts with them all (mergedBefore).
       this.finish(c, task, { status: 'integrated', integration: { files: count, at: new Date().toISOString(), changes, ...(plan.files.length > changes.length ? { totalFiles: plan.files.length, rest: plan.files.slice(changes.length, changes.length + MAX_INTEGRATION_REST).map(file => file.path) } : {}) } });
-      if (count) noteActivity('merges');
+      if (count) noteActivity('merges', 1, { workspace: this.main.workspaceId });
       return { merged: count, task: this.public(task) };
     });
   }
@@ -1079,6 +1129,7 @@ export class TaskCoordinator {
   discard(c, id) {
     const task = this.find(c, id);
     if (this.lanes.get(task.id)?.broker.running) throw fail('Stop this task before discarding it.');
+    if (this.undoing.has(task.id)) throw fail('Wait for the undo in this task to finish.');
     if (task.status === 'waiting') { this.finish(c, task, { status: 'cancelled', reason: null }); return { task: this.public(task) }; }
     if (task.mode !== 'worktree') throw fail('This task worked directly in the folder, so there is no separate copy to discard.');
     this.finish(c, task, { status: 'discarded' });

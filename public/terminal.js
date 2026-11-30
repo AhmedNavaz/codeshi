@@ -66,19 +66,11 @@
     return { ...palettes[light ? 'light' : 'dark'], background: read('--panel-bg') || (light ? '#f4efe6' : '#161513'), foreground: read('--text') || (light ? '#3d362f' : '#d6cec2'), cursor: read('--text-strong') || read('--text'), cursorAccent: read('--panel-bg') || (light ? '#f8f8f8' : '#181818'), selectionBackground: light ? '#add6ff' : '#264f78' };
   }
 
-  // Links in a shell's output open in the browser with a click (#83): addresses it prints, also when they wrap onto the
-  // next line, and links a program marks up itself (OSC 8). Both follow the desktop bridge's rules, checked here too so
-  // a web browser opens the same ones, in a new tab: HTTPS, or HTTP to this computer, with no name or password. One
-  // that can't open says so in the panel. xterm opens a link on any button's release, so a right-click, or a drag that
-  // selects text in a link, is left to do what it does.
-  const opens = url => !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
-  async function openLink(event, term, uri) {
-    if (event.button !== 0 || term.hasSelection()) return;
-    let url = null; try { url = new URL(uri); } catch { /* Not an address. */ }
-    if (!url || !opens(url)) { message('That link didn’t open. The terminal opens HTTPS links, and HTTP links to localhost, without a name or password.'); return; }
-    try { if (window.relayDesktop?.openExternal) await window.relayDesktop.openExternal(url.href); else window.open(url.href, '_blank', 'noopener,noreferrer'); message(''); }
-    catch (error) { message(`That link didn’t open. ${String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')}`); }
-  }
+  // Links in a shell's output (#83), and the file paths it prints (#161), open from a menu beside them, or at once with
+  // ⌘-click: addresses it prints, also when they wrap onto the next line, and links a program marks up itself (OSC 8).
+  // terminal-links.js has the menu and the rules: HTTPS, or HTTP to this computer, with no name or password, and only
+  // files in the workspace's folders. One that can't open says so in the panel. xterm opens a link on any button's
+  // release, so a right-click, or a drag that selects text in a link, is left to do what it does.
 
   // Add to message (#71) puts terminal output in the message box as a code block that names its folder: the selection,
   // or with nothing selected, the screen as it shows. It only happens when asked, and nothing reaches an agent until
@@ -169,12 +161,14 @@
     const host = element('div', 'terminal-view');
     host.dataset.projectId = session.projectId; host.dataset.sessionId = session.id; host.hidden = true;
     $('terminal-views').append(host);
-    // An OSC 8 link's text needn't be its address, so pointing at one shows where it goes. Other schemes reach openLink
-    // too, so a file link says why it stays closed rather than not being a link.
-    const linkHandler = { activate: (event, uri) => openLink(event, term, uri), hover: (event, uri) => { host.title = uri; }, leave: () => { host.title = ''; }, allowNonHttpProtocols: true };
+    // An OSC 8 link's text needn't be its address, so pointing at one shows where it goes. Other schemes reach the menu
+    // too, so a file link opens as a file of the workspace, or says why it stays closed rather than not being a link.
+    let links = null;
+    const linkHandler = { activate: (event, uri) => links?.handler(event, uri), hover: (event, uri) => { host.title = uri; }, leave: () => { host.title = ''; }, allowNonHttpProtocols: true };
     const term = new Terminal({ cursorBlink: true, fontFamily: (typeof getComputedStyle === 'function' && getComputedStyle(document.documentElement).getPropertyValue('--mono').trim()) || 'Menlo, monospace', fontSize: 13, lineHeight: 1.25, scrollback: 5000, allowProposedApi: false, macOptionIsMeta: false, linkHandler, theme: theme() });
     const fit = new FitAddon();
-    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => openLink(event, term, uri))); term.open(host);
+    links = window.relayTerminalLinks?.attach({ term, session: () => session.id, projectId: () => session.projectId, say: text => message(text), hover: text => { host.title = text; }, files: true }) || null;
+    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri))); term.open(host);
     view = { id: session.id, projectId: session.projectId, term, fit, host, stream: null, queue: '', sending: false, resizeTimer: null };
     // The pane last clicked or typed in is the one End and New session act on.
     const use = () => { const current = sessions(view.projectId).find(item => item.id === view.id); if (current && layout(view.projectId).focus.get(current.tabId) !== view.id) { layout(view.projectId).focus.set(current.tabId, view.id); if (view.projectId === projectId()) render(); } };

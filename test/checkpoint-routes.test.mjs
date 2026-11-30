@@ -38,7 +38,8 @@ test('checkpoint routes list history, enforce the workspace lease and restore on
   await assert.rejects(call('/api/checkpoints/apply', 'POST', { target, digest: 'stale' }), /Review the changes again/);
   await assert.rejects(call('/api/checkpoints/apply', 'POST', { target, digest: preview.value.digest, conversation: { count: 'all' } }), /Review the conversation rewind again/);
   assert.equal(preview.value.conversation.available, false, 'Nothing was said after this checkpoint, so there is nothing to rewind.');
-  await assert.rejects(call('/api/checkpoints', 'GET', {}, '&task=parallel'), /main workspace conversation/);
+  await assert.rejects(call('/api/checkpoints', 'GET', {}, '&task=parallel'), error => error.status === 404 && /no longer here/.test(error.message), 'A task that isn’t here has no Timeline.');
+  await assert.rejects(call('/api/checkpoints/apply', 'POST', { target, digest: preview.value.digest }, '&task=parallel'), /no longer here/);
   await assert.rejects(call('/api/checkpoints', 'POST'), error => error.status === 405);
   assert.equal((await call('/api/checkpoints/apply', 'POST', { target, digest: preview.value.digest })).status, 200);
   assert.equal(fs.readFileSync(path.join(workspace, 'file.txt'), 'utf8'), 'before\n');

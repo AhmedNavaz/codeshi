@@ -85,6 +85,8 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
       const url = new URL(req.url, base());
       if (req.method === 'POST' && (req.headers.origin !== base() || req.headers['x-ai-relay'] !== '1')) fail('Send from the paired Codeshi page.', 403);
       if (url.pathname === '/api/phone' || url.pathname.startsWith('/api/phone/')) fail('Manage remote access on the computer.', 403);
+      // Accounts are added, signed in, signed out and removed on the computer (#186); a phone only reads them, as remote access does.
+      if (req.method !== 'GET' && (url.pathname === '/api/accounts' || url.pathname.startsWith('/api/accounts/') || /^\/api\/providers\/[^/]+\/(?:connect|disconnect|cancel)$/.test(url.pathname))) fail('Manage accounts on the computer.', 403);
       if (req.method === 'GET' && ['/phone-pair.js', '/phone.css', '/editor-theme.css', '/phone-theme.js', '/mark.svg'].includes(url.pathname)) {
         res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.js') ? 'text/javascript; charset=utf-8' : url.pathname.endsWith('.css') ? 'text/css; charset=utf-8' : 'image/svg+xml' });
         return res.end(fs.readFileSync(new URL(url.pathname.slice(1), publicDir)));

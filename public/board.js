@@ -108,6 +108,11 @@
   let subEdit = null, draftNotice = null, suggestConfirm = null;
   // The answers you last sent to a planner's questions, shown while it drafts with them (#162).
   let sent = null;
+  // Draft or Run (#191), as you last left it. runCard: the card chosen in Run, whose chat is beside it; runWant: the task
+  // asked for before the Plan has its cards, matched to its card once they load. runAll: every finished card shown.
+  const MODE_KEY = 'throughline:board-mode';
+  let mode = (() => { try { return localStorage.getItem(MODE_KEY) === 'run' ? 'run' : 'draft'; } catch { return 'draft'; } })();
+  let runCard = null, runWant = null, runAll = false, runDrawn = null;
   const cards = () => board?.cards || [];
   const shown = card => !filter || (card.labels || []).some(name => name.toLowerCase() === filter);
   // Every label on the board, in the case first used, with how many cards have it.
@@ -263,13 +268,29 @@
   // Small stroke icons for the card's footer, drawn like the rest of the app's icons.
   const glyph = d => { const icon = svg('svg'); icon.setAttribute('class', 'icon'); icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('aria-hidden', 'true'); for (const part of d.split('|')) { const path = svg('path'); path.setAttribute('d', part); icon.append(path); } return icon; };
   const ICONS = { retry: 'M20 12a8 8 0 1 1-2.6-5.9|M20 4v5h-5', handoff: 'M16 4l4 4-4 4|M20 8H5|M8 20l-4-4 4-4|M4 16h15', checks: 'M4 12.5l3 3 6-7|M14 9h6M14 15h6', waits: 'M4 6h7a4 4 0 0 1 4 4v8|M11 14l4 4 4-4', smart: 'M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z', subtasks: 'M5 6h4M5 12h4M5 18h4|M13 6h6M13 12h6M13 18h6', files: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z|M14 3v5h5', attach: 'm8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9' };
-  // Who does a card, in a few words: its task's agent while it runs, otherwise Smart routing or the agent chosen.
+  // Who worked on a card's run when more than one agent or model did (#97): in full, with each model and why it took over,
+  // and in short, the agents alone, for the card's face. A move to another model of the same agent (#198) shows in full.
+  const BECAUSE = { handoff: 'after a handoff', model: 'after a model switch', retry: 'on a retry', 'follow-up': 'for a follow-up', repair: 'for a repair' };
+  const workerName = item => [AGENT[item.provider] || item.provider, modelLabel(item.provider, item.model)].filter(Boolean).join(' · ');
+  function workedBy(list) {
+    const text = list.map((item, index) => index ? `then ${workerName(item)}${BECAUSE[item.why] ? ` ${BECAUSE[item.why]}` : ''}` : workerName(item)).join(', ');
+    const agents = list.map(item => AGENT[item.provider] || item.provider).filter((name, index, all) => name !== all[index - 1]);
+    return { text, short: agents.join(', then ') };
+  }
+  // The run a card in Review or Done came from, once its task isn't listed with it.
+  const ranOf = card => ['review', 'done'].includes(card.column) && !card.taskState ? card.attempts?.at(-1) || null : null;
+  // Who does a card, in a few words: its task's agent while it runs, who did it once it has run, otherwise Smart routing or
+  // the agent chosen.
   function whoOf(card) {
-    const provider = card.taskState?.provider || card.agent?.provider || null;
+    const provider = card.taskState?.provider || card.agent?.provider || null, by = card.taskState?.by || ranOf(card)?.by;
     // A running card names the agent, model and effort its run is on now, which can change from one subtask to the next.
+    // One handed on to it says who had it before, in its tooltip.
     const live = liveOf(card);
-    if (live?.provider) return { provider: live.provider, short: AGENT[live.provider] || live.provider, text: [AGENT[live.provider] || live.provider, live.model ? modelLabel(live.provider, live.model) : '', effortWord(live.effort)].filter(Boolean).join(' · ') };
-    if (card.taskState?.provider) return { provider, text: AGENT[provider] || provider };
+    if (live?.provider) return { provider: live.provider, short: AGENT[live.provider] || live.provider, text: [AGENT[live.provider] || live.provider, live.model ? modelLabel(live.provider, live.model) : '', effortWord(live.effort)].filter(Boolean).join(' · '), ...(by ? { title: workedBy(by).text } : {}) };
+    if (by) { const worked = workedBy(by); return { provider: by.at(-1).provider, short: worked.short, text: worked.text, title: worked.text }; }
+    if (card.taskState?.provider) return { provider, text: [AGENT[provider] || provider, modelLabel(provider, card.taskState.model)].filter(Boolean).join(' · '), short: AGENT[provider] || provider };
+    const ran = ranOf(card);
+    if (ran?.provider) return { provider: ran.provider, text: workerName(ran), short: AGENT[ran.provider] || ran.provider };
     if (card.agent) return { provider, text: [AGENT[provider] || provider, card.agent.model ? modelLabel(provider, card.agent.model) : ''].filter(Boolean).join(' · ') };
     if (card.auto) return { provider: 'auto', text: modeName(card), smart: true };
     // In Flow a card with no agent runs on Auto when it runs (#132), so it says so rather than asking for one.
@@ -354,7 +375,7 @@
     for (const row of document.querySelectorAll('.board-outline-live')) { const card = cardBy(row.dataset.outlineLive); const live = card && liveOf(card); if (live) { const text = [whoOf(card).text, live.now, ...live.usage].filter(Boolean).join(' · '); if (row.textContent !== text) row.textContent = text; } }
     for (const card of cards().filter(item => item.column === 'doing')) {
       const live = liveOf(card), needs = live?.needs || 0, before = heard.get(card.id);
-      if (before !== undefined && needs && !before) api.announce(`“${card.title}” needs you: open its task beside the Plan.`);
+      if (before !== undefined && needs && !before) api.announce(`“${card.title}” needs you. Open it in Run.`);
       heard.set(card.id, needs);
     }
     paintTotals();
@@ -543,9 +564,7 @@
     selected = selected === id ? null : id; failure = ''; suggestConfirm = null;
     draft = selected && cardBy(selected) ? editable(cardBy(selected)) : null; drawn = null;
     render();
-    // A card that's working shows its task beside the Plan: its messages, approvals, questions and Stop (#162 stage 5).
-    const chosen = selected && cardBy(selected);
-    if (chosen?.column === 'doing' && chosen.taskState?.id && api.getState().taskId !== chosen.taskState.id) openTask(chosen);
+    // A card that's working is followed in Run (#191): in Draft it opens locked, with Follow it in Run, and the Plan chat stays.
     if (selected) focusDrawer();
   }
   function openNew(column = 'backlog', at = null, prefill = {}) {
@@ -651,7 +670,7 @@
     notes.addEventListener('input', () => { draft.notes = notes.value; changed(); });
     parts.push(slot(title, 'main'), slot(notes, 'main'));
     parts.push(slot(attachedField(draft, locked), 'main'));
-    if (locked) parts.push(slot(node('p', 'board-note', 'An agent is working from this card. Stop it to change what it says.'), 'main'));
+    if (locked) parts.push(slot(node('p', 'board-note', 'An agent is working from this card, so it’s locked here. Follow it, answer it or stop it in Run; stop it to change what it says.'), 'main'));
     // Labels are yours to sort by: the agent isn't told them, so they can change while it works.
     const tags = node('div', 'board-labels-edit'), entry$ = node('input', 'board-label-input'), options = node('datalist');
     options.id = 'board-label-options'; entry$.setAttribute('list', options.id);
@@ -1124,14 +1143,16 @@
       const pick = card.auto && !card.agent && !shut(card) ? autoPick(card) : null;
       // Why it can't run now, asked again on the click: an edit since it was drawn can change the answer.
       const whyNot = () => shut(card) ? 'Closed to agents. Open it to agents to run it.' : !runnable(card) ? notRunnable(card) : pick?.error ? pick.error : dirty() ? 'Save your changes first.' : '';
-      const run = busyButton(button('Run', () => { const why = whyNot(); if (why) { refuse(`“${card.title}” can’t run yet. ${why}`); return; } const chosen = assignments([card]); if (chosen.error) { refuse(chosen.error); return; } const billing = billingFor([card], chosen.assignments); if (!billing) return; act('/api/board/run', { ids: [card.id], assignments: chosen.assignments, ...billing }, () => api.announce(`“${card.title}” is running as a task.`), `run:${card.id}`); }, 'primary-button'), `run:${card.id}`, 'Starting…');
+      const run = busyButton(button('Run', () => { const why = whyNot(); if (why) { refuse(`“${card.title}” can’t run yet. ${why}`); return; } const chosen = assignments([card]); if (chosen.error) { refuse(chosen.error); return; } const billing = billingFor([card], chosen.assignments); if (!billing) return; act('/api/board/run', { ids: [card.id], assignments: chosen.assignments, ...billing }, () => { api.announce(`“${card.title}” is running as a task.`); followRun([card.id]); }, `run:${card.id}`); }, 'primary-button'), `run:${card.id}`, 'Starting…');
       blockedLook(run, whyNot(), pick ? `Run this card as its own task. ${pick.text}.` : 'Run this card as its own task.');
       row.append(run, ...(card.agent || inFlow() ? [scheduleButton(card)] : []));
       const toBacklog = link(move('Move to Backlog', 'backlog')); toBacklog.dataset.foot = '1'; quiet.append(toBacklog);
     }
     if (card.column === 'doing') {
       const stopping = card.taskState?.status === 'running';
-      row.append(button('Open its task', () => openTask(card), 'primary-button'), busyButton(button(stopping ? 'Stop' : 'Cancel', () => act(`/api/board/cards/${card.id}/stop`, {}, undefined, `stop:${card.id}`)), `stop:${card.id}`, stopping ? 'Stopping…' : 'Cancelling…'));
+      // In Draft a working card is locked (#191): it is followed, answered and stopped in Run.
+      if (mode === 'draft') row.append(button('Follow it in Run', () => setMode('run', { card: card.id }), 'primary-button'));
+      else row.append(button('Open its task', () => openTask(card), 'primary-button'), busyButton(button(stopping ? 'Stop' : 'Cancel', () => act(`/api/board/cards/${card.id}/stop`, {}, undefined, `stop:${card.id}`)), `stop:${card.id}`, stopping ? 'Stopping…' : 'Cancelling…'));
     }
     if (card.column === 'review') {
       const accept = busyButton(button('Accept', () => act(`/api/board/cards/${card.id}/accept`, {}, () => api.announce(`“${card.title}” is done.`), `accept:${card.id}`), 'primary-button'), `accept:${card.id}`, 'Accepting…');
@@ -1298,7 +1319,8 @@
   function history(card) {
     if (!card.attempts?.length) return [];
     const list = node('ol', 'board-history');
-    list.append(...[...card.attempts].reverse().map(item => node('li', '', `${AGENT[item.provider] || item.provider} · ${item.outcome ? OUTCOME[item.outcome] || item.outcome : 'Running'} · ${when(item.endedAt || item.startedAt)}`)));
+    // Each run names who did it, with the model, and everyone who took over during it (#97).
+    list.append(...[...card.attempts].reverse().map(item => node('li', '', `${item.by ? workedBy(item.by).text : item.provider ? workerName(item) : 'Auto'} · ${item.outcome ? OUTCOME[item.outcome] || item.outcome : 'Running'} · ${when(item.endedAt || item.startedAt)}`)));
     const box = node('details', 'board-history-box'); box.append(node('summary', '', `Runs (${card.attempts.length})`), list);
     return [box];
   }
@@ -1518,8 +1540,8 @@
     const box = node('section', `board-result${ok ? '' : ' trouble'}`); box.setAttribute('aria-label', `Result of “${card.title}”`);
     const head = node('div', 'board-result-head'), mark = node('span', 'board-result-mark'); mark.setAttribute('aria-hidden', 'true');
     mark.append(glyph(ok ? 'M5 12.5l4.5 4.5L19 7.5' : 'M12 7v6|M12 16.5v.5'));
-    const provider = card.taskState?.provider || card.attempts?.at(-1)?.provider, model = card.taskState?.model || card.attempts?.at(-1)?.model;
-    const who = [provider ? [AGENT[provider] || provider, modelLabel(provider, model)].filter(Boolean).join(' · ') : '', result.at ? when(result.at) : ''].filter(Boolean).join(' · ');
+    const provider = card.taskState?.provider || card.attempts?.at(-1)?.provider, model = card.taskState?.model || card.attempts?.at(-1)?.model, by = card.taskState?.by || card.attempts?.at(-1)?.by;
+    const who = [by ? workedBy(by).text : provider ? workerName({ provider, model }) : '', result.at ? when(result.at) : ''].filter(Boolean).join(' · ');
     head.append(mark, node('h3', 'board-result-title', result.status === 'complete' ? 'Result' : `Result · ${OUTCOME[result.status] || result.status}`), ...(who ? [node('span', 'board-result-who', who)] : []));
     const atKey = result.at ?? '__none__', reply = replies.get(card.id), currentReply = reply && reply.at === atKey ? reply : null;
     if (!currentReply && (card.taskState || result.summary)) readReply(card);
@@ -1666,6 +1688,7 @@
     }
     catch { replying.delete(id); return; }
     if (selected === id) { drawn = null; renderDrawer(); }
+    if (mode === 'run' && runCard === id && showing) { runDrawn = null; drawRunView(); }
   }
   function answerBlock(text) {
     const md = window.relayPhoneLogic, host = node('div', 'board-result-answer markdown');
@@ -1807,7 +1830,7 @@
       const { limit } = flow ? readShared() : { limit: null };
       const auto = assignments(chosen); if (auto.error) { refuse(auto.error); return; }
       const billing = billingFor(chosen, auto.assignments); if (!billing) return;
-      act('/api/board/run', { ids: chosen.map(card => card.id), assignments: auto.assignments, ...billing, ...(limit ? { shared: limit } : {}) }, () => { api.announce(`${plural(chosen.length, 'card')} running as tasks.`); selected = null; }, 'run-many');
+      act('/api/board/run', { ids: chosen.map(card => card.id), assignments: auto.assignments, ...billing, ...(limit ? { shared: limit } : {}) }, () => { api.announce(`${plural(chosen.length, 'card')} running as tasks.`); selected = null; followRun(chosen.map(card => card.id)); }, 'run-many');
     }, 'primary-button');
     busyButton(run, 'run-many', 'Starting…');
     // The button follows the limit as you type, without drawing the panel again.
@@ -1992,7 +2015,7 @@
     // A Flow schedule is run, changed and resumed by you only in Flow; outside it those say why instead.
     const outside = flow && !inFlow() ? 'Turn Flow on to do this. A Flow schedule runs only with Flow’s say-so.' : '';
     const guarded = (label, action, kind) => { const value = button(label, () => { if (outside) { refuse(outside); return; } action(); }, kind); blockedLook(value, outside); return value; };
-    actions.append(guarded('Run now', () => act(`/api/board/schedules/${item.id}/run`, {}, () => api.announce(`“${item.title}” is running as ${several ? 'tasks' : 'a task'}.`)), item.missed ? 'primary-button' : 'secondary-button'));
+    actions.append(guarded('Run now', () => act(`/api/board/schedules/${item.id}/run`, {}, () => { api.announce(`“${item.title}” is running as ${several ? 'tasks' : 'a task'}.`); if (item.target.type !== 'prompt') followRun(item.target.type === 'cards' ? item.target.cards.map(one => one.cardId) : [item.target.cardId]); }), item.missed ? 'primary-button' : 'secondary-button'));
     if (item.missed) actions.append(button('Dismiss', () => act(`/api/board/schedules/${item.id}/dismiss`)));
     actions.append(guarded('Edit', () => editSchedule(item, back)));
     if (item.nextAt || item.waiting || item.paused) actions.append(item.paused ? guarded('Resume', () => act(`/api/board/schedules/${item.id}/resume`, {}, () => api.announce('Schedule resumed.'))) : button('Pause', () => act(`/api/board/schedules/${item.id}/pause`, {}, () => api.announce('Schedule paused.'))));
@@ -2119,17 +2142,16 @@
     return opening;
   }
   const THREAD_STATE = { running: 'Working', waiting: 'Waiting to start', complete: 'Finished', stopped: 'Stopped', failed: 'Didn’t finish', integrated: 'Merged', kept: 'Kept as a branch', discarded: 'Changes discarded', cancelled: 'Cancelled', blocked: 'Blocked', lost: 'Copy gone', detached: 'Folder removed' };
-  // Working cards first, then the ones waiting for your review, then the rest, each in the Plan's order.
-  const THREAD_ORDER = { doing: 0, review: 1, ready: 2, backlog: 2, done: 3 };
   function drawThreads() {
     const bar = $('plan-threads'); if (!bar) return;
     const state = api.getState(), current = state.taskDraft ? null : state.taskId, chat = board?.chat;
-    const rows = [{ id: planChatId(), title: fallback() ? 'Workspace chat' : 'Plan chat', kind: 'chat', status: chat?.running ? 'running' : 'idle', approvals: chat?.approvals || 0 },
-      // Only cards that are working, waiting, asking for approval or awaiting your review, and the one open now. A finished card's task opens from the card.
-      ...cards().filter(card => card.taskState?.conversationId && (card.taskState.id === current || ['running', 'waiting'].includes(card.taskState.status) || card.taskState.approvals > 0 || card.column === 'review')).sort((a, b) => (THREAD_ORDER[a.column] ?? 2) - (THREAD_ORDER[b.column] ?? 2)).map(card => ({ id: card.taskState.id, title: card.title, kind: 'card', status: card.taskState.status, approvals: card.taskState.approvals || 0, review: card.column === 'review' }))];
+    // Draft (#191) has the Plan chat. Run lists its cards on the left, so the bar only names the card whose chat this is.
+    const shownCard = mode === 'run' && current && current !== planChatId() ? cardOfTask(current) : null;
+    const rows = shownCard ? [{ id: current, title: shownCard.title, kind: 'card', status: shownCard.taskState?.id === current ? shownCard.taskState.status : (api.getState().conversation?.parallelTasks || []).find(task => task.id === current)?.status || 'complete', approvals: shownCard.taskState?.id === current ? shownCard.taskState.approvals || 0 : 0, review: shownCard.column === 'review' }]
+      : [{ id: planChatId(), title: fallback() ? 'Workspace chat' : 'Plan chat', kind: 'chat', status: chat?.running ? 'running' : 'idle', approvals: chat?.approvals || 0 }];
     const onChat = (!current && fallback()) || (current && current === planChatId());
     emptyState(showing && chatHere());
-    const key = JSON.stringify([rows, current, showing, chatFailed]);
+    const key = JSON.stringify([rows, current, showing, chatFailed, mode]);
     if (bar.dataset.drawn === key) return;
     bar.dataset.drawn = key; bar.hidden = !showing;
     bar.replaceChildren(...rows.map(row => {
@@ -2296,7 +2318,9 @@
     if (selected === 'run') { $('board-drawer-title').textContent = 'Run Ready cards'; body.replaceChildren(...runPanel()); return; }
     if (selected === 'schedules') { $('board-drawer-title').textContent = 'Schedules'; body.replaceChildren(...schedulesPanel()); return; }
     if (selected === 'schedule') { if (!sdraft) { selected = 'schedules'; drawn = null; renderDrawer(); return; } $('board-drawer-title').textContent = sdraft.id ? 'Edit schedule' : 'New schedule'; body.replaceChildren(...scheduleForm()); return; }
-    $('board-drawer-title').textContent = selected === 'new' ? `New card · ${COLUMNS.find(([id]) => id === draft.column)[1]}` : `${card.draft ? draftWord(card) : COLUMNS.find(([id]) => id === card.column)[1]}${card.agent ? ` · ${AGENT[card.agent.provider]}` : card.auto ? ` · ${modeName(card)}` : ''}`;
+    // A card that has run names who is on it or did it, which a handoff can make another agent than the one chosen (#97).
+    const did = selected !== 'new' && !card.draft && ['doing', 'review', 'done'].includes(card.column) ? whoOf(card) : null;
+    $('board-drawer-title').textContent = selected === 'new' ? `New card · ${COLUMNS.find(([id]) => id === draft.column)[1]}` : `${card.draft ? draftWord(card) : COLUMNS.find(([id]) => id === card.column)[1]}${did?.provider && did.provider !== 'auto' ? ` · ${did.short || did.text}` : card.agent ? ` · ${AGENT[card.agent.provider]}` : card.auto ? ` · ${modeName(card)}` : ''}`;
     // Someone writing a comment keeps their place when the drawer is drawn again.
     const writing = ['board-comment-input', 'board-comment-send'].some(name => document.activeElement?.classList?.contains(name)) && body.contains(document.activeElement);
     const fields$ = editor(card), part = name => fields$.filter(item => item.dataset.slot === name);
@@ -2711,6 +2735,190 @@
     const note = $('board-earlier'); if (!note) return;
     const plan = api.getState().conversation?.orchestrations?.[0], open = plan && ['running', 'stopped'].includes(plan.status);
     if (note.hidden === Boolean(open)) note.hidden = !open;
+  }
+
+  // ---- Draft and Run (#191)
+  // One Plan, two views. Draft is for planning: the cards, their groups and what waits for what, with the Plan chat beside
+  // them. Run shows only what has started, as one list: the cards that need you, are working, wait, didn't finish or
+  // finished, each with its agent, where it stands and what to do with it, and the chat of the one chosen beside it.
+  // Starting cards switches to Run. Going back to Draft stops nothing, and a working card is locked there.
+  const RUN_GROUPS = [['needs', 'Needs you'], ['working', 'Working'], ['waiting', 'Waiting'], ['stopped', 'Didn’t finish'], ['finished', 'Finished']];
+  const FINISHED_SHOWN = 5;
+  // Where a card sits in Run, or null when it hasn't started (or was sent back to be planned again).
+  function runKind(card) {
+    if (card.draft) return null;
+    const task = liveTask(card), base = card.taskState, status = task?.status || base?.status, asks = task ? task.approvals : base?.approvals;
+    if (card.column === 'doing') return asks > 0 ? 'needs' : status === 'running' || card.splitting ? 'working' : 'waiting';
+    // Finished and waiting for you, unless its tests or a review round are still going.
+    if (card.column === 'review') return stateOf(card)?.tone === 'running' ? 'working' : 'needs';
+    if (card.column === 'ready' && /already running/i.test(card.reason || '')) return 'waiting';
+    if (['ready', 'backlog'].includes(card.column) && card.reason && card.attempts?.length && !/^Sent back/.test(card.reason)) return 'stopped';
+    if (card.column === 'done' && (card.taskState || card.result || card.attempts?.length)) return 'finished';
+    return null;
+  }
+  function runCards() {
+    const out = new Map(RUN_GROUPS.map(([key]) => [key, []]));
+    for (const card of ordered(cards())) { const kind = runKind(card); if (kind) out.get(kind).push(card); }
+    // An agent waiting on an approval or an answer comes before a card waiting for your review; the latest finished first.
+    out.get('needs').sort((a, b) => (a.column === 'doing' ? 0 : 1) - (b.column === 'doing' ? 0 : 1));
+    out.get('finished').sort((a, b) => String(b.acceptedAt || b.result?.at || '').localeCompare(String(a.acceptedAt || a.result?.at || '')));
+    return out;
+  }
+  const runList = () => RUN_GROUPS.flatMap(([key]) => runCards().get(key));
+  // The chat a card in Run opens: its task's, or its last run's while that task is still listed.
+  function chatOf(card) {
+    if (!card) return null;
+    if (card.taskState?.conversationId) return card.taskState.id;
+    const last = card.attempts?.at(-1)?.taskId, task = last ? (api.getState().conversation?.parallelTasks || []).find(item => item.id === last) : null;
+    return task?.conversationId ? task.id : null;
+  }
+  const cardOfTask = id => id ? cards().find(card => card.taskState?.id === id || (card.attempts || []).some(item => item.taskId === id)) || null : null;
+  // What a finished card did, in a few words: the files and its tests.
+  function resultWords(card, { tests = true } = {}) {
+    if (!card.result) return '';
+    const copy = card.taskState?.hasWorktree && Number.isInteger(card.taskState.copyFiles) ? card.taskState.copyFiles : null, count = copy ?? card.result.files;
+    const files = count == null ? '' : card.result.status === 'integrated' ? (count ? `${plural(count, 'file')} merged` : 'Nothing merged') : count ? `${plural(count, 'file')} changed` : 'No changes';
+    const tested = tests && card.result.tests && !['no-change', 'running'].includes(card.result.tests) ? testsWord(card.result.tests, card.result) : '';
+    return [files, tested].filter(Boolean).join(' · ');
+  }
+  // Switches between Draft and Run. A card with unsaved edits asks first. Run opens the chosen card's chat (card names
+  // which), Draft the Plan chat, unless chat is false because the caller opens one itself.
+  function setMode(next, { card = null, chat = true, announce = true } = {}) {
+    if (!['draft', 'run'].includes(next)) return false;
+    if (selected && dirty() && !window.confirm('Leave this card without saving your changes?')) return false;
+    const changed = mode !== next;
+    mode = next; try { localStorage.setItem(MODE_KEY, next); } catch { /* A convenience only. */ }
+    if (card) { runCard = card; runWant = null; }
+    if (next === 'run') { selected = null; draft = null; sdraft = null; picked$ = null; drawn = null; }
+    runDrawn = null; render();
+    if (chat && showing) {
+      if (next === 'run') { const pick = (runCard && cardBy(runCard)) || firstRun(); if (pick) pickRun(pick.id); }
+      else if (!onPlanChat()) openChat();
+    }
+    if (changed && announce) api.announce(next === 'run' ? 'Run: the cards that started.' : 'Draft: plan the cards with the Plan chat.');
+    return true;
+  }
+  // The card Run opens on: the first that needs you, then working, and so on, preferring one with a chat to show.
+  const firstRun = () => { const list = runList(); return list.find(chatOf) || list[0] || null; };
+  async function pickRun(id, { focus = false } = {}) {
+    runCard = id; runWant = null; runDrawn = null; drawRunView();
+    const taskId = chatOf(cardBy(id));
+    if (taskId && api.getState().taskId !== taskId) { showChat(); try { await api.setTask(taskId); } catch (error) { api.showNotice(error.message); } }
+    drawThreads();
+    if (focus) $('message-input')?.focus();
+  }
+  // Starting cards from Draft, or a schedule's Run now, follows them in Run.
+  const followRun = ids => { if (showing) setMode('run', { card: ids?.[0] || null }); };
+  // Draft and Run, with how many cards need you on Run, or a dot while cards only work.
+  function paintMode() {
+    dialog.dataset.mode = mode;
+    $('board-mode-draft')?.setAttribute('aria-pressed', String(mode === 'draft'));
+    $('board-mode-run')?.setAttribute('aria-pressed', String(mode === 'run'));
+    const groups = runCards(), needs = groups.get('needs').length, working = groups.get('working').length + groups.get('waiting').length, count = $('board-mode-run-count');
+    if (count) {
+      const text = needs ? String(needs) : '', state = needs ? 'needs' : working ? 'working' : '';
+      if (count.textContent !== text) count.textContent = text;
+      if (count.dataset.state !== state) count.dataset.state = state;
+      count.hidden = !state;
+    }
+    const label = `Run${needs ? `: ${plural(needs, 'card')} need${needs === 1 ? 's' : ''} you` : working ? `: ${plural(working, 'card')} working or waiting` : ''}`;
+    const run = $('board-mode-run'); if (run && run.getAttribute('aria-label') !== label) run.setAttribute('aria-label', label);
+    const live = cards().filter(card => card.column === 'doing'), stop = $('board-stop-all');
+    if (stop) { stop.hidden = mode !== 'run' || !live.length; stop.disabled = busy; }
+  }
+  function drawRunView() {
+    const host = $('board-run-view'); if (!host) return;
+    host.hidden = mode !== 'run';
+    if (mode !== 'run') { runDrawn = null; return; }
+    if (!board) { host.replaceChildren(node('p', 'plan-view-empty', failure ? `The Plan couldn’t be loaded. ${failure}` : 'Loading the Plan…')); runDrawn = null; return; }
+    if (runWant) { const wanted = cardOfTask(runWant); if (wanted) { runCard = wanted.id; runWant = null; } }
+    const groups = runCards(), all = RUN_GROUPS.flatMap(([key]) => groups.get(key));
+    if (runCard && !all.some(card => card.id === runCard)) runCard = null;
+    // Drawn again only when what a row says changes. What a running card is doing now, and what it has used, is rewritten
+    // in place (patchLive), so a long run doesn't rebuild the list.
+    const key = JSON.stringify([runCard, runAll, busy, busyAction, all.map(card => { const task = card.taskState; return [card.id, runKind(card), card.title, card.column, card.revision, card.reason, card.acceptedAt, card.splitting, (card.subtasks || []).map(item => item.status), card.result && [card.result.status, card.result.files, card.result.tests, card.result.at, card.result.testsAccepted], task && [task.id, task.status, task.approvals, task.hasWorktree, task.copyFiles, task.tests, task.holds, task.resolving, task.review?.status, task.conversationId], card.id === runCard ? replies.get(card.id)?.at ?? null : null]; })]);
+    if (key === runDrawn) return;
+    runDrawn = key;
+    const keep = document.activeElement?.closest?.('#board-run-view') ? document.activeElement.dataset?.runCard || null : null;
+    if (!all.length) {
+      const empty = node('div', 'plan-run-empty'), back = button('Back to Draft', () => setMode('draft'), 'secondary-button');
+      empty.append(node('h2', 'plan-run-empty-title', 'Nothing has run yet'), node('p', 'plan-run-empty-text', 'Cards show here once they start: what each agent is doing, what needs you, and what each card did. Plan the cards in Draft, then choose Run Ready… to start them.'), back);
+      host.replaceChildren(empty);
+      return;
+    }
+    const lists = [];
+    for (const [kind, name] of RUN_GROUPS) {
+      const own = groups.get(kind); if (!own.length) continue;
+      const section = node('section', 'plan-run-group'), head = node('h2', 'plan-run-group-name'), list = node('ul', 'plan-run-list');
+      section.dataset.kind = kind; head.id = `plan-run-group-${kind}`; list.setAttribute('aria-labelledby', head.id);
+      head.append(node('span', '', name), node('span', 'plan-run-group-count', String(own.length)));
+      const shownCards = kind === 'finished' && !runAll ? own.filter((card, index) => index < FINISHED_SHOWN || card.id === runCard) : own;
+      list.append(...shownCards.map(card => runRow(card, kind)));
+      section.append(head, list);
+      if (kind === 'finished' && own.length > FINISHED_SHOWN) {
+        const more = button(runAll ? 'Show fewer' : `${own.length - shownCards.length} earlier`, () => { runAll = !runAll; runDrawn = null; drawRunView(); }, 'text-link plan-run-more');
+        more.setAttribute('aria-expanded', String(runAll)); section.append(more);
+      }
+      lists.push(section);
+    }
+    host.replaceChildren(...lists);
+    if (keep) host.querySelector(`[data-run-card="${keep}"]`)?.focus();
+  }
+  // One card in Run: a row that opens its chat, the actions it has now, and, for the card chosen, where it stands in full.
+  function runRow(card, kind) {
+    const item = node('li', 'plan-run-item'), line = node('div', 'plan-run-line'), face = node('button', 'plan-run-face'), chosen = card.id === runCard;
+    item.dataset.kind = kind; face.type = 'button'; face.dataset.runCard = card.id; face.setAttribute('aria-pressed', String(chosen));
+    if (chosen) item.classList.add('chosen');
+    const state = stateOf(card), who = whoOf(card), last = card.attempts?.at(-1);
+    const dot = node('span', 'plan-run-dot'); dot.dataset.kind = kind; dot.setAttribute('aria-hidden', 'true');
+    const text = node('span', 'plan-run-text'), top = node('span', 'plan-run-top'), meta = node('span', 'plan-run-meta');
+    top.append(node('span', 'plan-run-name', card.title));
+    if (card.role && card.role !== 'builder') { const role = node('span', 'orchestration-step-role', ROLE[card.role] || card.role); role.dataset.role = card.role; top.append(role); }
+    const sub = subtaskLine(card);
+    const agent = kind === 'stopped' && last?.provider ? (last.by ? workedBy(last.by).text : workerName(last)) : who.text;
+    const live = liveOf(card), words = [];
+    if (kind === 'needs' && card.column === 'doing') words.push(live?.now || 'Needs you');
+    else if (kind === 'needs' || kind === 'working' && card.column === 'review') words.push(state?.text || 'Finished', resultWords(card, { tests: false }));
+    // A card waiting says for what: the cards it waits for that aren't done, or why it was held.
+    else if (kind === 'waiting') { const before = (card.dependsOn || []).map(cardBy).filter(other => other && other.column !== 'done').map(other => `“${other.title}”`); words.push(before.length ? `Waits for ${listed(before)}` : state?.text || 'Waiting', before.length ? '' : state?.detail || ''); }
+    else if (kind === 'stopped') words.push(card.reason || 'Stopped');
+    else if (kind === 'finished') words.push(resultWords(card) || 'Finished', card.acceptedAt ? `accepted ${when(card.acceptedAt)}` : '');
+    const said = node('span', `plan-run-state${state?.tone ? ` ${state.tone}` : ''}`, words.filter(Boolean).join(' · '));
+    meta.append(node('span', 'plan-run-who', agent));
+    if (sub && card.column === 'doing') meta.append(node('span', 'plan-run-sub', sub.short));
+    // A working card's line is the one the card on the Plan has, kept up to date in place.
+    if (card.column === 'doing' && live && kind === 'working') meta.append(liveLines(card, live));
+    else if (words.some(Boolean)) meta.append(said);
+    text.append(top, meta); face.append(dot, text);
+    const chat = chatOf(card);
+    face.title = chat ? `Show “${card.title}” and its chat` : `Show “${card.title}”`;
+    face.addEventListener('click', () => pickRun(card.id, { focus: Boolean(chat) && kind === 'needs' }));
+    line.append(face);
+    // What to do with it now, as its drawer offers it: Stop, Review and merge, Accept, Check again, Continue anyway. Its
+    // chat is the row itself, so the buttons that only open it are left out.
+    const acts = node('div', 'plan-run-acts'), offered = actions(card).querySelector('.board-actions-main');
+    for (const control of [...(offered?.children || [])]) {
+      const label = control.querySelector?.('.board-action-label')?.textContent || control.textContent;
+      if (['Open its task', 'Reopen', 'Set a schedule…', 'Schedule…'].includes(label) || control.classList.contains('board-schedule-button')) continue;
+      if (kind === 'stopped' && label !== 'Run') continue;
+      if (kind === 'stopped') { const text$ = control.querySelector?.('.board-action-label'); if (text$) text$.textContent = 'Run again'; else control.textContent = 'Run again'; }
+      control.classList.add('plan-run-action');
+      acts.append(control);
+    }
+    if (acts.children.length) line.append(acts);
+    item.append(line);
+    // The chosen card says where it stands in full: why it's waiting or back, its review and its result.
+    if (chosen) {
+      const more = node('div', 'plan-run-detail');
+      if (card.column === 'doing') { if (state?.detail) more.append(node('p', 'board-status', state.detail)); if (sub) more.append(node('p', 'board-status', sub.long)); }
+      else more.append(...status(card));
+      const edit = button(card.column === 'doing' ? 'Show it on the Plan' : 'Open in Draft', () => { if (setMode('draft', { announce: false })) select(card.id); }, 'text-link plan-run-draft');
+      edit.title = card.column === 'doing' ? 'Its card is locked while it works.' : 'Edit it, reopen it or plan what comes next.';
+      if (!chat) more.append(node('p', 'board-note', kind === 'stopped' ? 'Its last run’s chat is no longer listed.' : 'It has no chat yet: its task hasn’t started.'));
+      more.append(edit);
+      if (more.children.length) item.append(more);
+    }
+    return item;
   }
 
   // ---- The outline (#162)
@@ -3310,7 +3518,10 @@
 
   function render() {
     if (!showing) { entry(); const bar = $('plan-threads'); if (bar) bar.hidden = true; emptyState(false); return; }
-    drawThreads();
+    paintMode(); drawThreads();
+    // Run (#191) is one list of the cards that started; the views, filters and drafts are Draft's.
+    if (mode === 'run') { drawRunView(); if (board) { drawClosed(); drawProgress(); drawRuns(); } renderDrawer(); drawContext(); showError(); entry(); return; }
+    drawRunView();
     const onCanvas = view === 'canvas', outline = view === 'outline';
     $('board-canvas').classList.toggle('canvas-mode', onCanvas); $('board-columns').hidden = view !== 'columns'; space.hidden = !onCanvas; $('board-outline').hidden = !outline;
     for (const [id, mode] of [['board-columns-mode', 'columns'], ['board-canvas-mode', 'canvas'], ['board-outline-mode', 'outline']]) $(id)?.setAttribute('aria-pressed', String(view === mode));
@@ -3394,7 +3605,8 @@
   const isPlanTaskId = id => Boolean(id && (planThreads().has(id) || (api.getState().conversation?.parallelTasks || []).some(task => task.id === id && !task.managed && (task.board || task.purpose === 'plan-chat'))));
   function open(prefill = null) {
     if (!api.getState().projectId) return false;
-    if (showing) { if (prefill) openNew('backlog', null, prefill); return true; }
+    // A new card is written in Draft.
+    if (showing) { if (prefill && (mode === 'draft' || setMode('draft', { announce: false }))) openNew('backlog', null, prefill); return true; }
     then?.done?.();
     then = prefill ? { prefill } : null;
     return window.relayFlow?.plan?.() !== false;
@@ -3403,10 +3615,13 @@
     if (!api.getState().projectId) return false;
     const target = taskId || null;
     const isChat = !target || target === planChatId() || (api.getState().conversation?.parallelTasks || []).some(task => task.id === target && task.purpose === 'plan-chat');
+    // A card's task opens in Run, with its card chosen; the Plan chat opens in Draft (#191).
     if (showing) {
       showChat();
-      if (isChat) { chatFailed = false; await openChat({ focus: true }); }
+      if (isChat) { if (mode !== 'draft' && !setMode('draft', { chat: false })) return false; chatFailed = false; await openChat({ focus: true }); }
       else {
+        runWant = target; runCard = cardOfTask(target)?.id || null; if (runCard) runWant = null;
+        if (mode !== 'run') { if (!setMode('run', { chat: false })) return false; } else { runDrawn = null; render(); }
         if (api.getState().taskId !== target) await api.setTask(target);
         drawThreads();
         $('message-input')?.focus();
@@ -3423,11 +3638,24 @@
     if (readyThread) await readyThread;
     return true;
   }
+  async function openRunView(taskId = null) {
+    if (taskId) return openThread(taskId);
+    if (!api.getState().projectId) return false;
+    if (showing) return setMode('run');
+    then?.done?.();
+    then = { run: true };
+    return window.relayFlow?.plan?.() !== false;
+  }
   function show() {
     if (showing) return;
     showing = true; dialog.hidden = false;
-    selected = null; draft = null; failure = ''; drawn = null;
+    selected = null; draft = null; failure = ''; drawn = null; runDrawn = null;
     const next = then; then = null; readyThread = null;
+    // Opening on a card's task, or from the line in Normal and Flow, is Run; opening on the Plan chat is Draft. Otherwise
+    // the Plan opens as you left it.
+    if (next?.run || (next?.taskId && !next.isChat)) { mode = 'run'; if (next.taskId) { runWant = next.taskId; runCard = null; } }
+    else if (next?.isChat || next?.prefill) mode = 'draft';
+    try { localStorage.setItem(MODE_KEY, mode); } catch { /* A convenience only. */ }
     if (next?.showChat) showChat();
     render(); chatAttention();
     // The chat you were on comes back when you leave; a card's task you were on stays open beside the Plan.
@@ -3436,12 +3664,16 @@
       readyThread = (api.getState().taskId === next.taskId ? Promise.resolve() : api.setTask(next.taskId)).then(() => { if (!showing) return; drawThreads(); $('message-input')?.focus(); }).catch(error => api.showNotice(error.message));
     } else if (next?.showChat) {
       readyThread = !onPlanThread() || next.isChat ? openChat({ focus: true }) : Promise.resolve().then(() => { if (!showing) return; drawThreads(); $('message-input')?.focus(); });
+    } else if (mode === 'run') {
+      drawThreads();
     } else {
       if (!onPlanThread()) openChat(); else drawThreads();
     }
     next?.done?.();
     load().then(() => {
       if (!showing) return;
+      // Run shows the chat of the card it opens on: the one asked for, or the first that needs you.
+      if (mode === 'run' && !next?.taskId) { const pick = (runCard && cardBy(runCard)) || firstRun(); if (pick) pickRun(pick.id); else if (!onPlanThread()) openChat(); }
       if (next?.prefill) openNew('backlog', null, next.prefill);
       // Focus lands on the first card so the keys work at once, but without the ring: opening the Plan isn't choosing a card.
       else if (!next?.showChat && !next?.taskId) (view === 'canvas' ? space : view === 'outline' ? $('board-outline') : $('board-columns')).querySelector('[data-card]')?.focus({ focusVisible: false });
@@ -3467,6 +3699,9 @@
   };
   dialog.addEventListener('keydown', onEscape);
   document.addEventListener('keydown', onEscape);
+  $('board-mode-draft')?.addEventListener('click', () => setMode('draft'));
+  $('board-mode-run')?.addEventListener('click', () => setMode('run'));
+  $('board-stop-all')?.addEventListener('click', () => { const live = cards().filter(card => card.column === 'doing'); if (live.length && window.confirm(`Stop ${plural(live.length, 'card')} working or waiting to start?`)) act('/api/board/stop', { ids: live.map(card => card.id) }, () => api.announce('Stopped the Plan’s cards.')); });
   $('board-columns-mode')?.addEventListener('click', () => showView('columns'));
   $('board-canvas-mode')?.addEventListener('click', () => showView('canvas'));
   $('board-outline-mode')?.addEventListener('click', () => showView('outline'));
@@ -3555,12 +3790,12 @@
     // Another workspace: the Plan stays and shows that workspace's cards, as Flow stays on.
     if (state.projectId !== project) {
       project = state.projectId; era++; writes = 0; loading++; drafting = false; replaces = null; answers = new Map(); leftOut = { card: null }; board = null; seen = null; camera = null; fitted = false; heights = new Map(); undos = []; redos = []; draftNotice = null; suggestConfirm = null; picked$ = null; filter = ''; threads = new Map(); asked = new Map(); said = new Map(); replies = new Map(); replying = new Map(); heard = new Map();
-      selected = null; draft = null; sdraft = null; drawn = null; failure = ''; picked = new Set(); chatTask = null; before = null; chatFailed = false;
+      selected = null; draft = null; sdraft = null; drawn = null; failure = ''; picked = new Set(); chatTask = null; before = null; chatFailed = false; runCard = null; runWant = null; runAll = false; runDrawn = null;
       if (showing) { renderDrawer(); render(); }
     }
     chatAttention();
     // The Plan view never shows the Workspace chat: going to it, by a shortcut or a notice, opens the Plan chat instead.
-    if (showing && state.projectId && state.ready && !state.taskId && !state.taskDraft && !chatFailed) openChat();
+    if (showing && state.projectId && state.ready && !state.taskId && !state.taskDraft && !chatFailed && !(mode === 'run' && board && chatOf(firstRun()))) openChat();
     if (showing) drawThreads();
     const key = JSON.stringify([state.projectId, state.conversation?.boardRevision, state.conversation?.boardSuggest ? [state.conversation.boardSuggest.id, state.conversation.boardSuggest.status, state.conversation.boardSuggest.phase, state.conversation.boardSuggest.toolCount] : null, (state.conversation?.parallelTasks || []).map(task => [task.id, task.status, task.approvals, task.hasWorktree, task.testing, Boolean(task.runningProvider), task.runningModel])]);
     if (key === seen) { entry(); if (showing) { drawEarlier(); if (board) drawDrafts(); drawContext(); patchLive(); } return; }
@@ -3569,5 +3804,6 @@
   });
   // open({ title, notes }) opens the Plan with a new card written from them, as Write it yourself does.
   // close() goes back to Normal, or to Flow when routing was on. showChat() opens the chat beside the Plan.
-  window.relayBoard = { open, openTask: openThread, show, hide, canLeave, showChat, asking, openChat: () => openChat({ focus: true }), chatTaskId: () => planChatId(), onPlanChat: () => showing && onPlanChat(), close: () => showing ? window.relayFlow?.setView?.(window.relayFlow.isRouted?.() ? 'flow' : 'normal') !== false : true, isOpen: () => showing, reload: load, drafts: () => cards().filter(card => card.draft) };
+  // openRun() opens the Plan in Run (#191), as the line in Normal and Flow does; openTask(id) opens a card's task there.
+  window.relayBoard = { open, openTask: openThread, openRun: openRunView, mode: () => mode, show, hide, canLeave, showChat, asking, openChat: () => openChat({ focus: true }), chatTaskId: () => planChatId(), onPlanChat: () => showing && onPlanChat(), close: () => showing ? window.relayFlow?.setView?.(window.relayFlow.isRouted?.() ? 'flow' : 'normal') !== false : true, isOpen: () => showing, reload: load, drafts: () => cards().filter(card => card.draft) };
 })();

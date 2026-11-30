@@ -7,6 +7,7 @@ import { ProjectRegistry } from './projects.mjs';
 import { CollaborationService } from './collaboration.mjs';
 import { SharingClient, validateSharingURL } from './sharing-client.mjs';
 import { collaborationRoute } from './collaboration-routes.mjs';
+import { accountRoutes } from './account-routes.mjs';
 import { closeAccountConnections } from './providers.mjs';
 import { createCommandRoutes } from './project-commands.mjs';
 import { createProjectReviewRoutes } from './project-review.mjs';
@@ -45,7 +46,7 @@ import { activityPatch, createActivity, noteActivity } from './activity.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets = { '/project-commands.js': ['project-commands.js', 'text/javascript; charset=utf-8'], '/project-commands.css': ['project-commands.css', 'text/css; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/desktop-controls.js': ['desktop-controls.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'], '/files.js': ['files.js', 'text/javascript; charset=utf-8'], '/files.css': ['files.css', 'text/css; charset=utf-8'], '/onboarding.css': ['onboarding.css', 'text/css; charset=utf-8'],
   '/brief-panel.js': ['brief-panel.js', 'text/javascript; charset=utf-8'], '/tasks-panel.js': ['tasks-panel.js', 'text/javascript; charset=utf-8'], '/smart-results.js': ['smart-results.js', 'text/javascript; charset=utf-8'], '/skills.js': ['skills.js', 'text/javascript; charset=utf-8'], '/memory.js': ['memory.js', 'text/javascript; charset=utf-8'], '/model-picker.js': ['model-picker.js', 'text/javascript; charset=utf-8'], '/routing.js': ['routing.js', 'text/javascript; charset=utf-8'], '/layout.js': ['layout.js', 'text/javascript; charset=utf-8'], '/agents-panel.js': ['agents-panel.js', 'text/javascript; charset=utf-8'], '/model-picker.css': ['model-picker.css', 'text/css; charset=utf-8'],
-  '/preview.js': ['preview.js', 'text/javascript; charset=utf-8'], '/sketch-logic.js': ['sketch-logic.js', 'text/javascript; charset=utf-8'], '/sketch.js': ['sketch.js', 'text/javascript; charset=utf-8'], '/sketch.css': ['sketch.css', 'text/css; charset=utf-8'], '/terminal.js': ['terminal.js', 'text/javascript; charset=utf-8'], '/terminal.css': ['terminal.css', 'text/css; charset=utf-8'], '/cli-tab.js': ['cli-tab.js', 'text/javascript; charset=utf-8'], '/cli-tab.css': ['cli-tab.css', 'text/css; charset=utf-8'], '/main-tabs.js': ['main-tabs.js', 'text/javascript; charset=utf-8'], '/sidebar-tools.js': ['sidebar-tools.js', 'text/javascript; charset=utf-8'], '/main-tabs.css': ['main-tabs.css', 'text/css; charset=utf-8'], '/terminal-tabs.css': ['terminal-tabs.css', 'text/css; charset=utf-8'], '/git-tabs.css': ['git-tabs.css', 'text/css; charset=utf-8'],
+  '/preview.js': ['preview.js', 'text/javascript; charset=utf-8'], '/sketch-logic.js': ['sketch-logic.js', 'text/javascript; charset=utf-8'], '/sketch.js': ['sketch.js', 'text/javascript; charset=utf-8'], '/sketch.css': ['sketch.css', 'text/css; charset=utf-8'], '/terminal.js': ['terminal.js', 'text/javascript; charset=utf-8'], '/terminal-links.js': ['terminal-links.js', 'text/javascript; charset=utf-8'], '/terminal.css': ['terminal.css', 'text/css; charset=utf-8'], '/cli-tab.js': ['cli-tab.js', 'text/javascript; charset=utf-8'], '/cli-tab.css': ['cli-tab.css', 'text/css; charset=utf-8'], '/main-tabs.js': ['main-tabs.js', 'text/javascript; charset=utf-8'], '/sidebar-tools.js': ['sidebar-tools.js', 'text/javascript; charset=utf-8'], '/main-tabs.css': ['main-tabs.css', 'text/css; charset=utf-8'], '/terminal-tabs.css': ['terminal-tabs.css', 'text/css; charset=utf-8'], '/git-tabs.css': ['git-tabs.css', 'text/css; charset=utf-8'],
   '/suggestions.js': ['suggestions.js', 'text/javascript; charset=utf-8'], '/keyboard.js': ['keyboard.js', 'text/javascript; charset=utf-8'], '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'], '/voice.js': ['voice.js', 'text/javascript; charset=utf-8'], '/voice.css': ['voice.css', 'text/css; charset=utf-8'],
   '/parallel-tasks.js': ['parallel-tasks.js', 'text/javascript; charset=utf-8'], '/parallel-tasks.css': ['parallel-tasks.css', 'text/css; charset=utf-8'], '/recap.js': ['recap.js', 'text/javascript; charset=utf-8'], '/recap.css': ['recap.css', 'text/css; charset=utf-8'], '/companion-lanes.js': ['companion-lanes.js', 'text/javascript; charset=utf-8'], '/companion-lanes.css': ['companion-lanes.css', 'text/css; charset=utf-8'],
   // The terminal renderer, served from the installed package so packaged builds work offline.
@@ -62,7 +63,7 @@ const assets = { '/project-commands.js': ['project-commands.js', 'text/javascrip
   '/alerts.js': ['alerts.js', 'text/javascript; charset=utf-8'], '/alerts.css': ['alerts.css', 'text/css; charset=utf-8'],
   '/activity.js': ['activity.js', 'text/javascript; charset=utf-8'], '/activity.css': ['activity.css', 'text/css; charset=utf-8'],
   '/questions.js': ['questions.js', 'text/javascript; charset=utf-8'], '/questions.css': ['questions.css', 'text/css; charset=utf-8'],
-  '/experimental.js': ['experimental.js', 'text/javascript; charset=utf-8'], '/experimental.css': ['experimental.css', 'text/css; charset=utf-8'], '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'], '/editor-theme.css': ['editor-theme.css', 'text/css; charset=utf-8'], '/insights.js': ['insights.js', 'text/javascript; charset=utf-8'], '/conversation-history.js': ['conversation-history.js', 'text/javascript; charset=utf-8'], '/conversation-search.js': ['conversation-search.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/workbench.js': ['workbench.js', 'text/javascript; charset=utf-8'], '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'], '/settings.css': ['settings.css', 'text/css; charset=utf-8'], '/workbench.css': ['workbench.css', 'text/css; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'], '/logo.svg': ['logo.svg', 'image/svg+xml'], '/mark.svg': ['mark.svg', 'image/svg+xml'],
+  '/experimental.js': ['experimental.js', 'text/javascript; charset=utf-8'], '/experimental.css': ['experimental.css', 'text/css; charset=utf-8'], '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'], '/editor-theme.css': ['editor-theme.css', 'text/css; charset=utf-8'], '/insights.js': ['insights.js', 'text/javascript; charset=utf-8'], '/conversation-history.js': ['conversation-history.js', 'text/javascript; charset=utf-8'], '/conversation-search.js': ['conversation-search.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/workbench.js': ['workbench.js', 'text/javascript; charset=utf-8'], '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'], '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'], '/settings.css': ['settings.css', 'text/css; charset=utf-8'], '/workbench.css': ['workbench.css', 'text/css; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'], '/logo.svg': ['logo.svg', 'image/svg+xml'], '/mark.svg': ['mark.svg', 'image/svg+xml'],
   '/sounds/rain.m4a': ['sounds/rain.m4a', 'audio/mp4'], '/sounds/snow.m4a': ['sounds/snow.m4a', 'audio/mp4'],
   '/icon-16.png': ['icon-16.png', 'image/png'], '/icon-32.png': ['icon-32.png', 'image/png'], '/icon-180.png': ['icon-180.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon-512.png': ['icon-512.png', 'image/png'] };
 for (const [name, type] of [['phone-access.js', 'text/javascript'], ['phone-access.css', 'text/css'], ['phone.js', 'text/javascript'], ['phone-logic.js', 'text/javascript'], ['phone-theme.js', 'text/javascript'], ['phone.css', 'text/css']]) assets[`/${name}`] = [name, `${type}; charset=utf-8`];
@@ -147,8 +148,10 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const terminalRoutes = createTerminalRoutes({ registry, body, json, cli: cliCommand(cliConnection) });
   const voiceRoutes = createVoiceRoutes({ body, json, ...(voice ? { sessions: voice } : {}) });
   // Work time and activity: counted here from what the window reports, kept for this month and last month.
+  // Each workspace's share is counted too (#199): its runs, prompts, cards and merges, and its part of the working time.
+  const busyWorkspaces = () => [...registry.brokers.entries()].filter(([, { broker }]) => { const now = broker.workspaceActivity(); return now.running + now.reviewing + now.checking > 0; }).map(([id]) => id);
   const activity = createActivity({ file: path.join(registry.dataRoot, 'activity.json'), preferences: () => config.activity,
-    working: () => [...registry.brokers.values()].some(({ broker }) => { const now = broker.workspaceActivity(); return now.running + now.reviewing + now.checking > 0; }) });
+    working: () => busyWorkspaces().length > 0, busyWorkspaces, workspaces: () => registry.list().map(project => project.id) });
   const listeners = new Set();
   let closing = false;
   registry.on('update', update => {
@@ -283,10 +286,10 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
       }
       if (url.pathname === '/api/activity' || url.pathname.startsWith('/api/activity/')) {
         if (req.phoneClient) return json(res, 403, { error: 'Your activity is on the computer.' });
-        if (req.method === 'GET' && url.pathname === '/api/activity') return json(res, 200, activity.view());
+        if (req.method === 'GET' && url.pathname === '/api/activity') return json(res, 200, activity.view({ workspace: url.searchParams.get('workspace') || null }));
         if (req.method !== 'POST') return json(res, 405, { error: 'Use GET or POST for activity.' });
         const input = await body(req, 4096), action = url.pathname.slice('/api/activity/'.length);
-        if (action === 'beat') return json(res, 200, activity.beat({ idleMs: Number(input.idleMs), focused: input.focused === true }));
+        if (action === 'beat') return json(res, 200, activity.beat({ idleMs: Number(input.idleMs), focused: input.focused === true, workspace: typeof input.workspace === 'string' ? input.workspace : null }));
         // Only games are reported by the page; everything else is counted where it happens.
         if (action === 'note') { if (input.kind !== 'games') return json(res, 400, { error: 'Only games are reported here.' }); activity.note({ kind: 'games' }); return json(res, 200, activity.live()); }
         if (action === 'reminder') return json(res, 200, activity.remind(input));
@@ -398,6 +401,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
       if (await localRoutes({ req, res, url })) return;
       if (await taskRoutes({ req, res, url })) return;
       if (await boardRoutes({ req, res, url })) return;
+      if (await accountRoutes({ req, res, url, registry, body, json })) return;
       if (await collaborationRoute({req,res,url,registry,collaboration,sharing,configureSharing,body,json})) return;
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const broker = selectedBroker(url);
@@ -454,8 +458,8 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
           if (match[2] === 'stop') return json(res, 200, broker.stop(c.id));
           if (match[2] === 'resume') return json(res, 200, input.cancel === true ? broker.cancelResume(c) : broker.scheduleResume(c, input));
           // A prompt you send, queue or add to a running agent counts toward the day's activity, from here or a phone.
-          if (match[2] === 'queue') { const result = broker.queueAction(c, input); if (input.action === 'add') noteActivity('prompts'); return json(res, 200, result); }
-          if (match[2] === 'steer') { const result = await broker.addToRun(c, input); noteActivity('prompts'); return json(res, 200, result); }
+          if (match[2] === 'queue') { const result = broker.queueAction(c, input); if (input.action === 'add') noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 200, result); }
+          if (match[2] === 'steer') { const result = await broker.addToRun(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 200, result); }
           if (match[2] === 'routing' && !Number.isSafeInteger(input.executionRevision)) return json(res, 409, { error: 'Refresh execution settings before changing routing.' });
           if (['messages', 'queue'].includes(match[2]) && input.routing && !Number.isSafeInteger(input.executionRevision)) return json(res, 409, { error: 'Refresh execution settings before delegating new work.' });
           if (match[2] === 'routing') return json(res, 200, broker.setRouting(c, input, viewOptions));
@@ -469,7 +473,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
           }
           if (match[2] === 'retry') return json(res, input.accept === false ? 200 : 202, input.accept === false ? broker.dismissRetry(c, input.offerId) : broker.acceptRetry(c, input));
           if (match[2] === 'handoff') return json(res, input.accept === false ? 200 : 202, input.accept === false ? broker.dismissHandoff(c, input.offerId) : await broker.acceptHandoff(c, input));
-          if (match[2] === 'messages') { const result = await broker.send(c, input); noteActivity('prompts'); return json(res, 202, result); }
+          if (match[2] === 'messages') { const result = await broker.send(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 202, result); }
           if (match[2] === 'continue') return json(res, 202, await broker.continueTask(c, input));
         }
       }
