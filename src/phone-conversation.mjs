@@ -21,8 +21,11 @@ export function phoneConversation(view, limit = PHONE_MESSAGES) {
   const step = messages.findLast(message => message.role === 'activity');
   return {
     ...pick(view, FIELDS),
-    // A message or queued message is sent with the execution settings' revision it was written against (#203).
+    // A message or queued message is sent with the execution settings' revision it was written against (#203). The phone
+    // page and the mobile app read it as execution.defaults.revision, as the desktop does, and execution.active says
+    // whether the task lets Codeshi wait for a reset. The list of every task's policy stays on the computer.
     executionRevision: view.execution?.defaults?.revision ?? 0,
+    ...(view.execution ? { execution: { defaults: view.execution.defaults, active: view.execution.active ?? null } } : {}),
     activeRun: view.activeRun ? pick(view.activeRun, RUN_FIELDS) : null,
     lastRun: view.lastRun ? pick(view.lastRun, RUN_FIELDS) : null,
     delta,
