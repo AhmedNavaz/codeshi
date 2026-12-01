@@ -3,7 +3,7 @@
   const bridge = window.relayDesktop, api = window.relayUI, $ = id => document.getElementById(id), dialog = $('updates-dialog');
   if (!bridge?.getLaunchState || !bridge?.acknowledgeUpdate) return;
   const node = (tag, text, cls) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (cls) el.className = cls; return el; };
-  const repository = 'https://github.com/AhmedNavaz/codeshi', patreon = 'https://www.patreon.com/17048317/join';
+  const repository = 'https://github.com/AhmedNavaz/codeshi', patreon = 'https://www.patreon.com/17048317/join', coffee = 'https://nawazdev.gumroad.com/coffee';
   const external = url => bridge.openExternal(url).catch(error => api.showNotice(error.message));
   // A contributor's name opens their GitHub profile. The address is built here from the login alone.
   const profile = login => { const link = node('button', `@${login}`, 'text-link updates-contributor'); link.type = 'button'; link.title = `${login} on GitHub`; link.addEventListener('click', () => external(`https://github.com/${encodeURIComponent(login)}`)); return link; };
@@ -86,6 +86,7 @@
   $('updates-release-notes').addEventListener('click', () => external(`${repository}/releases`));
   $('updates-star').addEventListener('click', () => external(repository));
   $('updates-patreon').addEventListener('click', () => external(patreon));
+  $('updates-coffee').addEventListener('click', () => external(coffee));
   window.addEventListener('relay-state', maybeShow);
   document.addEventListener('close', maybeShow, true);
   window.relayUpdates = { async open() { await ready; return show(false); } };

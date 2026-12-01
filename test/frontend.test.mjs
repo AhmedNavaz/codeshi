@@ -1384,7 +1384,7 @@ test('Help reopens in-app notes and Close or Escape dismisses them without reset
   const ui=await browser({setup:true,desktop:true,desktopControls:true,launch:{...clone(updateLaunch),updated:false}});
   ui.menu('whats-new');await flush();assert.equal(ui.$('updates-dialog').open,true);assert.equal(ui.$('updates-eyebrow').textContent,'WHAT’S NEW');
   ui.$('updates-release-notes').click();await flush();assert.deepEqual(ui.externalLinks,['https://github.com/AhmedNavaz/codeshi/releases']);
-  ui.$('updates-star').click();ui.$('updates-patreon').click();await flush();assert.deepEqual(ui.externalLinks.slice(1),['https://github.com/AhmedNavaz/codeshi','https://www.patreon.com/17048317/join'],'A star and Patreon are one click away, and open in the browser.');
+  ui.$('updates-star').click();ui.$('updates-patreon').click();ui.$('updates-coffee').click();await flush();assert.deepEqual(ui.externalLinks.slice(1),['https://github.com/AhmedNavaz/codeshi','https://www.patreon.com/17048317/join','https://nawazdev.gumroad.com/coffee'],'A star, Patreon and a coffee are one click away, and open in the browser.');
   assert.equal(ui.$('updates-content').querySelector('.updates-thanks'),null,'A release that credits no one has no thanks.');
   ui.$('updates-close').click();await flush();assert.equal(ui.$('updates-dialog').open,false);
   ui.menu('whats-new');await flush();const event=new UIEvent('cancel');ui.$('updates-dialog').dispatchEvent(event);await flush();

@@ -273,7 +273,7 @@ jobs:
             echo
             echo "---"
             echo
-            echo "Codeshi is free and open source. If it's useful to you, [star it on GitHub](https://github.com/${GITHUB_REPOSITORY}) so more contributors find it, or [support it on Patreon](https://www.patreon.com/17048317/join)."
+            echo "Codeshi is free and open source. If it's useful to you, [star it on GitHub](https://github.com/${GITHUB_REPOSITORY}) so more contributors find it, or support it [monthly on Patreon](https://www.patreon.com/17048317/join) or with [a one-time coffee](https://nawazdev.gumroad.com/coffee)."
           } > notes.md
           prerelease=()
           if [[ "$version" == *-* ]]; then

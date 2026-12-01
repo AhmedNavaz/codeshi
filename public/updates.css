@@ -25,9 +25,12 @@
 .updates-support { padding: 14px 28px 16px; border-top: 1px solid var(--border); }
 .updates-support p { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .updates-support > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
-/* Two cards, each with its own colour, so they read as invitations and not as more footer links. */
+/* Three cards, each with its own colour, so they read as invitations and not as more footer links. The star takes the
+   first row, and the two ways to give, monthly and once, sit side by side under it. */
 .updates-action { --tint: var(--warning); --tint-bg: var(--warning-bg); --tint-border: var(--warning-border); display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); color: var(--text); text-align: left; transition: border-color .15s, background-color .15s, transform .15s; }
+.updates-action-star { grid-column: 1 / -1; }
 .updates-action-patreon { --tint: var(--danger); --tint-bg: var(--danger-bg); --tint-border: var(--danger-border); }
+.updates-action-coffee { --tint: var(--success); --tint-bg: var(--success-bg); --tint-border: color-mix(in srgb, var(--success) 38%, var(--border)); }
 .updates-action-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--tint-bg); color: var(--tint); }
 .updates-action-icon .icon { width: 18px; height: 18px; transition: fill .15s, transform .15s; }
 .updates-action-text { display: grid; flex: 1; min-width: 0; gap: 1px; }

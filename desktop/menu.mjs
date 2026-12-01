@@ -5,7 +5,7 @@ import { alertDefaults } from '../src/alerts.mjs';
 import { alertMenu } from './status.mjs';
 import { english } from '../src/i18n.mjs';
 
-const repository = 'https://github.com/AhmedNavaz/codeshi', patreon = 'https://www.patreon.com/17048317/join';
+const repository = 'https://github.com/AhmedNavaz/codeshi', patreon = 'https://www.patreon.com/17048317/join', coffee = 'https://nawazdev.gumroad.com/coffee';
 const agents = ['codex', 'claude', 'gemini'], names = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini' };
 const flags = ['workspace', 'running', 'codex', 'claude', 'gemini', 'files', 'git', 'terminal', 'flow', 'flowLocked', 'imports', 'export'];
 // What the menu offers until the page reports: nothing that needs a workspace.
@@ -130,9 +130,10 @@ export function menuTemplate({ platform, packaged, updates = false, version, osV
     link(t('Roadmap'), `${repository}/blob/main/ROADMAP.md`),
     command(t('What’s New'), ['whats-new'], { id: 'whats-new' }),
     separator(),
-    // Codeshi is free: a star helps contributors find it, and Patreon supports its development.
+    // Codeshi is free: a star helps contributors find it, and Patreon (monthly) or a coffee (once) supports its development.
     link(t('Star Codeshi on GitHub'), repository),
     link(t('Support Codeshi on Patreon'), patreon),
+    link(t('Buy Codeshi a Coffee'), coffee),
     // Windows has no application menu, so Check for Updates… sits in Help, beside About.
     ...mac ? [] : [separator(), ...updates ? [command(t('Check for Updates…'), ['check-updates'], { id: 'check-updates' })] : [], { role: 'about' }],
   ] };

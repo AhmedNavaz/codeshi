@@ -5,7 +5,7 @@ Switch agents mid-task, hand off at usage limits, run tasks side by side in Git 
 
 <p align="center"><a href="#install-pre-built-app"><b>Install</b></a> &nbsp;·&nbsp; <a href="#run-from-source"><b>Run from source</b></a> &nbsp;·&nbsp; <a href="#questions"><b>FAQ</b></a> &nbsp;·&nbsp; <a href="https://codeshi.dev"><b>Website &amp; Demos</b></a> &nbsp;·&nbsp; <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide.md"><b>User Guide</b></a> &nbsp;·&nbsp; <a href="docs/cli.md"><b>CLI</b></a> &nbsp;·&nbsp; <a href="#contributing"><b>Contribute</b></a></p>
 
-<p align="center"><a href="https://github.com/AhmedNavaz/codeshi/releases/latest"><img src="https://img.shields.io/github/v/release/AhmedNavaz/codeshi?label=release" alt="Latest release"></a> <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey" alt="Runs on macOS and Windows"> <a href="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml"><img src="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a> <a href="https://www.patreon.com/17048317/join"><img src="https://img.shields.io/badge/Support-Patreon-FF424D?logo=patreon&amp;logoColor=white" alt="Support Codeshi on Patreon"></a></p>
+<p align="center"><a href="https://github.com/AhmedNavaz/codeshi/releases/latest"><img src="https://img.shields.io/github/v/release/AhmedNavaz/codeshi?label=release" alt="Latest release"></a> <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey" alt="Runs on macOS and Windows"> <a href="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml"><img src="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a> <a href="https://www.patreon.com/17048317/join"><img src="https://img.shields.io/badge/Support-Patreon-FF424D?logo=patreon&amp;logoColor=white" alt="Support Codeshi on Patreon"></a> <a href="https://nawazdev.gumroad.com/coffee"><img src="https://img.shields.io/badge/Buy%20a%20coffee-Gumroad-FF90E8?logo=gumroad&amp;logoColor=black" alt="Buy a coffee on Gumroad"></a></p>
 
 <p align="center"><a href="https://codeshi.dev"><img src="docs/hero.jpg" width="900" alt="Codeshi desktop application in Normal view showing workspaces and parallel tasks on the left, a multi-agent conversation handing off from Claude to Codex at a usage limit with a queued follow-up in the center, and plan usage and handoff settings in the Agents panel on the right"></a><br><a href="https://codeshi.dev">See interactive walkthroughs, screenshots, and live demos at <b>codeshi.dev</b></a></p>
 
@@ -244,7 +244,8 @@ Links for contributors:
 
 Codeshi is free and open source, under the MIT license. If it saves you time, you can support ongoing development:
 
-- [Patreon](https://www.patreon.com/17048317/join)
+- [Patreon](https://www.patreon.com/17048317/join): monthly
+- [Buy a coffee on Gumroad](https://nawazdev.gumroad.com/coffee): once, any amount
 
 Funding goals:
 
