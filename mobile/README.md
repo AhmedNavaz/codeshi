@@ -1,6 +1,6 @@
 # Codeshi app
 
-The Codeshi app for iPhone, iPad and Android (#207). It's React Native with Expo, in TypeScript, and connects to Codeshi on your computer through the same encrypted relay as the phone page (`remote.codeshi.dev`).
+The Codeshi app for iPhone, iPad and Android (#207), available for iPhone via the [TestFlight public beta](https://testflight.apple.com/join/VSwtaDEs). It's React Native with Expo, in TypeScript, and connects to Codeshi on your computer through the encrypted relay (`src/phone-remote.mjs`) or directly on the same Wi-Fi.
 
 It has its own `package.json`, so installing the desktop app never pulls it in, and desktop packaging leaves this folder out.
 

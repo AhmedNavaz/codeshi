@@ -3,7 +3,7 @@
 <p align="center"><b>Claude Code, Codex, Gemini and local Ollama models in one conversation per project.</b><br>
 Switch agents mid-task, hand off at usage limits, run tasks side by side in Git worktrees, and approve from your phone — on the plans you already pay for.</p>
 
-<p align="center"><a href="#install-pre-built-app"><b>Install</b></a> &nbsp;·&nbsp; <a href="#run-from-source"><b>Run from source</b></a> &nbsp;·&nbsp; <a href="#questions"><b>FAQ</b></a> &nbsp;·&nbsp; <a href="https://codeshi.dev"><b>Website &amp; Demos</b></a> &nbsp;·&nbsp; <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide.md"><b>User Guide</b></a> &nbsp;·&nbsp; <a href="docs/cli.md"><b>CLI</b></a> &nbsp;·&nbsp; <a href="#contributing"><b>Contribute</b></a></p>
+<p align="center"><a href="#install-pre-built-app"><b>Install</b></a> &nbsp;·&nbsp; <a href="https://testflight.apple.com/join/VSwtaDEs"><b>iPhone Beta (TestFlight)</b></a> &nbsp;·&nbsp; <a href="#run-from-source"><b>Run from source</b></a> &nbsp;·&nbsp; <a href="#questions"><b>FAQ</b></a> &nbsp;·&nbsp; <a href="https://codeshi.dev"><b>Website &amp; Demos</b></a> &nbsp;·&nbsp; <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide.md"><b>User Guide</b></a> &nbsp;·&nbsp; <a href="docs/cli.md"><b>CLI</b></a> &nbsp;·&nbsp; <a href="#contributing"><b>Contribute</b></a></p>
 
 <p align="center"><a href="https://github.com/AhmedNavaz/codeshi/releases/latest"><img src="https://img.shields.io/github/v/release/AhmedNavaz/codeshi?label=release" alt="Latest release"></a> <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey" alt="Runs on macOS and Windows"> <a href="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml"><img src="https://github.com/AhmedNavaz/codeshi/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a> <a href="https://www.patreon.com/17048317/join"><img src="https://img.shields.io/badge/Support-Patreon-FF424D?logo=patreon&amp;logoColor=white" alt="Support Codeshi on Patreon"></a> <a href="https://nawazdev.gumroad.com/coffee"><img src="https://img.shields.io/badge/Buy%20a%20coffee-Gumroad-FF90E8?logo=gumroad&amp;logoColor=black" alt="Buy a coffee on Gumroad"></a></p>
 
@@ -41,6 +41,8 @@ brew install --cask codeshi
 Current Homebrew loads a cask from a third-party tap only after you trust it once, which is what `brew trust` does. Update later with `brew upgrade --cask codeshi`.
 
 **Windows** (64-bit): download `Codeshi-<version>-windows-x64.zip` from the [latest release](https://github.com/AhmedNavaz/codeshi/releases/latest), unzip it and open **Codeshi.exe**.
+
+**iPhone** (Codeshi Remote): install the public beta via [TestFlight](https://testflight.apple.com/join/VSwtaDEs), then pair with Codeshi on your Mac or Windows PC by scanning the QR code under **Remote access → Away from home**.
 
 macOS builds are signed with a Developer ID certificate and notarized by Apple ([#1](https://github.com/AhmedNavaz/codeshi/issues/1)), so the app opens without a security prompt.
 
@@ -111,7 +113,7 @@ Codeshi gives every workspace three views you can switch between at the top righ
 
 <p align="center"><a href="docs/features/remote.webp"><img src="docs/features/remote.webp" width="640" alt="Remote phone browser view paired via QR code showing live agent conversation and approvals"></a></p>
 
-- **Remote access** *(Experimental)*: Scan a QR code to follow live runs, approve commands, answer questions, dictate prompts, and get lock-screen notifications from a phone browser — direct over Wi-Fi or end-to-end encrypted away from home ([Guide](docs/guide.md#remote-access-away-from-home)).
+- **Remote access & Codeshi Remote for iPhone** *(Experimental)*: Install the [iPhone app on TestFlight](https://testflight.apple.com/join/VSwtaDEs) and scan a QR code to follow live runs, approve commands, answer questions, review diffs, merge/commit with Face ID, open terminals, and preview your running app — direct over the same Wi-Fi or end-to-end encrypted away from home ([Guide](docs/guide.md#remote-access-away-from-home)).
 - **Activity & Work time**: Live work timer in the status bar with automatic break, lunch, wrap-up, and sleep reminders. Click it for **Activity**, for all workspaces or one: today's timeline, weekly bars, monthly calendar, token breakdown by agent, and eight local monthly badges ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **While you were away & Menu bar status**: Return after two minutes to a local recap (written or read aloud) of finished runs, changed files, and waiting approvals. On macOS, Codeshi's `シ` menu bar item and optional **Status pill** show live status and what needs you from other apps; the pill can be dragged anywhere, can stay over full-screen apps, and is also on Windows ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **The `codeshi` command (CLI) & Terminal**: Interactive terminal session (`codeshi`) and scriptable subcommands (`codeshi run`, `status`, `wait`, `stop`, `continue`, `doctor`, `skills`, `tasks --json`), sharing the window's conversation, plus an in-app **CLI** tab and **Terminal** tabs, where a link or a file path in command output opens a small menu (copy, open in your browser or Codeshi's preview, open the file at its line, or show it in Finder or File Explorer) ([CLI Reference](docs/cli.md)).
@@ -155,7 +157,7 @@ Yes. Each workspace keeps one permanent conversation shared across the Claude Co
 Yes. Codeshi runs downloaded, tool-capable Ollama models through the Codex CLI tool harness, with no cloud subscription or plan usage. See [Supported Agents & Requirements](#supported-agents--requirements), the [guide](docs/guide.md#local-models) and [Run from Source](#run-from-source) for setup.
 
 ### Can I approve what a coding agent does from my phone?
-Yes. Scan a QR code to follow live runs, approve commands and answer questions from a phone browser. It's end-to-end encrypted away from home, or direct over the same Wi-Fi. See [Phone, Tracking, Terminal & Sharing](#phone-tracking-terminal--sharing) and the [guide](docs/guide.md#remote-access-away-from-home).
+Yes. Install [Codeshi Remote for iPhone on TestFlight](https://testflight.apple.com/join/VSwtaDEs) and scan a QR code to follow live runs, approve commands, answer questions, and review work. It's end-to-end encrypted away from home, or direct over the same Wi-Fi. See [Phone, Tracking, Terminal & Sharing](#phone-tracking-terminal--sharing) and the [guide](docs/guide.md#remote-access-away-from-home).
 
 ### Does it work with my existing Claude or ChatGPT subscription, with no API keys?
 Yes. Codeshi runs against your existing personal or subscription logins and supplies no API keys of its own. API-billed or unconfirmed accounts need explicit confirmation and are never chosen automatically. See [What is Codeshi?](#what-is-codeshi).
