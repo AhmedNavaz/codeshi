@@ -249,6 +249,7 @@ Codeshi is free and open source, under the MIT license. If it saves you time, yo
 
 Funding goals:
 
+- Running the relay behind remote access, which carries your phone's encrypted messages when you're away from home.
 - Code signing for the Windows builds, which removes the Windows first-open warning.
 - Usage costs for testing against the real Claude Code, Codex and Gemini CLIs.
 - Maintainer time for issues, reviews and the [roadmap](ROADMAP.md).
