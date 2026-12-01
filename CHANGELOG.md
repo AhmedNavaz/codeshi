@@ -2,6 +2,17 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-02
+
+### Added
+- **Live preview from anywhere in the Codeshi app for iPhone.** A running dev server can now be opened live while you're away from home through a free Cloudflare Quick Tunnel. Codeshi sets it up itself on first use: nothing to install, and it downloads the official `cloudflared` once, checks its SHA-256 and keeps it in Codeshi's data folder. A tunnel closes when stopped, after 30 minutes without use, or when Codeshi quits.
+- **Dictation and a new task sheet in the Codeshi app.** Dictate a message with on-device speech recognition, start a task from a sheet that sets its agent, model and access, and pick how a workspace runs from a run-mode sheet.
+- **Push notifications and a redesigned Live Activity for the Codeshi app.** Notifications reach the phone through the free push sender in `push-service/`, and the Live Activity now shows how many tasks are working and how many need you.
+
+### Fixed
+- **Gemini no longer stops with "does not offer the requested thinking_level".** Each Gemini model has its own thinking levels (Carbon stops at high; Neon and Hydrogen go to xhigh), but Codeshi listed every model with the default model's levels. It now reads each model's own levels, and a saved level the chosen model doesn't offer becomes the closest one it does.
+- **Claude's "needs usage credits" stop is explained.** When a model is outside the plan's allowance (Fable, for example), the notice names the model instead of calling it Claude's whole usage limit, and it no longer suggests that other Claude models are blocked. A reset further than a week away shows its date as well as its weekday.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

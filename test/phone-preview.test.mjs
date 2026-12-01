@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -7,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { allowedAddress, createPictureBudget, createPreviewRoutes, previewTargets } from '../src/phone-preview.mjs';
 import { createLanShares, downstreamHeaders, lanAddresses, privateAddress, shareTarget, upstreamHeaders, withoutShareCookie } from '../src/lan-preview.mjs';
+import { createTunnelShares, downloadCloudflared } from '../src/tunnel-preview.mjs';
 import { adbText, androidDevices, bootedSimulators, createSimulators, imageSize } from '../src/simulators.mjs';
 import { checkSummary, githubOverview, overviewFrom } from '../src/github-overview.mjs';
 import { createWorkspaceRoutes } from '../src/workspace-routes.mjs';
@@ -14,11 +16,10 @@ import { phoneRemoteRoute } from '../src/phone-remote.mjs';
 import { appCommandURLs } from '../src/project-commands.mjs';
 
 // ---- The phone's allowlist.
-test('a paired phone may read Preview and GitHub, act on pictures and video, and needs Face ID to share on the Wi-Fi', () => {
+test('a paired phone may read Preview and GitHub and act on pictures, video, LAN shares, and tunnels', () => {
   for (const path of ['/api/git/github?projectId=a', '/api/preview?projectId=a', '/api/preview/simulators', '/api/preview/simulator?id=ios:ABC']) assert.equal(phoneRemoteRoute('GET', path)?.level, 'look', path);
   for (const path of ['/api/git/github-context', '/api/preview/page/open', '/api/preview/page/input', '/api/preview/page/shot', '/api/preview/page/pick', '/api/preview/page/close',
-    '/api/preview/simulator/input', '/api/preview/simulator/pick', '/api/preview/video/start', '/api/preview/video/answer', '/api/preview/video/stop', '/api/preview/lan/stop']) assert.equal(phoneRemoteRoute('POST', path, {})?.level, 'act', path);
-  assert.equal(phoneRemoteRoute('POST', '/api/preview/lan/start', {})?.level, 'change');
+    '/api/preview/simulator/input', '/api/preview/simulator/pick', '/api/preview/video/start', '/api/preview/video/answer', '/api/preview/video/stop', '/api/preview/lan/start', '/api/preview/lan/stop', '/api/preview/tunnel/start', '/api/preview/tunnel/stop']) assert.equal(phoneRemoteRoute('POST', path, {})?.level, 'act', path);
   for (const [method, path] of [['GET', '/api/preview/page'], ['POST', '/api/preview'], ['POST', '/api/preview/lan'], ['GET', '/api/preview/lan/start'], ['POST', '/api/git/github']]) assert.equal(phoneRemoteRoute(method, path, {}), null, `${method} ${path}`);
 });
 
@@ -246,6 +247,69 @@ test('a share needs the computer to be on a local network', async () => {
   shares.close();
 });
 
+// ---- Live Tunnel (auto-download + pending poll).
+function fakeCloudflaredSpawn(url = 'https://sample-tunnel.trycloudflare.com') {
+  const calls = [];
+  const spawnProcess = (bin, args) => {
+    calls.push([bin, ...args]);
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), killed: false, kill() { this.killed = true; this.emit('exit', 0); } });
+    queueMicrotask(() => child.stderr.emit('data', Buffer.from(`Your quick Tunnel has been created! Visit it at ${url}\n`)));
+    return child;
+  };
+  return { calls, spawnProcess };
+}
+
+test('Live Tunnel auto-downloads cloudflared on first use, reports progress while downloading, and caches it', async () => {
+  let finishDownload, downloads = 0;
+  const { calls, spawnProcess } = fakeCloudflaredSpawn();
+  const tunnels = createTunnelShares({
+    installWaitMs: 25,
+    findBinary: () => null,
+    canAutoDownload: () => true,
+    downloadBinary: ({ onProgress }) => {
+      downloads++;
+      onProgress?.({ percent: 45 });
+      return new Promise(resolve => { finishDownload = () => resolve('/data/bin/cloudflared'); });
+    },
+    spawnProcess,
+  });
+  assert.equal(tunnels.available(), true);
+  assert.equal(tunnels.installed(), false);
+  const first = await tunnels.start({ projectId: 'p1', url: 'http://localhost:3000/app' });
+  assert.equal(first.pending, true);
+  assert.equal(first.percent, 45);
+  assert.match(first.message, /45%/);
+  // A second poll while still downloading shares the same download instead of starting another.
+  const second = await tunnels.start({ projectId: 'p1', url: 'http://localhost:3000/app' });
+  assert.equal(second.pending, true);
+  assert.equal(downloads, 1);
+  finishDownload();
+  const ready = await tunnels.start({ projectId: 'p1', url: 'http://localhost:3000/app?x=1' });
+  assert.equal(ready.url, 'https://sample-tunnel.trycloudflare.com/app?x=1');
+  assert.equal(tunnels.installed(), true);
+  assert.deepEqual(calls[0], ['/data/bin/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://localhost:3000']);
+  tunnels.close();
+});
+
+test('downloadCloudflared rejects binaries whose SHA-256 does not match and leaves no partial file', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-cf-bad-'));
+  try {
+    const body = new ReadableStream({ start(controller) { controller.enqueue(Buffer.from('corrupted-binary')); controller.close(); } });
+    await assert.rejects(
+      downloadCloudflared({
+        dataRoot: tmp,
+        platform: 'linux',
+        arch: 'x64',
+        fetchImpl: async () => new Response(body, { status: 200, headers: { 'content-length': '16' } }),
+      }),
+      error => error.status === 502 && /integrity verification/.test(error.message),
+    );
+    assert.deepEqual(fs.readdirSync(path.join(tmp, 'bin')), []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // ---- Simulators.
 test('simulators and emulators are read from simctl and adb, and typed text is escaped for the emulator’s shell', () => {
   assert.deepEqual(bootedSimulators({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-27-0': [{ udid: 'AAAA-1', name: 'iPhone 17 Pro', state: 'Booted' }, { udid: 'BBBB', name: 'iPad', state: 'Shutdown' }, { udid: 'bad id;rm', name: 'X', state: 'Booted' }] } }),
@@ -338,4 +402,3 @@ test('the GitHub overview is kept for 30 seconds unless the phone asks for it fr
   assert.equal(await read(''), 3);
   assert.equal(await read('&folderId=f2'), 4);
 });
-

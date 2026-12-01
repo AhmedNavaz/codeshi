@@ -12,7 +12,7 @@ type Run = { id: string; provider: string; startedAt: string };
 type Chat = {
   id: string; projectId: string; taskId: string | null; provider: string; model: string; mode: string; approvalPolicy: string;
   messages: Msg[]; activeRun: Run | null; step: { runId: string; text: string } | null; pendingApprovals: any[]; status: string;
-  lastRun: any; queue: { id: string; text: string }[]; steps?: string[];
+  lastRun: any; queue: { id: string; text: string }[]; steps?: string[]; routing?: { mode: 'smart' | 'saver' | 'ultra'; allowApi?: boolean } | null;
 };
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -285,7 +285,7 @@ export function createDemo(changed: () => void) {
     const shown = c.messages.slice(-tail);
     return {
       id: c.id, title: c.messages[0]?.text.slice(0, 60) || '', status: c.status, provider: c.provider, model: c.model, effort: null, mode: c.mode, approvalPolicy: c.approvalPolicy,
-      models: { [c.provider]: c.model }, efforts: {}, routing: null, pendingApprovals: c.pendingApprovals, canAddToRun: Boolean(c.activeRun), queue: c.queue, queuePaused: null,
+      models: { [c.provider]: c.model }, efforts: {}, routing: c.routing ?? null, pendingApprovals: c.pendingApprovals, canAddToRun: Boolean(c.activeRun), queue: c.queue, queuePaused: null,
       handoffOffer: null, retryOffer: null, resume: null, limitSwitching: null, parallelTasks: c.taskId ? [] : tasks.filter(task => task.projectId === c.projectId && task.status !== 'discarded').map(taskView),
       task: c.taskId ? taskView(taskOf(c.taskId)) : null, cursor: c.messages.length, executionRevision: 0, execution: { defaults: { revision: 0 } }, activeRun: c.activeRun,
       lastRun: c.lastRun, delta: false, earlier: c.messages.length - shown.length, step: c.step, messages: shown, plans: [],
@@ -326,6 +326,7 @@ export function createDemo(changed: () => void) {
     if (path === '/api/preferences') return settings.preferences;
     if (path === '/api/notifications') return settings.notifications;
     if (path === '/api/handoff-preferences') return settings.handoff;
+    if (path === '/api/tasks' && q.get('all') === '1') return { tasks: tasks.map(task => ({ ...taskView(task), projectId: task.projectId, workspaceName: WORKSPACES.find(item => item.id === task.projectId)?.name || '' })) };
     boardOf(projectId);
     if (path === '/api/conversation') {
       const taskId = q.get('task'), c = taskId ? chats.find(item => item.taskId === taskId) || fail('That task isn’t in the demo.', 404) : mainChat(projectId);
@@ -406,6 +407,7 @@ export function createDemo(changed: () => void) {
         return {};
       }
       if (action === 'provider') { for (const key of ['provider', 'mode', 'approvalPolicy'] as const) if (typeof body[key] === 'string') c[key] = body[key]; c.model = body.model || ''; return {}; }
+      if (action === 'routing') { c.routing = body.mode ? { mode: body.mode, allowApi: body.allowApi === true } : null; return { routing: c.routing }; }
       if (action === 'approval') {
         const ask = c.pendingApprovals.find(item => item.id === body.approvalId) || fail('That request was already answered.', 409);
         c.pendingApprovals = c.pendingApprovals.filter(item => item !== ask);
@@ -434,6 +436,16 @@ export function createDemo(changed: () => void) {
       return {};
     }
     if (path === '/api/attachments') { const key = id('photo'); attachments[key] = { name: String(body.name || 'photo.jpg'), data: String(body.data || '') }; return { id: key, name: attachments[key].name }; }
+    if (path === '/api/tasks') {
+      const prompt = String(body.prompt || '').trim(), title = String(body.title || prompt.split('\n')[0] || 'New task').slice(0, 80);
+      const provider = typeof body.provider === 'string' ? body.provider : 'claude', taskId = id('task');
+      const created = { id: taskId, projectId, title, status: 'running', provider, createdAt: at(0), startedAt: at(0), endedAt: null, files: ['src/App.tsx'] };
+      tasks.unshift(created);
+      const c = chat({ id: id('chat'), projectId, taskId, provider, mode: body.mode || 'edit', approvalPolicy: body.approvalPolicy || 'ask' });
+      chats.push(c);
+      run(c, prompt || title, undefined, 4500);
+      return { task: taskView(created) };
+    }
     const taskAction = path.match(/^\/api\/tasks\/([\w-]+)\/(review|check|merge|keep|discard|resolve|start|close)$/);
     if (taskAction) {
       const task = taskOf(taskAction[1]), action = taskAction[2];

@@ -1,18 +1,25 @@
 // A workspace's tasks side by side (#88): what needs you, what's working, what's ready to merge, and what finished.
 // Each opens its own chat; one whose copy has changes opens Review and merge.
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ActionSheetIOS, Alert, Platform } from 'react-native';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { ActionSheetIOS, Alert, Platform, Pressable } from 'react-native';
 
+import { NewTaskSheet } from '@/components/new-task-sheet';
 import { Page } from '@/components/screen';
-import { AgentMark, Empty, Group, Orb, Row } from '@/components/ui';
+import { canMerge, ENDED, needs, type Task, taskState } from '@/components/tasks';
+import { AgentMark, Button, Empty, Group, Icon, Orb, Row } from '@/components/ui';
 import { api } from '@/relay/connection';
 import { agentName } from '@/relay/types';
+import { useCodeshi } from '@/state/codeshi';
 import { act, useLoad } from '@/state/load';
-import { canMerge, ENDED, needs, type Task, taskState } from '@/components/tasks';
+import { useColors } from '@/theme';
 
 export default function Tasks() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const colors = useColors();
+  const { projects } = useCodeshi();
+  const [creating, setCreating] = useState(false);
   const { data, error, loading, refresh } = useLoad(() => api('/api/tasks', { project: id }), `tasks:${id}`);
   const tasks: Task[] = (data?.tasks || []).filter((task: Task) => !task.closed);
   const groups: [string, Task[]][] = [
@@ -32,20 +39,45 @@ export default function Tasks() {
     else Alert.alert(task.title, undefined, [...options.map(option => ({ text: option.label, onPress: option.run })), { text: 'Cancel', style: 'cancel' as const }]);
   }
   return (
-    <Page loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
-      {tasks.length ? groups.filter(([, list]) => list.length).map(([title, list]) => (
-        <Group key={title} title={title}>
-          {list.map((task, index) => {
-            const state = taskState(task);
-            return (
-              <Row key={task.id} title={task.title || 'Task'} leading={<Orb state={state.orb} />} last={index === list.length - 1}
-                detail={[state.words, agentName(task.provider), task.folderName].filter(Boolean).join(' · ')}
-                side={<AgentMark provider={task.provider} />}
-                onPress={() => (canMerge(task) && !needs(task) ? review(task) : chat(task))} onLongPress={() => more(task)} />
-            );
-          })}
-        </Group>
-      )) : <Empty icon="square.split.2x1" title="No tasks" text="Tasks you start beside the Workspace chat show here, each in its own copy of the folder." />}
-    </Page>
+    <>
+      <Stack.Screen options={{
+        title: 'Tasks',
+        headerRight: () => (
+          <Pressable accessibilityRole="button" accessibilityLabel="New task" onPress={() => setCreating(true)} hitSlop={10} style={{ paddingHorizontal: 4 }}>
+            <Icon name="plus.circle.fill" size={23} color={colors.accent} />
+          </Pressable>
+        ),
+      }} />
+      <Page loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
+        {tasks.length ? groups.filter(([, list]) => list.length).map(([title, list]) => (
+          <Group key={title} title={title}>
+            {list.map((task, index) => {
+              const state = taskState(task);
+              return (
+                <Row key={task.id} title={task.title || 'Task'} leading={<Orb state={state.orb} />} last={index === list.length - 1}
+                  detail={[state.words, agentName(task.provider), task.folderName].filter(Boolean).join(' · ')}
+                  side={<AgentMark provider={task.provider} />}
+                  onPress={() => (canMerge(task) && !needs(task) ? review(task) : chat(task))} onLongPress={() => more(task)} />
+              );
+            })}
+          </Group>
+        )) : (
+          <Empty icon="square.split.2x1" title="No tasks" text="Tasks you start beside the Workspace chat show here, each in its own copy of the folder.">
+            <Button title="New task" kind="primary" icon="plus" compact onPress={() => setCreating(true)} />
+          </Empty>
+        )}
+      </Page>
+      <NewTaskSheet
+        visible={creating}
+        onClose={() => setCreating(false)}
+        projects={projects || []}
+        initialProjectId={id}
+        lockProject
+        onCreated={(projectId, taskId) => {
+          refresh();
+          router.push({ pathname: '/workspace/[id]', params: { id: projectId, task: taskId } });
+        }}
+      />
+    </>
   );
 }

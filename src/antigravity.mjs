@@ -177,12 +177,25 @@ export function verifyAntigravity(initialized) {
   if (initialized.protocolVersion !== 1 || initialized.agentInfo?.name !== 'antigravity-acp' || !version || +version[1] < 1 || +version[1] === 1 && (+version[2] < 4 || +version[2] === 4 && +version[3] < 5)) throw new Error('Antigravity ACP 1.4.5 or newer is required. Reinstall the Google connection in Settings.');
 }
 const leaves = options => (options || []).flatMap(option => option.options ? leaves(option.options) : [option]);
+const effortOption = options => options?.find(option => ['thinking_level', 'thought_level'].includes(option.id));
+const levelOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Each model has its own thinking levels (Gemini Carbon stops at high while Neon offers xhigh). A level the chosen model
+// doesn't offer, from a setting saved for another model, becomes the closest offered level at or below it.
+export function nearestThinkingLevel(requested, offered) {
+  if (offered.includes(requested)) return requested;
+  const rank = levelOrder.indexOf(requested), known = offered.filter(level => levelOrder.includes(level));
+  if (rank < 0 || !known.length) return null;
+  const below = known.filter(level => levelOrder.indexOf(level) <= rank);
+  const pick = list => list.reduce((best, level) => Math.abs(levelOrder.indexOf(level) - rank) < Math.abs(levelOrder.indexOf(best) - rank) ? level : best);
+  return pick(below.length ? below : known);
+}
 export async function configureAntigravitySession(client, session, config) {
-  for (const [id, value] of [['mode', 'default'], ...(config.model ? [['model', config.model]] : []), ...(config.effort ? [['thinking_level', config.effort]] : [])]) {
+  for (let [id, value] of [['mode', 'default'], ...(config.model ? [['model', config.model]] : []), ...(config.effort ? [['thinking_level', config.effort]] : [])]) {
     const option = session.configOptions?.find(option => option.id === id || id === 'thinking_level' && option.id === 'thought_level');
     const offered = leaves(option?.options).map(entry => entry?.value).filter(entry => typeof entry === 'string' && entry);
+    if (id === 'thinking_level' && option) value = nearestThinkingLevel(value, offered) || value;
     if (!option || !offered.includes(value)) {
-      const detail = id === 'model' ? ` (${value}${offered.length ? `; offered: ${offered.join(', ')}` : ''})` : '';
+      const detail = id === 'model' || id === 'thinking_level' ? ` (${value}${offered.length ? `; offered: ${offered.join(', ')}` : ''})` : '';
       throw Object.assign(new Error(`Antigravity does not offer the requested ${id}${detail}. No prompt was sent.`), {
         code: 'antigravity_option_unavailable',
         category: 'execution',
@@ -235,8 +248,22 @@ export async function googleMetadata(options, clientFactory = options => new Gem
     try {
       const session = await client.request('session/new', { cwd, mcpServers: [] }, 15000);
       const model = session.configOptions?.find(option => option.id === 'model');
-      const effort = session.configOptions?.find(option => ['thinking_level', 'thought_level'].includes(option.id));
-      const models = leaves(model?.options).filter(row => typeof row.value === 'string').map(row => ({ id: row.value, model: row.value, displayName: row.name || row.value, description: row.description || '', isDefault: row.value === model.currentValue, supportedReasoningEfforts: leaves(effort?.options).map(row => ({ reasoningEffort: row.value, description: row.name || row.value })) }));
+      const efforts = option => leaves(option?.options).filter(row => typeof row.value === 'string').map(row => ({ reasoningEffort: row.value, description: row.name || row.value }));
+      const rows = leaves(model?.options).filter(row => typeof row.value === 'string'), byModel = new Map();
+      // The levels the session lists belong to its current model, so switch through the others to read theirs. This only
+      // changes the throwaway metadata session's settings; no prompt is sent. A model that can't be read keeps the session's.
+      if (model) {
+        byModel.set(model.currentValue, efforts(effortOption(session.configOptions)));
+        for (const row of rows) {
+          if (byModel.has(row.value)) continue;
+          try {
+            const result = await client.request('session/set_config_option', { sessionId: session.sessionId, configId: 'model', value: row.value }, 10000);
+            if (Array.isArray(result?.configOptions)) byModel.set(row.value, efforts(effortOption(result.configOptions)));
+          } catch {}
+        }
+      }
+      const fallback = efforts(effortOption(session.configOptions));
+      const models = rows.map(row => ({ id: row.value, model: row.value, displayName: row.name || row.value, description: row.description || '', isDefault: row.value === model.currentValue, supportedReasoningEfforts: byModel.get(row.value) || fallback }));
       const identity = antigravityIdentity(session);
       return { installed: true, available: true, version: initialized.agentInfo.version, ...antigravityAccount(session), ...(identity ? { identity } : {}), models, capabilities, source: 'antigravity-acp', manualSelection: false };
     } catch (error) {

@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { createLanShares, shareTarget } from './lan-preview.mjs';
 import { createSimulators } from './simulators.mjs';
+import { createTunnelShares } from './tunnel-preview.mjs';
 
 // Preview on the phone: seeing the workspace's app from the Codeshi app, the way the computer shows it.
-// - Live on this Wi-Fi (lan-preview.mjs): the dev server itself, in the app's web view, on the same network.
+// - Live on this Wi-Fi (lan-preview.mjs): the dev server itself, in the app's web view or Safari, on the same network.
+// - Live tunnel (tunnel-preview.mjs): automatic free Cloudflare Quick Tunnel when away from home.
 // - Pictures: the page, opened by the desktop app in a hidden window at phone, tablet or laptop size, sent as a picture.
 //   A tap, typing or a scroll on the picture is done on the page, and a new picture comes back. Point and tell marks
 //   part of it, and the element, its code and a cropped picture go into the message box.
@@ -60,7 +62,7 @@ export function createPictureBudget({ session = SESSION_PICTURES, day = DAY_PICT
   return { view, take, forget: id => counts.delete(id) };
 }
 
-export function createPreviewRoutes({ registry, commands, body, json, simulators: given = null, shares = createLanShares(), now = Date.now, settle = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+export function createPreviewRoutes({ registry, commands, body, json, simulators: given = null, shares = createLanShares(), tunnels = createTunnelShares({ dataRoot: registry?.dataRoot }), now = Date.now, settle = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let desktop = null;
   // The desktop app makes simulator pictures smaller itself; Codeshi run as a plain server uses macOS's sips.
   const simulators = given || createSimulators({ resize: (buffer, options) => (desktop?.resize ? desktop.resize(buffer, options) : Promise.reject(Error('No desktop app.'))) });
@@ -110,8 +112,11 @@ export function createPreviewRoutes({ registry, commands, body, json, simulators
       const { web, apps } = targetsOf(projectId);
       json(res, 200, {
         web, apps, desktop: Boolean(desktop), lanAddresses: shares.addresses().length,
+        cloudflared: tunnels.available(),
         pages: [...pages.values()].filter(page => page.projectId === projectId && desktop?.pages.has(page.id)).map(page => ({ id: page.id, url: page.url, device: page.device })),
-        shares: shares.list(projectId), budget: budget.view(''),
+        shares: shares.list(projectId),
+        tunnels: tunnels.list(projectId),
+        budget: budget.view(''),
       });
       return true;
     }
@@ -126,6 +131,15 @@ export function createPreviewRoutes({ registry, commands, body, json, simulators
     if (path === '/api/preview/lan/stop') {
       if (!shares.list(projectId).some(share => share.id === input.id)) fail('That share already closed.', 404);
       shares.stop(input.id); json(res, 200, { stopped: true }); return true;
+    }
+    if (path === '/api/preview/tunnel/start') {
+      const { web } = targetsOf(projectId);
+      if (!allowedAddress(input.url, web)) fail('Start the dev server in Run first. The phone can open the addresses your workspace’s commands print.', 403);
+      json(res, 200, await tunnels.start({ projectId, url: input.url })); return true;
+    }
+    if (path === '/api/preview/tunnel/stop') {
+      if (!tunnels.list(projectId).some(tunnel => tunnel.id === input.id)) fail('That tunnel already closed.', 404);
+      tunnels.stop(input.id); json(res, 200, { stopped: true }); return true;
     }
     if (path === '/api/preview/simulator/pick') {
       const id = String(input.id || ''), shot = await simulators.shot(id);
@@ -205,6 +219,6 @@ export function createPreviewRoutes({ registry, commands, body, json, simulators
   return {
     route,
     setDesktop(control) { desktop = control; },
-    close() { clearInterval(sweep); shares.close(); for (const id of [...pages.keys()]) close(id); for (const id of [...streams.keys()]) desktop?.video?.stop(id).catch?.(() => {}); streams.clear(); },
+    close() { clearInterval(sweep); shares.close(); tunnels.close(); for (const id of [...pages.keys()]) close(id); for (const id of [...streams.keys()]) desktop?.video?.stop(id).catch?.(() => {}); streams.clear(); },
   };
 }

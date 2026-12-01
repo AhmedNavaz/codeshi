@@ -44,8 +44,7 @@ const ROUTES = [
   ['POST', '^/api/commands/(start|stop|restart)$', 'act'],
   // Preview: pictures of the workspace's page or a simulator, with taps and typing, and live video. Sharing the dev
   // server on the Wi-Fi opens a port on the network, so it's a change.
-  ['POST', '^/api/preview/(page/(open|input|shot|pick|close)|simulator/(input|pick)|video/(start|answer|stop)|lan/stop)$', 'act'],
-  ['POST', '^/api/preview/lan/start$', 'change'],
+  ['POST', '^/api/preview/(page/(open|input|shot|pick|close)|simulator/(input|pick)|video/(start|answer|stop)|lan/(start|stop)|tunnel/(start|stop))$', 'act'],
   ['POST', '^/api/checkpoints/preview$', 'act'],
   ['POST', '^/api/checkpoints/apply$', 'change'],
   ['POST', '^/api/(preferences|notifications|handoff-preferences)$', 'change'],

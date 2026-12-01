@@ -3,6 +3,18 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 export function createTaskRoutes({ registry, body, json }) {
   return async ({ req, res, url }) => {
     if (url.pathname !== '/api/tasks' && !url.pathname.startsWith('/api/tasks/')) return false;
+    // Batched read across every workspace so the mobile Tasks tab loads in a single round-trip.
+    if (url.pathname === '/api/tasks' && req.method === 'GET' && url.searchParams.get('all') === '1') {
+      const all = [];
+      for (const project of registry.list()) {
+        try {
+          const broker = registry.broker(project.id), c = broker.get(registry.mainConversationId(project.id));
+          for (const task of broker.tasks.list(c)) all.push({ ...task, projectId: project.id, workspace: project.name });
+        } catch { /* Skip unavailable workspaces. */ }
+      }
+      json(res, 200, { tasks: all });
+      return true;
+    }
     const projectId = url.searchParams.get('projectId');
     if (!projectId) fail('Select a workspace first.');
     const broker = registry.broker(projectId), c = broker.get(registry.mainConversationId(projectId)), tasks = broker.tasks;

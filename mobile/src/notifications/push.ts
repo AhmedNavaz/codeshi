@@ -13,6 +13,7 @@ import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import remoteSettings from '../../../remote/firebase-public.json';
 import { relay } from '@/relay/connection';
 
 const PREF_KEY = 'codeshi.native-push';
@@ -66,7 +67,10 @@ export function pushEnvironment(): 'production' | 'sandbox' {
 
 export function resolvePushServiceURL(computerServiceURL?: string | null): string | null {
   const devOverride = __DEV__ ? process.env.EXPO_PUBLIC_CODESHI_PUSH_URL : undefined;
-  const candidate = computerServiceURL || devOverride || null;
+  const bundled = typeof (remoteSettings as { pushURL?: unknown }).pushURL === 'string'
+    ? (remoteSettings as { pushURL?: string }).pushURL
+    : null;
+  const candidate = computerServiceURL || bundled || devOverride || null;
   if (!candidate || typeof candidate !== 'string') return null;
   try {
     const url = new URL(candidate);
@@ -287,7 +291,7 @@ export async function registerNativePushToken(existingToken?: string): Promise<{
   const serviceURL = resolvePushServiceURL(info?.serviceURL);
   const senderKey = typeof info?.key === 'string' ? info.key : null;
   if (!serviceURL || !senderKey) {
-    return { status: 'unconfigured', message: 'The push service isn’t configured on this computer yet (CODESHI_PUSH_SERVICE_URL).' };
+    return { status: 'unconfigured', message: 'Update Codeshi on your computer to enable push notifications (push delivery service not active on this build).' };
   }
 
   const tokenValue = existingToken || (await Notifications.getDevicePushTokenAsync()).data;

@@ -1,5 +1,6 @@
-import { type ReactNode, useState } from 'react';
-import { ActivityIndicator, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { type ReactNode, useEffect, useState } from 'react';
+import { Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
 import { Empty, Icon } from '@/components/ui';
 import { useRelay } from '@/state/codeshi';
@@ -44,6 +45,32 @@ export function ConnectionBanner() {
   );
 }
 
+// Subtle pulsing skeleton shown on first open before cached data exists, so sections feel structured immediately.
+export function PageSkeleton({ rows = 4 }: { rows?: number }) {
+  const colors = useColors();
+  const reduce = useReducedMotion();
+  const pulse = useSharedValue(0.45);
+  useEffect(() => {
+    if (!reduce) pulse.value = withRepeat(withTiming(0.95, { duration: 850, easing: Easing.inOut(Easing.quad) }), -1, true);
+  }, [pulse, reduce]);
+  const fade = useAnimatedStyle(() => ({ opacity: reduce ? 0.65 : pulse.value }));
+  return (
+    <Animated.View style={[styles.skeletonWrap, fade]} accessibilityLabel="Loading">
+      <View style={[styles.skeletonCard, { backgroundColor: colors.raised, borderColor: colors.border }]}>
+        {Array.from({ length: rows }).map((_, index) => (
+          <View key={index} style={[styles.skeletonRow, index < rows - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }]}>
+            <View style={[styles.skeletonIcon, { backgroundColor: colors.strong }]} />
+            <View style={styles.skeletonLines}>
+              <View style={[styles.skeletonLine, { width: index % 2 === 0 ? '62%' : '48%', backgroundColor: colors.strong }]} />
+              <View style={[styles.skeletonSub, { width: index % 2 === 0 ? '40%' : '70%', backgroundColor: colors.border }]} />
+            </View>
+          </View>
+        ))}
+      </View>
+    </Animated.View>
+  );
+}
+
 // A scrolling page with pull to refresh, the connection line, and what it says while loading or when loading failed.
 export function Page({ loading, error, refresh, children, footer }: { loading?: boolean; error?: string; refresh?: () => Promise<unknown>; children?: ReactNode; footer?: ReactNode }) {
   const colors = useColors();
@@ -52,7 +79,7 @@ export function Page({ loading, error, refresh, children, footer }: { loading?: 
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled"
       refreshControl={refresh ? <RefreshControl refreshing={pulling} onRefresh={async () => { setPulling(true); await refresh(); setPulling(false); }} tintColor={colors.muted} /> : undefined}>
       <ConnectionBanner />
-      {loading ? <View style={styles.loading}><ActivityIndicator color={colors.muted} /></View>
+      {loading ? <PageSkeleton />
         : error ? <Empty icon="exclamationmark.triangle" title="Couldn’t load this" text={error} /> : children}
       {footer}
     </ScrollView>
@@ -61,7 +88,13 @@ export function Page({ loading, error, refresh, children, footer }: { loading?: 
 
 const styles = StyleSheet.create({
   page: { paddingTop: 12, paddingBottom: 40 },
-  loading: { paddingVertical: 60 },
   banner: { marginHorizontal: 16, marginBottom: 14, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   text: { flex: 1, fontSize: 14, lineHeight: 19 },
+  skeletonWrap: { marginHorizontal: 16, gap: 14 },
+  skeletonCard: { borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  skeletonRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  skeletonIcon: { width: 32, height: 32, borderRadius: 10 },
+  skeletonLines: { flex: 1, gap: 8 },
+  skeletonLine: { height: 13, borderRadius: 6 },
+  skeletonSub: { height: 10, borderRadius: 5 },
 });

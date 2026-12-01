@@ -211,7 +211,7 @@ export function RetryCard({ offer, respond, modelName }: { offer: any; respond(a
 }
 
 const styles = StyleSheet.create({
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   title: { flex: 1, fontSize: 16, fontWeight: '600', lineHeight: 21 },
   // A card that may be taller than the room it has: it shrinks, and only its Body does. The title row and buttons don't.
   ask: { flexShrink: 1 },
@@ -224,7 +224,7 @@ const styles = StyleSheet.create({
   codeBox: { maxHeight: 150, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 8 },
   code: { fontFamily: mono, fontSize: 13, lineHeight: 18 },
   link: { fontSize: 15, fontWeight: '500' },
-  actions: { flexDirection: 'row', gap: 10 },
+  actions: { flexDirection: 'row', gap: 10, flexShrink: 0 },
   flex: { flex: 1 },
   option: { borderWidth: 1, borderRadius: 11, paddingHorizontal: 12, paddingVertical: 10, gap: 3 },
   optionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },

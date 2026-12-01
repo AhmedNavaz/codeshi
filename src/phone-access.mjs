@@ -16,12 +16,13 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.
 // An open page asks for something at least every 15 seconds; one quiet for longer left without saying so.
 const COOKIE = 'codeshi_phone', FIVE_MINUTES = 5 * 60_000, SESSION = 12 * 60 * 60_000, ACTIVE_WINDOW = 25_000;
 const publicDir = new URL('../public/', import.meta.url);
+const APP_STORE_URL = 'https://apps.apple.com/us/app/codeshi/id6840995268';
 
 // A separate, explicitly enabled listener. The desktop server remains on loopback. Credentials and device grants
 // exist only in memory, so quitting/restarting always turns access off. Paired requests use the existing handler:
 // approvals, task ownership and budgets are checked in exactly the same place as requests from the desktop.
 export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces, now = Date.now, remote = null } = {}) {
-  let server = null, address = null, invite = null, transition = Promise.resolve();
+  let server = null, address = null, invite = null, appStoreQr = null, transition = Promise.resolve();
   const devices = new Map(), sockets = new Set(), attempts = new Map();
   const base = () => server?.listening ? `http://${address}:${server.address().port}` : null;
   // Open now means the page has asked for something lately. A live-updates connection alone doesn't count: a phone
@@ -198,6 +199,13 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
     return status();
   }
   async function action(input) {
+    if (input.action === 'app-qr') {
+      if (!appStoreQr) {
+        const { default: QRCode } = await import('qrcode');
+        appStoreQr = await QRCode.toDataURL(APP_STORE_URL, { errorCorrectionLevel: 'M', margin: 4, scale: 6 });
+      }
+      return { url: APP_STORE_URL, qr: appStoreQr };
+    }
     if (input.connection === 'remote') { if (!remote) fail('Remote access is not configured.', 409); await remote.manage(input); return status(); }
     expire();
     if (input.action === 'stop') { await stop(); return status(); }

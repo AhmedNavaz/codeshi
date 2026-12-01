@@ -23,7 +23,9 @@ export type RelayEvent = 'update' | 'projects' | 'ready' | 'error';
 type Session = { room: string; secret: string };
 type Reply = { id?: string; status?: number; body?: any; state?: string; code?: string; transfer?: { encoding: string; base: string }; [key: string]: any };
 type Entry = { id: string; resolve(value: Reply): void; reject(error: unknown): void; resend(): void; pause(): void; resume(): void };
-type Job = { value: Record<string, unknown>; sign?: (request: Record<string, unknown>) => Promise<string>; resolve(value: Reply): void; reject(error: unknown): void; urgent: boolean; started?: () => void };
+export type RequestPriority = 'urgent' | 'screen' | 'background';
+const PRIORITY_RANK: Record<RequestPriority, number> = { urgent: 0, screen: 1, background: 2 };
+type Job = { value: Record<string, unknown>; sign?: (request: Record<string, unknown>) => Promise<string>; resolve(value: Reply): void; reject(error: unknown): void; priority: RequestPriority; started?: () => void };
 
 export class RelayError extends Error {
   status?: number; details?: any;
@@ -153,6 +155,9 @@ class Relay {
   private canWatch = false;
   private jobs: Job[] = [];
   private pumping = false;
+  // Direct Wi-Fi allows parallel non-conversation GETs (phone-direct.mjs handles up to 32 connections).
+  private directActive = 0;
+  private directWaiters: (() => void)[] = [];
   // Reads waiting in the queue, by path: asking for the same thing again shares the one that hasn't gone yet.
   private reads = new Map<string, Promise<any>>();
   private awaiting: Entry | null = null;
@@ -186,7 +191,7 @@ class Relay {
         // The phone may be on another network now: look again, while requests keep the way that worked until it doesn't.
         this.quietUntil = 0; this.probe();
         this.watch(); this.awaiting?.resume(); this.emit('ready');
-        if (this.state.phase === 'active') this.request({ kind: 'session' }, undefined, { urgent: true }).then(result => this.learn(result?.direct), () => { /* The next request says. */ });
+        if (this.state.phase === 'active') this.request({ kind: 'session' }, undefined, { priority: 'urgent' }).then(result => this.learn(result?.direct), () => { /* The next request says. */ });
       }
     });
   }
@@ -378,15 +383,42 @@ class Relay {
       }).catch(error => { if (this.awaiting === entry) entry.reject(error); });
     }));
   }
-  // One mailbox per phone, so requests go one at a time. Something you did (send, answer, approve, stop) goes ahead of
-  // reads still waiting, after other actions, so it isn't stuck behind screens loading again. Actions keep their order.
-  private request(value: Record<string, unknown>, sign?: (request: Record<string, unknown>) => Promise<string>, { urgent = false, started }: { urgent?: boolean; started?: () => void } = {}): Promise<Reply> {
+  // Firebase uses one mailbox per phone, so requests queue by priority: urgent actions > active screen loads > background
+  // agent/usage polls. On Direct Wi-Fi, independent non-conversation GETs run in parallel without blocking each other.
+  private request(value: Record<string, unknown>, sign?: (request: Record<string, unknown>) => Promise<string>, { priority = 'screen', started, parallel = false }: { priority?: RequestPriority; started?: () => void; parallel?: boolean } = {}): Promise<Reply> {
+    if (parallel && this.via && !this.hidden && DIRECT_KINDS.has(String(value.kind)) && this.room && this.key && !sign) {
+      return this.deliverParallelDirect(value, priority, started);
+    }
     return new Promise<Reply>((resolve, reject) => {
-      const job: Job = { value, sign, resolve, reject, urgent, started };
-      const at = urgent ? this.jobs.findIndex(other => !other.urgent) : -1;
+      const job: Job = { value, sign, resolve, reject, priority, started };
+      const rank = PRIORITY_RANK[priority];
+      const at = this.jobs.findIndex(other => PRIORITY_RANK[other.priority] > rank);
       if (at >= 0) this.jobs.splice(at, 0, job); else this.jobs.push(job);
       this.pump();
     });
+  }
+  private async deliverParallelDirect(value: Record<string, unknown>, priority: RequestPriority, started?: () => void): Promise<Reply> {
+    if (this.directActive >= 4) await new Promise<void>(resolve => this.directWaiters.push(resolve));
+    this.directActive++;
+    const via = this.via;
+    try {
+      if (via && !this.hidden && this.room && this.key) {
+        started?.();
+        const request: Record<string, any> = { ...value, id: token(16), at: Date.now() };
+        try { return await this.direct(via, request); }
+        catch (error: any) {
+          if (!error?.reached && this.via === via) {
+            this.via = null; this.quietUntil = Date.now() + LOOK_AGAIN_MS; this.set({ direct: false });
+            if (request.kind !== 'session') this.request({ kind: 'session' }, undefined, { priority: 'background' }).then(result => this.learn(result?.direct), () => {});
+          }
+          return await this.request(value, undefined, { priority, parallel: false });
+        }
+      }
+      return await this.request(value, undefined, { priority, started, parallel: false });
+    } finally {
+      this.directActive--;
+      this.directWaiters.shift()?.();
+    }
   }
   private async pump() {
     if (this.pumping) return;
@@ -494,7 +526,7 @@ class Relay {
 
   // A request to Codeshi's API on the computer, through the same allowlist the phone page uses.
   // confirm: what Face ID asks you to confirm, for a change (merge, commit, push, undo, settings). Its request is signed.
-  async call(method: 'GET' | 'POST', path: string, body?: unknown, confirm?: string): Promise<any> {
+  async call(method: 'GET' | 'POST', path: string, body?: unknown, confirm?: string, priority?: RequestPriority): Promise<any> {
     // The demo answers on this phone. Changes there don't ask for Face ID, since nothing reaches a computer.
     if (this.demo) {
       try { return await this.demo.call(method, path, body); }
@@ -502,25 +534,26 @@ class Relay {
     }
     if (this.state.phase !== 'active') throw new RelayError('Connect to your computer first.');
     if (confirm && !this.state.faceId) throw new RelayError('This app paired without Face ID, so do this on the computer. To use Face ID here, turn it on for this phone, then disconnect the app in Settings and pair it again.');
-    if (method !== 'GET' || confirm) return this.exchange(method, path, body, confirm);
+    const level: RequestPriority = priority ?? (method !== 'GET' ? 'urgent' : 'screen');
+    if (method !== 'GET' || confirm) return this.exchange(method, path, body, confirm, undefined, level);
     const waiting = this.reads.get(path);
     if (waiting) return waiting;
     // Shared only until it goes: a read that has left may have missed a change, such as a message just sent. With nothing
     // ahead of it, it goes at once, before it could be shared.
     let read: Promise<any> | null = null, gone = false;
-    read = this.exchange(method, path, body, confirm, () => { gone = true; if (read && this.reads.get(path) === read) this.reads.delete(path); });
+    read = this.exchange(method, path, body, confirm, () => { gone = true; if (read && this.reads.get(path) === read) this.reads.delete(path); }, level);
     if (!gone) this.reads.set(path, read);
     read.catch(() => {}).finally(() => { if (this.reads.get(path) === read) this.reads.delete(path); });
     return read;
   }
-  private async exchange(method: 'GET' | 'POST', path: string, body?: unknown, confirm?: string, started?: () => void): Promise<any> {
+  private async exchange(method: 'GET' | 'POST', path: string, body?: unknown, confirm?: string, started?: () => void, priority: RequestPriority = 'screen'): Promise<any> {
     const room = this.room!, sign = confirm ? (request: Record<string, unknown>) => signChange(confirm, room, request) : undefined;
     const view = method === 'GET' && conversationRoute(path);
     let first = true;
     const send = async (target: string, base: string | null) => {
       const onStart = first ? started : undefined; first = false;
       const result = await this.request({ kind: 'api', method, path: target, ...(body !== undefined ? { body } : {}), ...(view ? { transfer: { encoding: TRANSFER_ENCODING, base } } : {}) }, sign,
-        { urgent: method !== 'GET', started: onStart });
+        { priority, started: onStart, parallel: method === 'GET' && !view && !confirm });
       if (view && result.transfer?.encoding === TRANSFER_ENCODING && result.status === 200 && Array.isArray(result.body?.messages)) {
         const decoded = decodeConversation(result.body, view, base, this.conversation, result.transfer.base);
         result.body = decoded.body; this.conversation = decoded.state;
@@ -550,7 +583,7 @@ class Relay {
   async push(payload: Record<string, unknown> = {}): Promise<any> {
     if (this.demo) return { key: null, subscribed: false, nativeSubscribed: false, serviceURL: null, liveActivity: { enabled: false, remote: false } };
     if (this.state.phase !== 'active') throw new RelayError('Connect to your computer first.');
-    const result = await this.request({ kind: 'push', ...payload }, undefined, { urgent: true });
+    const result = await this.request({ kind: 'push', ...payload }, undefined, { priority: 'urgent' });
     const status = result.status || 503;
     if (status === 401) { this.unpair(); throw new RelayError('Pair this app again.', 401); }
     if (status < 200 || status >= 300) throw new RelayError(typeof result.body?.error === 'string' ? result.body.error : `Push registration failed (${status}).`, status, result.body?.details);
@@ -568,8 +601,8 @@ class Relay {
 export const relay = new Relay();
 
 // The API on the computer, scoped to a workspace when one is given, as the phone page does.
-export function api(path: string, { body, project, confirm }: { body?: unknown; project?: string | null; confirm?: string } = {}) {
+export function api(path: string, { body, project, confirm, priority }: { body?: unknown; project?: string | null; confirm?: string; priority?: RequestPriority } = {}) {
   let url = path;
   if (project) url += `${url.includes('?') ? '&' : '?'}projectId=${encodeURIComponent(project)}`;
-  return relay.call(body === undefined ? 'GET' : 'POST', url, body, confirm);
+  return relay.call(body === undefined ? 'GET' : 'POST', url, body, confirm, priority);
 }

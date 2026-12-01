@@ -1,26 +1,30 @@
 // Loads something from the computer and loads it again when the computer says something changed, at most once a second,
 // since each request is a relay round trip.
 //
-// Every request goes through one mailbox, one at a time (relay/connection.ts), so what loads matters more than how fast:
-// - Only the screen in front reloads on updates. A tab or a page under this one used to reload on every update too, and
-//   while an agent worked those reloads queued up in front of the screen you were on and of what you sent.
-// - What a screen showed is kept for this app session, by key. Opening it again shows that at once, and it's replaced
-//   when the computer answers, instead of starting from a spinner every time.
+// - Only the screen in front reloads on updates, so hidden tabs don't crowd the connection.
+// - What a screen showed is kept across transient reconnects for this pairing session (cleared only when unpaired or
+//   switching to/from demo), so reopening a section shows data immediately while refreshing in the background.
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { relay } from '@/relay/connection';
 
-const KEEP = 60; // Screens' last data kept, the oldest dropped first.
+const KEEP = 80; // Screens' last data kept, the oldest dropped first.
 const kept = new Map<string, unknown>();
 export function remember(key: string, value: unknown) {
   kept.delete(key); kept.set(key, value);
   while (kept.size > KEEP) kept.delete(kept.keys().next().value!);
 }
 export const recall = <T>(key: string) => kept.get(key) as T | undefined;
-// A new pairing or the demo shows another computer's workspaces under the same keys.
-relay.subscribe(state => { if (state.phase !== 'active') kept.clear(); });
+// Clear cached data only when unpaired or switching between real computer and demo — never on transient reconnects.
+let lastDemo = relay.state.demo;
+relay.subscribe(state => {
+  if (state.phase === 'unpaired' || state.demo !== lastDemo) {
+    lastDemo = state.demo;
+    kept.clear();
+  }
+});
 
 // every: the least time between reloads on updates, for a screen that asks once per workspace.
 export function useLoad<T>(load: () => Promise<T>, key: string, { live = true, every = 1000 }: { live?: boolean; every?: number } = {}) {

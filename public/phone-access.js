@@ -1,8 +1,10 @@
 (() => {
   'use strict';
   const { t, tn } = window.codeshiText;
+  const APP_STORE_URL = 'https://apps.apple.com/us/app/codeshi/id6840995268';
+  const openExternal = async url => { if (window.relayDesktop?.openExternal) await window.relayDesktop.openExternal(url); else window.open(url, '_blank', 'noopener,noreferrer'); };
   const node = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
-  let target, kit, signature = '', selectedAddress = '', connection = 'local', checking = false, mutating = false, revision = 0, focusPhone = false;
+  let target, kit, signature = '', selectedAddress = '', connection = 'local', checking = false, mutating = false, revision = 0, focusPhone = false, lastState = null, appQr = '', showAppQr = false;
   const entry = document.getElementById('connect-phone');
   if (entry) {
     // In Flow the entry opens Flow's own remote-access sheet; otherwise it goes to the section in Settings.
@@ -59,11 +61,42 @@
     try { const state = await window.relayUI.post('/api/phone', input); signature = JSON.stringify(state); updateEntry(state); draw(state, input.action === 'start' || input.action === 'invite'); }
     finally { mutating = false; }
   }
+  async function toggleAppQr() {
+    if (showAppQr) { showAppQr = false; if (lastState) draw(lastState); return; }
+    if (!appQr) {
+      const result = await window.relayUI.post('/api/phone', { action: 'app-qr' });
+      if (!result?.qr) throw new Error(t('Could not create the App Store QR code.'));
+      appQr = result.qr;
+    }
+    showAppQr = true;
+    if (lastState) draw(lastState);
+  }
+  function drawAppDownload(rows) {
+    kit.row(rows, {
+      label: t('Codeshi for iPhone'),
+      description: t('Download the iPhone app from the App Store, then pair with Away from home. On the same Wi-Fi, it connects directly to this computer.'),
+      keywords: 'iphone ios app store download mobile remote app qr',
+      control: [
+        kit.button(showAppQr ? t('Hide QR') : t('Scan QR'), toggleAppQr),
+        kit.button(t('Download on App Store ↗'), () => openExternal(APP_STORE_URL)),
+      ],
+    });
+    if (showAppQr && appQr) {
+      const qr = node('img', undefined, 'phone-pair-qr'); qr.src = appQr; qr.alt = t('Scan to download Codeshi for iPhone on the App Store'); qr.width = 180; qr.height = 180;
+      kit.row(rows, {
+        label: t('Scan to download'),
+        description: t('Point your iPhone camera at this QR code to open Codeshi on the App Store.'),
+        control: qr,
+      }).classList.add('phone-qr-row');
+    }
+  }
   function draw(state, revealInvite = false) {
+    lastState = state;
     if (!target?.isConnected) return;
     if (!state.interfaces.some(item => item.address === selectedAddress)) selectedAddress = state.interfaces[0]?.address || '';
     target.replaceChildren();
-    const choice = kit.group(target, t('Remote access'), t('See progress, send prompts and answer approvals in your phone browser. Keep the computer awake with Codeshi open.'));
+    const choice = kit.group(target, t('Remote access'), t('See progress, send prompts and answer approvals from the Codeshi iPhone app or a phone browser. Keep the computer awake with Codeshi open.'));
+    drawAppDownload(choice);
     kit.select(choice, { label: t('Connection'), options: [['local', t('Same Wi-Fi')], ['remote', t('Away from home')]], value: connection, onChange: value => { connection = value; draw(state); } });
     if (connection === 'remote') { drawRemote(state.remote, choice, revealInvite); revealPhone(); return; }
     const rows = choice;
@@ -103,7 +136,7 @@
     if (!state.enabled) return;
     if (state.invite) {
       const qr = node('img', undefined, 'phone-pair-qr'); qr.src = state.invite.qr; qr.alt = t('Scan to pair a phone for remote access'); qr.width = 220; qr.height = 220;
-      kit.row(rows, { label: t('Scan to connect'), description: t('Open the link on your phone. Check the number below, then allow the phone. This QR code works once and expires after five minutes.'), control: qr }).classList.add('phone-qr-row');
+      kit.row(rows, { label: t('Scan to connect'), description: t('Scan this QR code in the Codeshi iPhone app (or open the link in a phone browser). Check the number below, then allow the phone. This QR code works once and expires after five minutes.'), control: qr }).classList.add('phone-qr-row');
       revealQR(qr, revealInvite);
       const manual = kit.details(target, t('Can’t scan? Copy the link')), link = node('input', undefined, 'phone-pair-link'); link.readOnly = true; link.value = state.invite.url; link.setAttribute('aria-label', t('One-use remote pairing link')); link.addEventListener('click', () => link.select()); manual.append(link);
     }

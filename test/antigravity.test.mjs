@@ -52,13 +52,29 @@ test('Antigravity selects and confirms default approvals, current account model 
   await assert.rejects(configureAntigravitySession(missing, missing.state, {}), /does not offer/);
   const liar = new Client(); liar.request = async () => ({ configOptions: session().configOptions });
   await assert.rejects(configureAntigravitySession(liar, liar.state, {}), /did not confirm/);
+  // A level saved for another model (xhigh on a model that stops at high) uses the closest offered level instead of failing.
+  const saved = new Client(); await configureAntigravitySession(saved, saved.state, { model: 'native-alternative', effort: 'xhigh' });
+  assert.equal(saved.state.configOptions.find(row => row.id === 'thinking_level').currentValue, 'high');
+  const lowOnly = new Client(); lowOnly.state.configOptions[2].options = [{ value: 'medium' }, { value: 'high' }];
+  await configureAntigravitySession(lowOnly, lowOnly.state, { effort: 'low' });
+  assert.equal(lowOnly.state.configOptions[2].currentValue, 'medium', 'With nothing at or below, the closest higher level is used.');
+  await assert.rejects(configureAntigravitySession(new Client(), session(), { effort: 'invented' }), /thinking_level \(invented; offered: medium, high\)/);
 });
 test('Google account and model discovery uses native session metadata without a prompt or cached email inference', async t => {
   const root = folder(t), options = { bin: path.join(root, 'agy_acp_server.par'), googleRoot: root };
-  const client = new Client(), result = await googleMetadata(options, () => client);
+  const client = new Client(), request = client.request.bind(client);
+  // Like Gemini Carbon, the alternative model offers fewer thinking levels than the default one.
+  client.request = async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'session/set_config_option' && params.configId === 'model') return { configOptions: result.configOptions.map(row => row.id === 'thinking_level' ? { ...row, options: params.value === 'native-alternative' ? [{ value: 'low', name: 'Low' }] : session().configOptions[2].options } : row) };
+    return result;
+  };
+  const result = await googleMetadata(options, () => client);
   assert.equal(result.authenticated, true); assert.equal(result.billingSource, 'subscription'); assert.equal(result.models[1].id, 'native-alternative'); assert.equal(result.models[0].supportedReasoningEfforts[1].reasoningEffort, 'high');
+  assert.deepEqual(result.models[1].supportedReasoningEfforts.map(row => row.reasoningEffort), ['low'], 'Each model lists its own thinking levels.');
   assert.equal(result.capabilities.additionalDirectories, true);
-  assert.deepEqual(client.requests.map(row => row.method), ['initialize', 'session/new']); assert(client.closed);
+  assert.deepEqual(client.requests.map(row => row.method), ['initialize', 'session/new', 'session/set_config_option']); assert(client.closed);
+  assert.deepEqual(client.requests[2].params, { sessionId: 'google-session', configId: 'model', value: 'native-alternative' }, 'Discovery only switches models; it never prompts.');
   const unknownTier = new Client(); delete unknownTier.state._meta;
   assert.equal((await googleMetadata(options, () => unknownTier)).billingSource, 'unknown');
   const signedOut = new Client(); signedOut.signedOut = true;

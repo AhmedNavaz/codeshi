@@ -10,7 +10,7 @@
     "backgroundColor": "#fbf8f3",
     "ios": {
       "bundleIdentifier": "com.codeshi.remote",
-      "buildNumber": "2",
+      "buildNumber": "3",
       "appleTeamId": "2W983VKWJH",
       "config": {
         "usesNonExemptEncryption": false
@@ -95,6 +95,13 @@
           "photosPermission": "Codeshi attaches the photos you choose to a message for your agent.",
           "cameraPermission": "Codeshi uses the camera to scan the QR code that connects it to your computer, and to take a photo you attach.",
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Codeshi uses the microphone to dictate messages to your coding agents.",
+          "speechRecognitionPermission": "Codeshi uses on-device speech recognition to transcribe your voice into chat messages."
         }
       ]
     ],

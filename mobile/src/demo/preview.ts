@@ -48,7 +48,7 @@ export function createDemoPreview({ running, attach }: { running(projectId: stri
   return {
     get(path: string, q: URLSearchParams, projectId: string): unknown {
       if (path === '/api/git/github') return { repo: 'acme/storefront', folderId: `${projectId}-f`, url: '', repos: [{ folderId: `${projectId}-f`, folder: 'storefront', repo: 'acme/storefront' }], issues: ISSUES.map(issue => ({ ...issue, url: null })), pulls: PULLS.map(pull => ({ ...pull, url: null })), done: DONE.map(item => ({ ...item, url: null })), runs: RUNS.map(run => ({ ...run, url: null })), checkedAt: new Date().toISOString() };
-      if (path === '/api/preview') return { web: running(projectId).map(url => ({ url, name: 'Dev server', commandId: 'cmd-dev' })), apps: [], desktop: true, lanAddresses: 1, pages: [], shares: [], budget: { used: 0, limit: SESSION, today, dayLimit: DAY } };
+      if (path === '/api/preview') return { web: running(projectId).map(url => ({ url, name: 'Dev server', commandId: 'cmd-dev' })), apps: [], desktop: true, lanAddresses: 1, cloudflared: true, pages: [], shares: [], tunnels: [], budget: { used: 0, limit: SESSION, today, dayLimit: DAY } };
       if (path === '/api/preview/simulators') return { devices: [{ id: 'ios:DEMO-IPHONE', platform: 'ios', name: 'iPhone 17 Pro', os: 'iOS 27.0', taps: true }], tools: { xcode: true, adb: false, idb: true } };
       if (path === '/api/preview/simulator') return q.get('since') ? { same: true, hash: q.get('since'), id: q.get('id'), used: used.get(q.get('id') || '') || 0, limit: SESSION, today, dayLimit: DAY } : picture(q.get('id') || 'sim', true);
       return undefined;
@@ -68,8 +68,8 @@ export function createDemoPreview({ running, attach }: { running(projectId: stri
           : `In the laptop-size preview of localhost:5173/checkout, the “Apply” button (#apply-promo; src/checkout/PromoCode.tsx:24 in PromoCode): ${note}`;
         return { attachment: { id, name: simulator ? 'simulator-checkout.jpg' : 'preview-button.jpg' }, thumbnail: `data:image/jpeg;base64,${image}`, text };
       }
-      if (path === '/api/preview/page/close' || path === '/api/preview/video/stop' || path === '/api/preview/lan/stop') return {};
-      if (path === '/api/preview/lan/start' || path === '/api/preview/video/start' || path === '/api/preview/video/answer') fail(NO_COMPUTER, 409);
+      if (path === '/api/preview/page/close' || path === '/api/preview/video/stop' || path === '/api/preview/lan/stop' || path === '/api/preview/tunnel/stop') return {};
+      if (path === '/api/preview/lan/start' || path === '/api/preview/tunnel/start' || path === '/api/preview/video/start' || path === '/api/preview/video/answer') fail(NO_COMPUTER, 409);
       return undefined;
     },
   };

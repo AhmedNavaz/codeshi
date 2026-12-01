@@ -51,6 +51,14 @@ export const sameModel = (a, b) => {
 };
 // Prefer subscription allowance, then the most room.
 const rank = value => (value.billingSource === 'subscription' ? 0 : 2000) + (value.quota === 'ok' ? 1000 - value.spendability : 1000);
+// A limit's reset time in words: the weekday and time within the week ahead, and the date as well when it's further off,
+// so a monthly reset doesn't read as this week's weekday.
+export function resetWords(at, now = Date.now()) {
+  const time = at ? new Date(at) : null;
+  if (!time || !Number.isFinite(time.getTime())) return null;
+  const far = time.getTime() - now >= 6 * 24 * 3600000;
+  return time.toLocaleString(undefined, { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit', hour12: true });
+}
 const levelsOf = row => row?.supportedEffortLevels || row?.supportedReasoningEfforts?.map(level => level.reasoningEffort) || [];
 // How a move names where it goes from and to: the agents, both accounts when it stays on one agent's model (#186), or both
 // models when it stays on one account (#198).
@@ -569,8 +577,7 @@ export class HandoffMonitor {
   async resetsAt(c, run) {
     let at = run.limitResetsAt || null;
     if (!at) { try { at = limitState(await this.usage(run.provider, this.broker.usageOptions(run.provider, run.account)), this.modelInUse(c, run) || c.lastRun?.effectiveModel || c.model).resetsAt; } catch {} }
-    const time = at ? new Date(at) : null;
-    return time && Number.isFinite(time.getTime()) ? time.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : null;
+    return resetWords(at);
   }
 
   // After a run stops on a limit: continue on an agent with room, or wait for the first reset. Returns false if neither

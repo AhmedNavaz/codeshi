@@ -430,6 +430,13 @@ test('Claude native rate-limit metadata distinguishes warnings from quota reject
   assert.equal(run.failed, true); assert.equal(run.errorCategory, 'quota');
   const error = c.messages.find(m => m.role === 'error' && /usage limit reached/.test(m.text));
   assert.match(error.text, /5-hour window\. It resets /); assert.doesNotMatch(error.text, /[{}"]/, 'The notice is readable text, not raw provider JSON.');
+  // A model the plan doesn't cover now (Fable) is named, with its reset date a month off, not Claude's whole limit.
+  const credits = { id: 'credits-test', c, provider: 'claude', model: 'fable', failed: false }, resetsAt = Math.floor(Date.now() / 1000) + 30 * 86400;
+  broker.event(credits, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, overageDisabledReason: 'org_level_disabled', isUsingOverage: false, errorCode: 'credits_required', canUserPurchaseCredits: true } });
+  assert.equal(credits.errorCategory, 'quota');
+  const notice = c.messages.findLast(m => m.role === 'error').text;
+  assert.match(notice, /^Claude Fable needs usage credits until it resets .+\. Pick another Claude model or another agent/);
+  assert(notice.includes(new Date(resetsAt * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric' }).split(' ')[0]), 'A reset a month away includes its date.');
 });
 
 test('fresh Codex CLI reconstruction retains non-Git opt-in and installed process guards', { skip: scriptCLIs }, async t => {

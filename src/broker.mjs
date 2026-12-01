@@ -40,7 +40,7 @@ import { readOnlyRequest, approvalScope, requestSummary, blockedBySandbox, guard
 import { cleanQuestions, checkAnswers, answerSummary, codexAsyncQuestions } from './agent-questions.mjs';
 import { PermissionRules } from './permission-rules.mjs';
 import { PromptQueue } from './prompt-queue.mjs';
-import { HandoffMonitor } from './handoff.mjs';
+import { HandoffMonitor, resetWords } from './handoff.mjs';
 import { RunChecks } from './run-checks.mjs';
 import { RoutingDispatcher } from './routing-assessment.mjs';
 import { ExecutionPolicies, executionConfig } from './execution-policy.mjs';
@@ -1697,10 +1697,15 @@ export class Broker extends EventEmitter {
       this.record(c, { type: 'run_metadata', metadata: { rateLimit: event.rate_limit_info } });
       if (event.rate_limit_info?.status === 'rejected') {
         const info = event.rate_limit_info, period = { five_hour: '5-hour', seven_day: 'weekly', seven_day_opus: 'weekly Opus', seven_day_sonnet: 'weekly Sonnet', overage: 'extra usage' }[info.rateLimitType];
-        const resets = Number.isFinite(info.resetsAt) ? new Date(info.resetsAt * 1000).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true }) : null;
+        const resets = Number.isFinite(info.resetsAt) ? resetWords(info.resetsAt * 1000) : null;
         run.failed = true; run.errorCategory = 'quota';
         if (Number.isFinite(info.resetsAt)) run.limitResetsAt = info.resetsAt * 1000;
-        this.agentError(run, `Claude usage limit reached${period ? ` for the ${period} window` : ''}.${resets ? ` It resets ${resets}.` : ''} Switch to Codex or continue after the reset.`);
+        // credits_required: the plan doesn't cover this model now (Fable after its own allowance), while Claude's other
+        // models may still run. Name the model rather than calling it Claude's whole limit.
+        const model = String(c.activeRun?.effectiveModel || run.model || c.model || '').trim(), modelName = /^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model;
+        this.agentError(run, info.errorCode === 'credits_required'
+          ? `${modelName ? `Claude ${modelName.replace(/^claude[- ]/i, '')}` : 'This Claude model'} needs usage credits${resets ? ` until it resets ${resets}` : ''}. Pick another Claude model or another agent, or add credits at claude.ai/settings/usage.`
+          : `Claude usage limit reached${period ? ` for the ${period} window` : ''}.${resets ? ` It resets ${resets}.` : ''} Switch to another agent or continue after the reset.`);
       }
     }
     if (event.type === 'assistant' && event.error) { run.failed = true; run.errorCategory = classifyError(event.error + ' ' + JSON.stringify(event.message?.content || [])); }

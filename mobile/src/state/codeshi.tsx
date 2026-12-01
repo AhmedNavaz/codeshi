@@ -1,5 +1,5 @@
-// What every screen shares: the connection, the workspaces, what needs you, and each agent's status. It refreshes when
-// the computer says something changed, at most as often as the phone page asks, since every request is a relay round trip.
+// What every screen shares: the connection, the workspaces, what needs you, and each agent's status. Background polls
+// use low priority so active screens and user actions never wait behind them.
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -106,24 +106,18 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
   const busy = useRef({ projects: false, needs: false, needsAt: 0, checkedAt: {} as Record<string, number>, modelsFor: {} as Record<string, string>, modelLists: {} as Record<string, { at: number; rows: ModelRow[] }>, status: { at: 0, providers: null as Value['providers'] | null } });
 
   useEffect(() => {
-    // Development builds only: a simulator can't scan a QR code, so the bundler can be given the link instead
-    // (EXPO_PUBLIC_CODESHI_PAIR_LINK, see mobile/README.md). Release builds drop this, since __DEV__ is false there.
     const link = __DEV__ ? process.env.EXPO_PUBLIC_CODESHI_PAIR_LINK : undefined;
-    // Used once, the first time the app is unpaired, which may be after an old saved connection turns out to be gone.
     let off = () => {};
-    if (link) off = relay.subscribe(state => { if (state.phase === 'unpaired') { off(); relay.pair(link).catch(() => { /* The pairing screen says why. */ }); } });
-    // Development builds only: EXPO_PUBLIC_CODESHI_DEMO=1 opens the demo on launch, as Try the demo does, for screenshots
-    // of a simulator nobody can tap.
+    if (link) off = relay.subscribe(state => { if (state.phase === 'unpaired') { off(); relay.pair(link).catch(() => {}); } });
     else if (__DEV__ && process.env.EXPO_PUBLIC_CODESHI_DEMO === '1') off = relay.subscribe(state => { if (state.phase === 'unpaired') { off(); relay.startDemo(); } });
     relay.start();
     return () => off();
   }, []);
-  // A connection link opened in the app, such as codeshi://pair#remote=…. It never replaces a working connection
-  // without asking, so a link from someone else can't quietly move the app to their computer.
+
   useEffect(() => {
     const take = (url?: string | null) => {
       if (!url || !parseConnection(url)?.session) return;
-      if (!relay.state.known) { relay.pair(url).catch(() => { /* The pairing screen says why. */ }); return; }
+      if (!relay.state.known) { relay.pair(url).catch(() => {}); return; }
       Alert.alert('Connect to another computer?', 'This app is connected to a computer already. Connecting with this link disconnects it from that one.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Connect', style: 'destructive', onPress: () => { relay.logout().then(() => relay.pair(url)).catch(() => {}); } },
@@ -134,8 +128,6 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
     return () => subscription.remove();
   }, []);
 
-  // Notification tap handling (opens the relevant workspace and fetches current state; never approves from a notification),
-  // token rotation sync, and Android encrypted data-push presentation.
   useEffect(() => {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
     let mounted = true;
@@ -168,74 +160,72 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const refreshProjects = useCallback(async () => {
+  const refreshProjects = useCallback(async (background = false) => {
     if (busy.current.projects || relay.state.phase !== 'active') return;
     busy.current.projects = true;
-    try { setProjects(await api('/api/projects')); } catch { /* The header shows the connection. */ } finally { busy.current.projects = false; }
+    try { setProjects(await api('/api/projects', { priority: background ? 'background' : 'screen' })); } catch { /* The header shows the connection. */ } finally { busy.current.projects = false; }
   }, []);
   const refreshNeeds = useCallback(async (force = false) => {
     const now = Date.now();
     if (busy.current.needs || relay.state.phase !== 'active' || (!force && now - busy.current.needsAt < NEEDS_EVERY_MS)) return;
     busy.current.needs = true;
     try {
-      const data = await api('/api/needs-you');
+      const data = await api('/api/needs-you', { priority: force ? 'screen' : 'background' });
       setNeeds(Array.isArray(data.items) ? data.items.filter((item: Need) => typeof item?.projectId === 'string') : []);
       busy.current.needsAt = Date.now();
     } catch (error: any) { if ([403, 404].includes(error?.status)) setNeeds(null); }
     finally { busy.current.needs = false; }
   }, []);
-  // Each account check runs the agent's command on the computer, so it's at most once a minute, as on the desktop.
-  // Which agents are installed changes rarely, so opening workspace after workspace asks at most every half minute: each
-  // request waits its turn in the one mailbox, in front of the conversation you just opened.
+
+  // Agent status, accounts, usage and model lists always run at background priority so navigating to any screen
+  // (Chat, Changes, Files, Preview, Tasks) jumps immediately ahead of them.
   const loadAgents = useCallback(async (projectId: string | null, force = false) => {
     if (relay.state.phase !== 'active') return;
     let available: Record<string, { available?: boolean }> = {};
     const status = busy.current.status;
     if (!force && status.providers && Date.now() - status.at < STATUS_EVERY_MS) available = status.providers;
     else {
-      try { available = (await api('/api/status', { project: projectId })).providers || {}; setProviders(available); busy.current.status = { at: Date.now(), providers: available }; }
+      try { available = (await api('/api/status', { project: projectId, priority: 'background' })).providers || {}; setProviders(available); busy.current.status = { at: Date.now(), providers: available }; }
       catch { return; }
     }
-    for (const provider of AGENTS.filter(name => available[name]?.available)) {
+    const activeAgents = AGENTS.filter(name => available[name]?.available);
+    await Promise.all(activeAgents.map(async provider => {
       if (force || Date.now() - (busy.current.checkedAt[provider] || 0) >= MINUTE) {
         busy.current.checkedAt[provider] = Date.now();
         try {
-          const account: Account = await api(`/api/providers/${provider}/account`);
+          const account: Account = await api(`/api/providers/${provider}/account`, { priority: 'background' });
           setAccounts(current => ({ ...current, [provider]: account }));
           if (account.authenticated === true) {
-            const value: Usage | null = await api(`/api/providers/${provider}/usage`).catch(() => null);
+            const value: Usage | null = await api(`/api/providers/${provider}/usage`, { priority: 'background' }).catch(() => null);
             if (value) setUsage(current => ({ ...current, [provider]: value }));
           }
         } catch { /* Sending still checks the connection. */ }
       }
-      // Each workspace's list is kept for a few minutes, so going back and forth between two doesn't ask again.
       const listed = projectId ? busy.current.modelLists[`${provider}:${projectId}`] : undefined;
       if (projectId && !force && listed && Date.now() - listed.at < MODELS_EVERY_MS) {
         if (busy.current.modelsFor[provider] !== projectId) { setModels(current => ({ ...current, [provider]: listed.rows })); busy.current.modelsFor[provider] = projectId; }
       } else if (projectId) {
         try {
-          const data = await api(`/api/providers/${provider}/models`, { project: projectId }), rows = data.models || [];
+          const data = await api(`/api/providers/${provider}/models`, { project: projectId, priority: 'background' }), rows = data.models || [];
           setModels(current => ({ ...current, [provider]: rows })); busy.current.modelsFor[provider] = projectId;
           busy.current.modelLists[`${provider}:${projectId}`] = { at: Date.now(), rows };
         } catch { /* The picker keeps what it had. */ }
       }
-    }
+    }));
   }, []);
 
-  // A run starting or ending changes a workspace's state too, so updates refresh the list at most every five seconds.
   const projectsAt = useRef(0);
   useEffect(() => relay.onEvent(type => {
-    if (type === 'ready') { refreshProjects(); refreshNeeds(true); }
-    if (type === 'projects') refreshProjects();
+    if (type === 'ready') { refreshProjects(false); refreshNeeds(true); }
+    if (type === 'projects') refreshProjects(true);
     if (type === 'update') {
-      refreshNeeds();
-      if (Date.now() - projectsAt.current > 5000) { projectsAt.current = Date.now(); refreshProjects(); }
+      refreshNeeds(false);
+      if (Date.now() - projectsAt.current > 5000) { projectsAt.current = Date.now(); refreshProjects(true); }
     }
   }), [refreshProjects, refreshNeeds]);
   useEffect(() => {
     if (state.phase === 'active') {
-      refreshProjects(); refreshNeeds(true);
-      // Re-register native push token on reconnect if opted in, so rotated tokens or expired grants stay current.
+      refreshProjects(false); refreshNeeds(true);
       if (!state.demo) {
         readPushPreference().then(optedIn => {
           if (optedIn) registerNativePushToken().then(res => setNotificationsState(res.status)).catch(() => {});
@@ -245,7 +235,6 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
     if (state.phase === 'unpaired') {
       setProjects(null); setNeeds(null); setAccounts({}); setUsage({}); setModels({});
       busy.current.status = { at: 0, providers: null }; busy.current.checkedAt = {}; busy.current.modelsFor = {}; busy.current.modelLists = {};
-      // Clean up push credentials & active status surfaces when disconnected or unpaired.
       disableNativePush({ notifyComputer: false }).catch(() => {});
       setNotificationsState('off');
       stopLiveActivityRemoteSync({ notifyComputer: false }).catch(() => {});
@@ -255,7 +244,6 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
     }
   }, [state.phase, state.demo, refreshProjects, refreshNeeds]);
 
-  // Remote Live Activity token observation (push-to-start + update token) when enabled on an approved pairing.
   useEffect(() => {
     if (Platform.OS !== 'ios' || liveActivity === null) return;
     if (liveActivity && state.phase === 'active' && !state.demo) {
@@ -266,16 +254,26 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
     }
   }, [liveActivity, state.phase, state.demo]);
 
-  // Local iOS Live Activity updates while the app is open; remote updates take over when push tokens are registered.
-  // Never infer that work ended from an offline connection or a failed request.
+  // Local iOS Live Activity updates while open include the active workspace name & reason so the lock screen card is
+  // actually informative; remote APNs updates continue to use safe counts.
   useEffect(() => {
     if (liveActivity === null) return;
     if (!liveActivity || state.phase === 'unpaired' || state.demo) { syncActivity(null); return; }
     if (state.phase !== 'active' || !state.online || !projects || !needs) return;
-    syncActivity({ working: projects.filter(project => project.runningConversationId).length, needs: needs.length }, { remoteActive: liveActivityRemote });
+    const runningProjects = projects.filter(project => project.runningConversationId);
+    const firstNeed = needs[0];
+    const firstRunning = runningProjects[0];
+    const workspace = firstNeed?.workspace || projects.find(p => p.id === firstNeed?.projectId)?.name || firstRunning?.name;
+    const detail = firstNeed
+      ? (firstNeed.detail || firstNeed.title || 'Waiting for your input')
+      : runningProjects.length > 1
+        ? `${runningProjects.length} workspaces running`
+        : firstRunning
+          ? 'Agent working on your computer'
+          : undefined;
+    syncActivity({ working: runningProjects.length, needs: needs.length, workspace, detail }, { remoteActive: liveActivityRemote });
   }, [liveActivity, liveActivityRemote, state.phase, state.online, state.demo, projects, needs]);
 
-  // Android ongoing status notification (separate from iOS Live Activity).
   useEffect(() => {
     if (Platform.OS !== 'android' || ongoingStatus === null) return;
     if (!ongoingStatus || state.phase === 'unpaired' || state.demo) { syncAndroidOngoingStatus(null); return; }
@@ -290,7 +288,9 @@ export function CodeshiProvider({ children }: { children: ReactNode }) {
   }, [state.phase, state.online, state.demo, projects, needs]);
 
   const value = useMemo(() => ({
-    projects, needs, providers, accounts, usage, models, refreshProjects, refreshNeeds, loadAgents,
+    projects, needs, providers, accounts, usage, models,
+    refreshProjects: () => refreshProjects(false),
+    refreshNeeds, loadAgents,
     notifications, setNotifications,
     liveActivity: liveActivity === true, liveActivityRemote, setLiveActivity,
     ongoingStatus: ongoingStatus === true, setOngoingStatus,
