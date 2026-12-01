@@ -2,7 +2,7 @@
 // agent's questions, a handoff or a retry. Same words and the same requests as the phone page, so the computer's checks
 // decide everything. Buttons on a new request wait half a second, so a tap meant for Send can't approve it.
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
+import { type ComponentRef, type ReactNode, type RefObject, useRef, useState } from 'react';
 import { ActionSheetIOS, Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { AgentMark, Button, Card } from '@/components/ui';
@@ -10,6 +10,7 @@ import { agentName, type Approval, type Question } from '@/relay/types';
 import { mono, useColors } from '@/theme';
 
 const ARM_MS = 500;
+type Scroller = ComponentRef<typeof ScrollView>;
 export const EFFORT_NAMES: Record<string, string> = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-high', max: 'Max', ultra: 'Ultra' };
 
 function Head({ provider, title, count }: { provider?: string; title: string; count?: string }) {
@@ -20,6 +21,23 @@ function Head({ provider, title, count }: { provider?: string; title: string; co
       <Text style={[styles.title, { color: colors.textStrong }]} numberOfLines={2}>{title}</Text>
       {count ? <Text style={[styles.count, { color: colors.muted }]}>{count}</Text> : null}
     </View>
+  );
+}
+// A card's text, options and details. A long question or several long options used to push the card's buttons below
+// the screen, where nothing could scroll to them. The card can now shrink to the room above the keyboard and the home
+// indicator: this part scrolls (its scroll bar flashes when there's more), and the buttons under it stay in view.
+function Body({ children, scrollRef }: { children: ReactNode; scrollRef?: RefObject<Scroller | null> }) {
+  const own = useRef<Scroller>(null), scroll = scrollRef || own, size = useRef({ view: 0, content: 0, flashed: false });
+  const check = () => {
+    const { view, content, flashed } = size.current;
+    if (!flashed && view && content > view + 1) { size.current.flashed = true; scroll.current?.flashScrollIndicators(); }
+  };
+  return (
+    <ScrollView ref={scroll} style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+      onLayout={event => { size.current.view = event.nativeEvent.layout.height; check(); }}
+      onContentSizeChange={(_, height) => { size.current.content = height; check(); }}>
+      {children}
+    </ScrollView>
   );
 }
 function Code({ text }: { text: string }) {
@@ -52,17 +70,19 @@ export function ApprovalCard({ item, total, answer }: { item: Approval; total: n
     else Alert.alert('More ways to allow', undefined, [{ text: options[0], onPress: () => pick(0) }, { text: options[1], onPress: () => pick(1) }, { text: 'Cancel', style: 'cancel' }]);
   };
   return (
-    <Card tone="need">
+    <Card tone="need" style={styles.ask}>
       <Head provider={item.provider} title={title} count={total > 1 ? `1 of ${total}` : undefined} />
-      {item.title && item.title !== command ? <Text style={[styles.text, { color: colors.text }]}>{item.title}</Text> : null}
-      {item.connector || access ? (item.details ? <Code text={item.details} /> : null)
-        : command ? <Code text={String(command)} />
-        : target ? <Code text={String(target)} />
-        : !item.title ? <Text style={[styles.text, { color: colors.text }]}>{files ? 'Review the requested file changes before continuing.' : `Requested action: ${item.kind || 'tool use'}`}</Text> : null}
-      {item.input && !command ? (
-        <Pressable onPress={() => setFull(value => !value)} accessibilityRole="button"><Text style={[styles.link, { color: colors.accent }]}>{full ? 'Hide full request' : 'Full request'}</Text></Pressable>
-      ) : null}
-      {full && item.input ? <Code text={JSON.stringify(item.input, null, 2)} /> : null}
+      <Body>
+        {item.title && item.title !== command ? <Text style={[styles.text, { color: colors.text }]}>{item.title}</Text> : null}
+        {item.connector || access ? (item.details ? <Code text={item.details} /> : null)
+          : command ? <Code text={String(command)} />
+          : target ? <Code text={String(target)} />
+          : !item.title ? <Text style={[styles.text, { color: colors.text }]}>{files ? 'Review the requested file changes before continuing.' : `Requested action: ${item.kind || 'tool use'}`}</Text> : null}
+        {item.input && !command ? (
+          <Pressable onPress={() => setFull(value => !value)} accessibilityRole="button"><Text style={[styles.link, { color: colors.accent }]}>{full ? 'Hide full request' : 'Full request'}</Text></Pressable>
+        ) : null}
+        {full && item.input ? <Code text={JSON.stringify(item.input, null, 2)} /> : null}
+      </Body>
       <View style={styles.actions}>
         <Button title="Deny" onPress={() => go(false)} busy={busy} armDelay={ARM_MS} style={styles.flex} />
         <Button title="Approve" kind="primary" onPress={() => go(true)} busy={busy} armDelay={ARM_MS} style={styles.flex} />
@@ -80,6 +100,7 @@ export function QuestionCard({ item, answer }: { item: Question; answer(result: 
   const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []));
   const [own, setOwn] = useState<string[]>(() => questions.map(() => ''));
   const [sending, setSending] = useState(false);
+  const body = useRef<Scroller>(null);
   const values = (at: number) => [...picked[at], ...(own[at].trim() ? [own[at].trim()] : [])];
   const ready = questions.every((_, at) => values(at).length);
   const question = questions[index];
@@ -99,30 +120,34 @@ export function QuestionCard({ item, answer }: { item: Question; answer(result: 
     }
   };
   return (
-    <Card tone="need">
+    <Card tone="need" style={styles.ask}>
       <Head provider={item.provider} title={question.header || `${agentName(item.provider)} has a question`} count={questions.length > 1 ? `${index + 1} of ${questions.length}` : undefined} />
-      <Text style={[styles.text, styles.strong, { color: colors.textStrong }]}>{question.question}</Text>
-      {question.link ? <Pressable onPress={() => Linking.openURL(question.link!)}><Text style={[styles.link, { color: colors.accent }]}>Open {new URL(question.link).host}</Text></Pressable> : null}
-      {(question.options || []).map(option => {
-        const on = picked[index].includes(option.label);
-        return (
-          <Pressable key={option.label} accessibilityRole={question.multiple ? 'checkbox' : 'radio'} accessibilityState={{ checked: on }} onPress={() => choose(option.label)}
-            style={[styles.option, { borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.input : 'transparent' }]}>
-            <View style={styles.optionHead}>
-              <Text style={[styles.optionTitle, { color: colors.textStrong }]}>{option.label.replace(/\s*\(recommended\)\s*$/i, '') || option.label}</Text>
-              {option.recommended ? <Text style={[styles.tag, { color: colors.accent, borderColor: colors.accent }]}>Recommended</Text> : null}
-            </View>
-            {option.description ? <Text style={[styles.optionText, { color: colors.muted }]}>{option.description}</Text> : null}
-          </Pressable>
-        );
-      })}
-      {question.other ? (
-        <TextInput value={own[index]} onChangeText={value => { setOwn(current => current.map((text, at) => at === index ? value : text)); if (!question.multiple && value.trim()) setPicked(current => current.map((list, at) => at === index ? [] : list)); }}
-          placeholder={question.options?.length ? 'Something else…' : 'Your answer'} placeholderTextColor={colors.muted} secureTextEntry={question.secret} maxLength={2000}
-          accessibilityLabel={question.question} style={[styles.input, { color: colors.textStrong, backgroundColor: colors.input, borderColor: colors.border }]} />
-      ) : null}
-      {question.multiple ? <Text style={[styles.hint, { color: colors.muted }]}>Choose all that apply.</Text> : null}
-      {item.blocking === false ? <Text style={[styles.hint, { color: colors.muted }]}>Codex can keep working while you answer. After the run finishes, your answer goes into your draft for you to send.</Text> : null}
+      <Body key={index} scrollRef={body}>
+        <Text style={[styles.text, styles.strong, { color: colors.textStrong }]}>{question.question}</Text>
+        {question.link ? <Pressable onPress={() => Linking.openURL(question.link!)}><Text style={[styles.link, { color: colors.accent }]}>Open {new URL(question.link).host}</Text></Pressable> : null}
+        {(question.options || []).map(option => {
+          const on = picked[index].includes(option.label);
+          return (
+            <Pressable key={option.label} accessibilityRole={question.multiple ? 'checkbox' : 'radio'} accessibilityState={{ checked: on }} onPress={() => choose(option.label)}
+              style={[styles.option, { borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.input : 'transparent' }]}>
+              <View style={styles.optionHead}>
+                <Text style={[styles.optionTitle, { color: colors.textStrong }]}>{option.label.replace(/\s*\(recommended\)\s*$/i, '') || option.label}</Text>
+                {option.recommended ? <Text style={[styles.tag, { color: colors.accent, borderColor: colors.accent }]}>Recommended</Text> : null}
+              </View>
+              {option.description ? <Text style={[styles.optionText, { color: colors.muted }]}>{option.description}</Text> : null}
+            </Pressable>
+          );
+        })}
+        {question.other ? (
+          <TextInput value={own[index]} onChangeText={value => { setOwn(current => current.map((text, at) => at === index ? value : text)); if (!question.multiple && value.trim()) setPicked(current => current.map((list, at) => at === index ? [] : list)); }}
+            placeholder={question.options?.length ? 'Something else…' : 'Your answer'} placeholderTextColor={colors.muted} secureTextEntry={question.secret} maxLength={2000}
+            // The keyboard leaves the card less room, so the field (the last thing in it) is scrolled back into view.
+            onFocus={() => setTimeout(() => body.current?.scrollToEnd({ animated: true }), 350)}
+            accessibilityLabel={question.question} style={[styles.input, { color: colors.textStrong, backgroundColor: colors.input, borderColor: colors.border }]} />
+        ) : null}
+        {question.multiple ? <Text style={[styles.hint, { color: colors.muted }]}>Choose all that apply.</Text> : null}
+        {item.blocking === false ? <Text style={[styles.hint, { color: colors.muted }]}>Codex can keep working while you answer. After the run finishes, your answer goes into your draft for you to send.</Text> : null}
+      </Body>
       <View style={styles.actions}>
         <Button title="Skip" onPress={() => send(null)} busy={sending} armDelay={ARM_MS} style={styles.flex} />
         <Button title={ready ? (item.blocking === false ? 'Send answer' : 'Submit') : 'Next'} kind="primary" busy={sending} disabled={!ready && !values(index).length} armDelay={ARM_MS + 20} style={styles.flex}
@@ -150,11 +175,13 @@ export function HandoffCard({ offer, respond, modelName }: { offer: any; respond
     <View style={styles.tick}><Switch value={value} onValueChange={change} trackColor={{ true: colors.accent }} /><Text style={[styles.tickText, { color: colors.text }]}>{text}</Text></View>
   );
   return (
-    <Card tone="need">
+    <Card tone="need" style={styles.ask}>
       <Head provider={offer.from.provider} title={`${fromName} has used ${Math.round(offer.from.usedPercent)}% of its ${offer.from.window ? `${offer.from.window} ` : ''}limit`} />
-      <Text style={[styles.text, { color: colors.text }]}>{detail}</Text>
-      {charges ? <Tick value={billing} change={setBilling} text={offer.to.billingSource === 'api' ? `Accept charges: ${agentName(offer.to.provider)} bills your API account.` : `Accept possible charges: ${agentName(offer.to.provider)}’s billing could not be confirmed.`} /> : null}
-      {queued?.billingRequired ? <Tick value={queueBilling} change={setQueueBilling} text={`Also accept charges for ${queued.count} queued prompt${queued.count === 1 ? '' : 's'}. Without this, ${queued.count === 1 ? 'it stays' : 'they stay'} with ${agentName(offer.from.provider)}.`} /> : null}
+      <Body>
+        <Text style={[styles.text, { color: colors.text }]}>{detail}</Text>
+        {charges ? <Tick value={billing} change={setBilling} text={offer.to.billingSource === 'api' ? `Accept charges: ${agentName(offer.to.provider)} bills your API account.` : `Accept possible charges: ${agentName(offer.to.provider)}’s billing could not be confirmed.`} /> : null}
+        {queued?.billingRequired ? <Tick value={queueBilling} change={setQueueBilling} text={`Also accept charges for ${queued.count} queued prompt${queued.count === 1 ? '' : 's'}. Without this, ${queued.count === 1 ? 'it stays' : 'they stay'} with ${agentName(offer.from.provider)}.`} /> : null}
+      </Body>
       <View style={styles.actions}>
         <Button title="Not now" onPress={() => go(false)} busy={busy} armDelay={ARM_MS} style={styles.flex} />
         <Button title={same ? 'Switch model' : 'Hand off'} kind="primary" onPress={() => go(true)} busy={busy} disabled={charges && !billing} armDelay={ARM_MS} style={styles.flex} />
@@ -170,9 +197,11 @@ export function RetryCard({ offer, respond, modelName }: { offer: any; respond(a
   const choice = [agentName(offer.provider), model, offer.effort ? `${EFFORT_NAMES[offer.effort] || offer.effort} effort` : ''].filter(Boolean).join(' · ');
   const go = async (accept: boolean) => { setBusy(true); try { await respond(accept); } catch (error: any) { Alert.alert('Not sent', error?.message || 'Try again.'); } finally { setBusy(false); } };
   return (
-    <Card tone="danger">
-      <Text style={[styles.title, { color: colors.textStrong }]}>The tests failed. Retry with {choice}?</Text>
-      <Text style={[styles.text, { color: colors.text }]}>{`${offer.blocked ? `${offer.blocked}, so routing asked first. ` : ''}${agentName(offer.provider)} gets the end of the test output and tries once more. ${offer.command} runs again afterwards.`}</Text>
+    <Card tone="danger" style={styles.ask}>
+      <Text style={[styles.title, styles.fixed, { color: colors.textStrong }]}>The tests failed. Retry with {choice}?</Text>
+      <Body>
+        <Text style={[styles.text, { color: colors.text }]}>{`${offer.blocked ? `${offer.blocked}, so routing asked first. ` : ''}${agentName(offer.provider)} gets the end of the test output and tries once more. ${offer.command} runs again afterwards.`}</Text>
+      </Body>
       <View style={styles.actions}>
         <Button title="Not now" onPress={() => go(false)} busy={busy} armDelay={ARM_MS} style={styles.flex} />
         <Button title="Retry" kind="primary" onPress={() => go(true)} busy={busy} armDelay={ARM_MS} style={styles.flex} />
@@ -184,6 +213,11 @@ export function RetryCard({ offer, respond, modelName }: { offer: any; respond(a
 const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { flex: 1, fontSize: 16, fontWeight: '600', lineHeight: 21 },
+  // A card that may be taller than the room it has: it shrinks, and only its Body does. The title row and buttons don't.
+  ask: { flexShrink: 1 },
+  fixed: { flex: 0, flexShrink: 0 },
+  body: { flexGrow: 0, flexShrink: 1 },
+  bodyContent: { gap: 10 },
   count: { fontSize: 13 },
   text: { fontSize: 15, lineHeight: 21 },
   strong: { fontWeight: '600' },

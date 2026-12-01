@@ -38,7 +38,18 @@ export type Conversation = {
   pendingApprovals?: Ask[]; parallelTasks?: Task[]; task?: Task | null;
   queue?: { id: string; text: string }[]; queuePaused?: boolean;
   handoffOffer?: any; retryOffer?: any; resume?: any; limitSwitching?: any; routing?: { mode: string; allowApi?: boolean; check?: boolean } | null;
-  execution?: { defaults?: { revision?: number }; active?: any };
+  execution?: { defaults?: { revision?: number }; active?: any }; executionRevision?: number;
   taskPolicy?: { allowedProviders?: string[] };
   messages: Message[]; delta?: boolean; earlier?: number; cursor?: number; step?: { runId?: string; text: string } | null;
 };
+
+// The execution settings' revision a message, queued message or Plan run is sent against. Codeshi 1.1.0 on the computer
+// sends it only as executionRevision; later versions also send execution.defaults like the desktop's conversation. Sending 0
+// when the workspace's settings had changed made the computer refuse every message as out of date.
+export const executionRevision = (c?: Pick<Conversation, 'execution' | 'executionRevision'> | null) =>
+  c?.execution?.defaults?.revision ?? c?.executionRevision ?? 0;
+
+// The computer's refusal when the settings changed after the phone last read them, in the phone's words.
+export const notSentReason = (message?: string) => /^Execution policy changed\b|^Refresh execution settings\b/.test(message || '')
+  ? 'This workspace’s agent, model or access changed on your computer. Check them above the message box, then send again.'
+  : message || 'Try again.';

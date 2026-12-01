@@ -136,6 +136,7 @@
 .board-status { margin: 0; padding: 8px 10px; border-radius: var(--radius); background: var(--surface-strong); line-height: 1.5; overflow-wrap: anywhere; }
 .board-status.trouble { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
 .board-status.done { background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success); }
+.board-status.attention { background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--warning); }
 .board-result { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
 .board-result-facts { margin: 0; color: var(--muted); font-size: 11.5px; }
 /* A finished card's result (#162): headed, with an accent edge, so it reads as this card's and not as a message. */

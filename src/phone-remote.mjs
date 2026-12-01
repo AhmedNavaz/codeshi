@@ -4,11 +4,14 @@ import { atomicJSON } from './patches.mjs';
 import { FirebasePhoneClient, firebaseConfig, token, roomKey, seal, open, MAX_PACKET, handoverCode, handoverMeeting, handoverKeys, handoverShared, validSignKey, verifyChange } from '../public/phone-firebase.mjs';
 import { TRANSFER_ENCODING, conversationRoute, encodeConversation } from '../public/phone-transfer.mjs';
 import { pushSubscription } from './web-push.mjs';
+import { createDirectListener } from './phone-direct.mjs';
 
 // A page in front asks for something at least every 15 seconds, so a phone that has been quiet for longer than
 // ACTIVE_WINDOW left without saying so. A repeated request may come back for KEEP_REPLY after the phone paused the
 // page on the way, and an alert held back because the page was open goes to the lock screen if it leaves within HOLD.
 const FIVE_MINUTES = 300_000, SESSION = 7 * 24 * 60 * 60_000, ACTIVE_WINDOW = 25_000, KEEP_REPLY = FIVE_MINUTES, HOLD = 30_000;
+// Request IDs remembered per connection for their 30 seconds, and direct requests allowed a minute (phone-direct.mjs).
+const SEEN_LIMIT = 512, DIRECT_PER_MINUTE = 600;
 const TOO_LATE = 'This was sent too long ago, so Codeshi didn’t run it. Check the conversation, then try again.';
 const RESTARTED = 'Codeshi restarted before it could answer. Check the conversation before trying again.';
 const fail = (message, status = 400) => { throw Object.assign(Error(message), { status }); };
@@ -23,7 +26,7 @@ const fail = (message, status = 400) => { throw Object.assign(Error(message), { 
 // adding folders or reading the computer's files outside a workspace, stays on the computer.
 const ID = '[\\da-f-]{36}', CONVERSATION = '[a-zA-Z0-9-]+';
 const ROUTES = [
-  ['GET', `^/api/(projects|status|conversation|conversation/brief|conversation/search|needs-you|recap|tasks|board|git|git/diff|files|files/preview|attachments/preview|commands|checkpoints|checkpoints/commit|memory|skills|budget|activity|preferences|notifications|handoff-preferences|permissions|accounts|computer|keep-awake|terminal|terminal/output)$`, 'look'],
+  ['GET', `^/api/(projects|status|conversation|conversation/brief|conversation/search|needs-you|recap|tasks|board|git|git/diff|files|files/preview|attachments/preview|commands|checkpoints|checkpoints/commit|memory|skills|budget|activity|preferences|notifications|handoff-preferences|permissions|accounts|computer|keep-awake|terminal|terminal/output|git/github|preview|preview/simulators|preview/simulator)$`, 'look'],
   ['GET', '^/api/providers/(codex|claude|gemini)/(account|usage|models)$', 'look'],
   ['GET', `^/api/board/cards/${ID}/(comments|answer)$`, 'look'],
   ['POST', '^/api/(tasks|tasks/plan|attachments|permissions|keep-awake|terminal/stop)$', 'act'],
@@ -36,9 +39,13 @@ const ROUTES = [
   ['POST', '^/api/board/(cards|run|drafts|stop|schedules)$', 'act'],
   ['POST', `^/api/board/cards/${ID}/(edit|move|remove|stop|accept|send-back|comment|uncomment|accept-comment|recheck|continue)$`, 'act'],
   ['POST', `^/api/board/schedules/${ID}/(edit|pause|resume|run|dismiss|remove)$`, 'act'],
-  ['POST', '^/api/git/(stage|unstage|pull-request/preview)$', 'act'],
+  ['POST', '^/api/git/(stage|unstage|pull-request/preview|github-context)$', 'act'],
   ['POST', '^/api/git/(commit|pull-request)$', 'change'],
   ['POST', '^/api/commands/(start|stop|restart)$', 'act'],
+  // Preview: pictures of the workspace's page or a simulator, with taps and typing, and live video. Sharing the dev
+  // server on the Wi-Fi opens a port on the network, so it's a change.
+  ['POST', '^/api/preview/(page/(open|input|shot|pick|close)|simulator/(input|pick)|video/(start|answer|stop)|lan/stop)$', 'act'],
+  ['POST', '^/api/preview/lan/start$', 'change'],
   ['POST', '^/api/checkpoints/preview$', 'act'],
   ['POST', '^/api/checkpoints/apply$', 'change'],
   ['POST', '^/api/(preferences|notifications|handoff-preferences)$', 'change'],
@@ -90,7 +97,8 @@ export function phoneRemoteRequest({ handle, local }, input) {
   });
 }
 
-export function createRemotePhoneAccess({ config, storeFile, handle, local, clientFactory, push = null, now = Date.now } = {}) {
+// directOptions: for tests, where the direct listener listens and which network interfaces it reports.
+export function createRemotePhoneAccess({ config, storeFile, handle, local, clientFactory, push = null, nativePush = null, now = Date.now, directOptions = null } = {}) {
   let settings = null, setupError = null;
   if (config) { try { settings = firebaseConfig(config); } catch (error) { setupError = error.message; } }
   let client = null, enabled = false, invite = null, error = null, generation = 0, transition = Promise.resolve(), lastTraffic = null;
@@ -100,10 +108,12 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   const isActiveNow = room => room.state === 'active' && room.activeNow !== false && Boolean(room.lastSeenAt && now() - room.lastSeenAt < ACTIVE_WINDOW);
   const serializedRooms = () => [...rooms.values()]
     .filter(room => room.state === 'active' && !room.handoverFrom && room.secret && now() < room.expiresAt)
-    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, seen, signKey }) => ({
+    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, nativePush, liveActivity, seen, signKey }) => ({
       id, secret, owner: owner || null, peer, name, code, state: 'active', expiresAt,
       lastSeenAt: lastSeenAt || null, approvedAt: approvedAt || null, deviceId: deviceId || null,
       ...(push ? { push } : {}),
+      ...(nativePush ? { nativePush } : {}),
+      ...(liveActivity ? { liveActivity } : {}),
       ...(signKey ? { signKey } : {}),
       // IDs still inside their 30 seconds, so a request the phone sends again after a restart isn't run twice.
       seen: [...(seen || new Map())].filter(([, entry]) => entry.expiresAt > now()).map(([id, entry]) => [id, entry.expiresAt]),
@@ -130,12 +140,12 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       rooms.delete(room.id); room.stop?.(); clearTimeout(room.timer);
       if (invite?.id === room.id) invite = null;
     }
-    return { configured: Boolean(settings), enabled, error: setupError || error, url: settings?.phoneURL || null,
+    return { configured: Boolean(settings), enabled, error: setupError || error, url: settings?.phoneURL || null, direct: directInfo(),
       traffic: client?.traffic ? { ...client.traffic } : lastTraffic,
       invite: invite && now() < invite.expiresAt ? { url: invite.url, qr: invite.qr, expiresAt: invite.expiresAt } : null,
       devices: [...rooms.values()].filter(room => room.state !== 'waiting' && !room.meetingFor).map(room => ({
         id: room.id, name: room.name, code: room.code, state: room.state, expiresAt: room.expiresAt,
-        lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push), faceId: Boolean(room.signKey),
+        lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push || room.nativePush), liveActivity: Boolean(room.liveActivity?.enabled), faceId: Boolean(room.signKey),
       })) };
   }
   // The page counts as open from what it sends while in front. Anything it sends while away or made before it said
@@ -151,7 +161,18 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   async function metadata(room) {
     await client.request(`rooms/${room.id}/meta`, 'PUT', { owner: room.owner, state: room.state, peer: room.peer || '', expiresAt: room.expiresAt });
   }
+  async function endRoomLiveActivity(room, { clearUpdate = true } = {}) {
+    const la = room.liveActivity;
+    if (!nativePush || !la?.endpoint || !la?.updateGrant) return;
+    const ts = Math.max(Math.floor(now() / 1000), (room.liveActivityState?.lastTimestamp || 0) + 1);
+    room.liveActivityState = { active: false, working: 0, needs: 0, lastTimestamp: ts, sentAt: now() };
+    const grant = la.updateGrant;
+    if (clearUpdate) { la.updateGrant = null; la.activityId = null; }
+    await nativePush.sendLiveActivity(la.endpoint, grant, { event: 'end', working: 0, needs: 0, timestamp: ts, dismissalDate: ts }).catch(() => {});
+  }
   async function remove(room, { persistStore = true } = {}) {
+    await endRoomLiveActivity(room);
+    room.nativePush = null; room.liveActivity = null; room.liveActivityState = null;
     rooms.delete(room.id); room.stop?.(); clearTimeout(room.timer); clearTimeout(room.heldTimer); room.held = null;
     if (invite?.id === room.id) invite = null;
     for (const field of ['handoverId', 'meetingId']) if (room[field] && rooms.has(room[field])) {
@@ -180,51 +201,75 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     if (now() >= room.expiresAt) return remove(room);
     let request;
     try { request = await open(room.key, room.id, 'request', envelope.box); } catch { return; }
-    if (typeof request.id !== 'string' || !/^[a-f0-9]{32}$/.test(request.id) || !Number.isFinite(request.at)) return;
     if (room.peer && room.peer !== envelope.uid) return;
+    const reply = await respond(room, request, { uid: envelope.uid });
+    if (reply) { await publish(room, reply); error = null; }
+  }
+  // The app's direct way on the same network (phone-direct.mjs): the same sealed request, answered by respond() below
+  // with every check, and the reply sealed back in the HTTP answer instead of written to Firebase. Only an approved
+  // connection, and only reading, acting and checking in. Null: not answered here, so the app asks through Firebase.
+  const directRoom = id => { const room = rooms.get(id); return Boolean(enabled && room && room.state === 'active' && room.key && !room.handoverFrom && !room.meetingFor && now() < room.expiresAt); };
+  async function answerDirect(id, box) {
+    if (!directRoom(id)) return null;
+    const room = rooms.get(id);
+    let request;
+    try { request = await open(room.key, room.id, 'request', box); } catch { return null; }
+    if (!['api', 'session'].includes(request?.kind) || request.quiet === true) return null;
+    const reply = await respond(room, request, { direct: true });
+    if (!reply || !directRoom(id)) return null;
+    return seal(room.key, room.id, 'direct', { ...reply, at: now() });
+  }
+  const direct = createDirectListener({ answer: answerDirect, known: directRoom, ...(directOptions || {}) });
+  const directInfo = () => (enabled ? direct.info() : null);
+  // Optional: if this computer can't listen on its network, the app keeps using Firebase.
+  const openDirect = () => { direct.start().catch(failure => console.warn('Codeshi could not open the app’s direct connection:', failure.message)); };
+  // What a request gets back: null when nothing is to be said, as for a request that isn't for this connection.
+  async function respond(room, request, { uid = null, direct: viaDirect = false } = {}) {
+    if (typeof request?.id !== 'string' || !/^[a-f0-9]{32}$/.test(request.id) || !Number.isFinite(request.at)) return null;
     // A meeting point answers one key exchange and nothing else: it can never become a phone awaiting approval.
-    if (room.meetingFor && request.kind !== 'meet') return;
+    if (room.meetingFor && request.kind !== 'meet') return null;
     for (const [id, entry] of room.seen) if (now() > entry.expiresAt) room.seen.delete(id);
     room.kept ||= new Map();
     for (const [id, entry] of room.kept) if (now() > entry.expiresAt) room.kept.delete(id);
-    // A request asked again, because its reply went missing on the way, gets the same reply and is never run again.
+    // A request asked again, because its reply went missing on the way, gets the same reply and is never run again,
+    // whichever way it came: the app sends a request through Firebase with the same ID when the direct way fails.
     const known = room.seen.get(request.id) || room.kept.get(request.id);
     if (known) {
       const reply = known.restarted ? { id: request.id, status: 409, body: { error: RESTARTED } } : known.reply;
-      if (reply && request.quiet !== true) await publish(room, reply);
-      return;
+      return reply && request.quiet !== true ? reply : null;
     }
     if (Math.abs(now() - request.at) > 30_000) {
       // Too old to run. A connected phone is told so instead of waiting for a reply that won't come.
-      if (room.state !== 'active' || room.peer !== envelope.uid || request.quiet === true) return;
-      return publish(room, request.kind === 'session' ? { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt }
-        : { id: request.id, status: 408, body: { error: TOO_LATE } });
+      if (room.state !== 'active' || (!viaDirect && room.peer !== uid) || request.quiet === true) return null;
+      return request.kind === 'session' ? { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(directInfo() ? { direct: directInfo() } : {}) }
+        : { id: request.id, status: 408, body: { error: TOO_LATE } };
     }
+    // Firebase carries at most 90 requests a minute from a connection. The direct way costs Firebase nothing and answers
+    // in milliseconds, so it allows more, still bounded.
     const minute = Math.floor(now() / 60000);
-    if (room.minute !== minute) { room.minute = minute; room.requests = 0; }
-    if (++room.requests > 90 || room.seen.size >= 128) {
-      await publish(room, { id: request.id, status: 429, body: { error: 'Remote access is busy. Try again shortly.' } }); return;
-    }
+    if (room.minute !== minute) { room.minute = minute; room.requests = 0; room.directRequests = 0; }
+    const counted = viaDirect ? (room.directRequests = (room.directRequests || 0) + 1) > DIRECT_PER_MINUTE : ++room.requests > 90;
+    if (counted || room.seen.size >= SEEN_LIMIT) return { id: request.id, status: 429, body: { error: 'Remote access is busy. Try again shortly.' } };
     // Never evict a live request ID to make room: an older encrypted mutation must remain non-replayable for its
     // entire acceptance window, even if the phone floods the mailbox with session checks.
     const entry = { expiresAt: request.at + 30000, reply: null }; room.seen.set(request.id, entry);
     let reply;
     if (request.kind === 'meet' && room.meetingFor) {
       const target = rooms.get(room.meetingFor), source = target && rooms.get(target.handoverFrom);
-      if (room.state !== 'waiting') return;
+      if (room.state !== 'waiting') return null;
       // Removing the meeting point is the answer the phone sees: its metadata disappears and it says the code didn't work.
-      if (!target || target.state !== 'waiting' || !source || source.state !== 'active' || now() >= target.expiresAt) { await remove(room, { persistStore: false }); return; }
-      room.peer = envelope.uid; room.state = 'pending';
+      if (!target || target.state !== 'waiting' || !source || source.state !== 'active' || now() >= target.expiresAt) { await remove(room, { persistStore: false }); return null; }
+      room.peer = uid; room.state = 'pending';
       await metadata(room);
       let mine, shared;
       try { mine = await handoverKeys(); shared = await handoverShared(mine.privateKey, request.pub, room.id); }
-      catch { await remove(room, { persistStore: false }); return; }
+      catch { await remove(room, { persistStore: false }); return null; }
       reply = { id: request.id, pub: mine.pub, box: await seal(shared, room.id, 'handover', { room: target.id, secret: target.secret }) };
     } else if (request.kind === 'pair' && room.state === 'waiting') {
       if (room.handoverFrom) {
         const source = rooms.get(room.handoverFrom);
-        if (!source || source.state !== 'active' || now() >= source.expiresAt) { await remove(room); return; }
-        room.peer = envelope.uid;
+        if (!source || source.state !== 'active' || now() >= source.expiresAt) { await remove(room); return null; }
+        room.peer = uid;
         room.code = source.code || (typeof request.code === 'string' ? request.code : '');
         room.name = typeof request.name === 'string' && request.name.trim() ? request.name.trim().slice(0, 60) : source.name;
         room.deviceId = typeof request.deviceId === 'string' && /^[A-Za-z0-9_.:-]{8,128}$/.test(request.deviceId) ? request.deviceId : source.deviceId || null;
@@ -243,8 +288,8 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         persist();
         reply = { id: request.id, state: 'active', code: room.code, expiresAt: room.expiresAt };
       } else {
-        if (!/^[0-9]{6}$/.test(request.code || '')) return;
-        room.peer = envelope.uid; room.code = request.code;
+        if (!/^[0-9]{6}$/.test(request.code || '')) return null;
+        room.peer = uid; room.code = request.code;
         room.name = typeof request.name === 'string' && request.name.trim() ? request.name.trim().slice(0, 60) : 'Remote phone';
         room.deviceId = typeof request.deviceId === 'string' && /^[A-Za-z0-9_.:-]{8,128}$/.test(request.deviceId) ? request.deviceId : null;
         // The app's Face ID key comes with the request you allow, so a change it signs later is from what you allowed.
@@ -264,10 +309,11 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         persist();
       }
       // Said on the way out, with nobody left to read a reply.
-      if (request.quiet === true) return;
-      reply = { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt };
+      if (request.quiet === true) return null;
+      // An approved app learns where it can reach this computer directly, inside this sealed reply.
+      reply = { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(room.state === 'active' && directInfo() ? { direct: directInfo() } : {}) };
     } else if (room.state !== 'active') reply = { id: request.id, status: 401, body: { error: 'Approve this phone on the computer first.' } };
-    else if (request.kind === 'logout') { await remove(room); return; }
+    else if (request.kind === 'logout') { await remove(room); return null; }
     else if (request.kind === 'handover') {
       if (room.handoverId && rooms.has(room.handoverId)) await remove(rooms.get(room.handoverId), { persistStore: false });
       const id = token(), secret = token(), expiresAt = Math.min(room.expiresAt, now() + FIVE_MINUTES);
@@ -289,18 +335,65 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         reply = { id: request.id, status: 200, body: { url: `${settings.phoneURL}/#remote=${id}.${secret}`, ...(next.meetingId ? { code } : {}), expiresAt } };
       } catch (failure) { await remove(next, { persistStore: false }); reply = { id: request.id, status: 503, body: { error: failure.message } }; }
     } else if (request.kind === 'push') {
-      // Lock-screen notifications (#23). The phone asks for this computer's public key, then hands over the
-      // subscription its browser made with it. It belongs to this connection only and goes when the connection does.
+      // Lock-screen notifications (#23, #207). Browser Web Push uses subscribe/unsubscribe; the native app uses
+      // native-subscribe/native-unsubscribe and live-activity-register/live-activity-unregister over this sealed room.
       opened(room, request);
-      if (!push) reply = { id: request.id, status: 409, body: { error: 'This version of Codeshi can’t send notifications.' } };
+      if (!push && !nativePush) reply = { id: request.id, status: 409, body: { error: 'This version of Codeshi can’t send notifications.' } };
       else if (request.action === 'subscribe') {
-        const subscription = pushSubscription(request.subscription);
-        if (!subscription) reply = { id: request.id, status: 400, body: { error: 'This browser’s notification service isn’t supported.' } };
-        else { room.push = subscription; persist(); reply = { id: request.id, status: 200, body: { subscribed: true } }; }
+        if (!push) reply = { id: request.id, status: 409, body: { error: 'This version of Codeshi can’t send notifications.' } };
+        else {
+          const subscription = pushSubscription(request.subscription);
+          if (!subscription) reply = { id: request.id, status: 400, body: { error: 'This browser’s notification service isn’t supported.' } };
+          else { room.push = subscription; persist(); reply = { id: request.id, status: 200, body: { subscribed: true } }; }
+        }
       } else if (request.action === 'unsubscribe') { room.push = null; persist(); reply = { id: request.id, status: 200, body: { subscribed: false } }; }
-      else {
-        let key = null; try { key = push.publicKey(); } catch { /* Reported below. */ }
-        reply = key ? { id: request.id, status: 200, body: { key, subscribed: Boolean(room.push), endpoint: room.push?.endpoint || null } }
+      else if (request.action === 'native-subscribe') {
+        if (!nativePush) reply = { id: request.id, status: 409, body: { error: 'This version of Codeshi can’t send native notifications.' } };
+        else {
+          const subscription = nativePush.validateSubscription(request.subscription);
+          if (!subscription) reply = { id: request.id, status: 400, body: { error: 'This app’s notification registration isn’t valid.' } };
+          else { room.nativePush = subscription; persist(); reply = { id: request.id, status: 200, body: { subscribed: true, nativeSubscribed: true } }; }
+        }
+      } else if (request.action === 'native-unsubscribe') {
+        room.nativePush = null; persist();
+        reply = { id: request.id, status: 200, body: { subscribed: Boolean(room.push), nativeSubscribed: false } };
+      } else if (request.action === 'live-activity-register') {
+        if (!nativePush) reply = { id: request.id, status: 409, body: { error: 'This version of Codeshi can’t update Live Activities remotely.' } };
+        else {
+          const incoming = request.liveActivity && typeof request.liveActivity === 'object' ? request.liveActivity : null;
+          const prev = room.liveActivity || {};
+          const merged = incoming ? {
+            enabled: incoming.enabled !== undefined ? incoming.enabled : Boolean(prev.enabled),
+            endpoint: incoming.endpoint !== undefined ? incoming.endpoint : (prev.endpoint || null),
+            pushToStartGrant: incoming.pushToStartGrant !== undefined ? incoming.pushToStartGrant : (prev.pushToStartGrant || null),
+            updateGrant: incoming.updateGrant !== undefined ? incoming.updateGrant : (prev.updateGrant || null),
+            activityId: incoming.activityId !== undefined ? incoming.activityId : (prev.activityId || null),
+            environment: incoming.environment !== undefined ? incoming.environment : (prev.environment || 'production'),
+          } : null;
+          const validated = merged ? nativePush.validateLiveActivity(merged) : null;
+          if (!validated) reply = { id: request.id, status: 400, body: { error: 'Live Activity registration isn’t valid.' } };
+          else if (!validated.enabled) {
+            await endRoomLiveActivity(room);
+            room.liveActivity = null; room.liveActivityState = null; persist();
+            reply = { id: request.id, status: 200, body: { liveActivity: { enabled: false, remote: false } } };
+          } else {
+            room.liveActivity = validated;
+            if (validated.updateGrant) room.liveActivityState = { ...(room.liveActivityState || {}), active: true };
+            persist();
+            reply = { id: request.id, status: 200, body: { liveActivity: { enabled: true, remote: Boolean(validated.pushToStartGrant || validated.updateGrant) } } };
+          }
+        }
+      } else if (request.action === 'live-activity-unregister') {
+        await endRoomLiveActivity(room);
+        room.liveActivity = null; room.liveActivityState = null; persist();
+        reply = { id: request.id, status: 200, body: { liveActivity: { enabled: false, remote: false } } };
+      } else {
+        let key = null; try { key = push ? push.publicKey() : nativePush?.senderKey() || null; } catch { /* Reported below. */ }
+        reply = key ? { id: request.id, status: 200, body: {
+          key, subscribed: Boolean(room.push), endpoint: room.push?.endpoint || null,
+          nativeSubscribed: Boolean(room.nativePush), serviceURL: nativePush?.serviceURL() || null,
+          liveActivity: { enabled: Boolean(room.liveActivity?.enabled), remote: Boolean(room.liveActivity?.pushToStartGrant || room.liveActivity?.updateGrant) },
+        } }
           : { id: request.id, status: 503, body: { error: 'Codeshi couldn’t make its notification key on the computer.' } };
       }
     } else if (request.kind === 'api') {
@@ -328,20 +421,21 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       persist();
     } else reply = { id: request.id, status: 400, body: { error: 'Unknown phone request.' } };
     // Removal or expiry while the local handler was running cannot restore the device or publish another reply.
-    if (!enabled || !rooms.has(room.id) || now() >= room.expiresAt) return;
+    if (!enabled || !rooms.has(room.id) || now() >= room.expiresAt) return null;
     entry.reply = reply;
     // An action's reply is kept a little longer than its ID, for a page that paused while it was on its way.
     if (request.kind !== 'session' && request.method !== 'GET') {
       room.kept.set(request.id, { reply, expiresAt: now() + KEEP_REPLY });
       for (const id of [...room.kept.keys()].slice(0, -16)) room.kept.delete(id);
     }
-    room.lastReply = request.id;
+    // Updates through Firebase name the last reply written there, for a phone that missed it. A direct reply isn't.
+    if (!viaDirect) room.lastReply = request.id;
     let cached = 0;
     for (const previous of [...room.seen.values()].reverse()) if (previous.reply) {
       cached += Buffer.byteLength(JSON.stringify(previous.reply));
       if (cached > 2 * MAX_PACKET) previous.reply = null;
     }
-    await publish(room, reply); error = null;
+    return reply;
   }
   const countedRooms = () => [...rooms.values()].filter(room => !room.handoverFrom && !room.meetingFor);
   async function evictStaleIfNeeded(preferredName = null) {
@@ -373,6 +467,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   async function stop() {
     enabled = false; generation++; invite = null;
     persist();
+    await direct.stop();
     const cleanup = Promise.allSettled([...rooms.values()].map(room => remove(room, { persistStore: false })));
     let timeout;
     // Local authorization ends immediately, even without internet. Do not hold application shutdown open for
@@ -386,9 +481,14 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   async function shutdown() {
     if (!storeFile) return stop();
     generation++; invite = null;
+    await direct.stop();
     const unapproved = [...rooms.values()].filter(room => room.state !== 'active' || room.handoverFrom || now() >= room.expiresAt);
     for (const room of rooms.values()) { room.stop?.(); clearTimeout(room.timer); }
-    const cleanup = Promise.allSettled(unapproved.map(room => remove(room, { persistStore: false })));
+    const activeRooms = [...rooms.values()].filter(room => room.state === 'active' && room.liveActivity?.updateGrant);
+    const cleanup = Promise.allSettled([
+      ...unapproved.map(room => remove(room, { persistStore: false })),
+      ...activeRooms.map(room => endRoomLiveActivity(room)),
+    ]);
     let timeout;
     await Promise.race([cleanup, new Promise(resolve => { timeout = setTimeout(resolve, 2000); })]);
     clearTimeout(timeout);
@@ -404,6 +504,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       if (enabled) return status();
       client = clientFactory ? clientFactory(settings) : new FirebasePhoneClient(settings, { load, save });
       enabled = true; error = null;
+      openDirect();
       try {
         const identity = await client.identity();
         const previous = await client.request(`owners/${identity.uid}`) || {};
@@ -446,13 +547,14 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
           code: typeof entry.code === 'string' ? entry.code : '',
           state: 'active', expiresAt: entry.expiresAt, lastSeenAt: entry.lastSeenAt || null,
           approvedAt: entry.approvedAt || null, deviceId: entry.deviceId || null,
-          push: pushSubscription(entry.push), signKey: validSignKey(entry.signKey) ? entry.signKey : null, activeNow: false, requests: 0,
-          seen: new Map((Array.isArray(entry.seen) ? entry.seen : []).filter(row => Array.isArray(row) && /^[a-f0-9]{32}$/.test(row[0]) && Number.isFinite(row[1]) && row[1] > now()).slice(0, 128)
+          push: pushSubscription(entry.push), nativePush: nativePush ? nativePush.validateSubscription(entry.nativePush) : null, liveActivity: nativePush ? nativePush.validateLiveActivity(entry.liveActivity) : null, signKey: validSignKey(entry.signKey) ? entry.signKey : null, activeNow: false, requests: 0,
+          seen: new Map((Array.isArray(entry.seen) ? entry.seen : []).filter(row => Array.isArray(row) && /^[a-f0-9]{32}$/.test(row[0]) && Number.isFinite(row[1]) && row[1] > now()).slice(0, SEEN_LIMIT)
             .map(([id, expiresAt]) => [id, { expiresAt, reply: null, restarted: true }])),
         });
       }
       transition = transition.then(async () => {
         if (!enabled) return;
+        openDirect();
         client = clientFactory ? clientFactory(settings) : new FirebasePhoneClient(settings, { load, save });
         const identity = await client.identity();
         for (const room of [...rooms.values()]) {
@@ -468,7 +570,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         for (const id of Object.keys(previous)) if (/^[a-f0-9]{64}$/.test(id) && !rooms.has(id)) {
           await client.request(`rooms/${id}`, 'DELETE'); await client.request(`owners/${identity.uid}/${id}`, 'DELETE');
         }
-        if (!rooms.size) enabled = false;
+        if (!rooms.size) { enabled = false; await direct.stop(); }
         persist();
       }).catch(failure => { error = failure?.busy ? failure.message : 'Remote connection interrupted. Retrying…'; });
     } else if (Array.isArray(initial?.rooms) && initial.rooms.length) {
@@ -488,14 +590,25 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       if (current !== generation) return;
       const changed = projectsChanged; projectsChanged = false;
       // Each update names the last reply, so a page that missed it behind this update asks again at once.
-      for (const room of rooms.values()) if (room.state === 'active') publish(room, { event: 'update', ...(changed ? { projectsChanged: true } : {}), ...(room.lastReply ? { reply: room.lastReply } : {}) }).catch(() => { error = 'Remote connection interrupted. Retrying…'; });
+      // It also says where the app can reach this computer directly, so an app keeps up after Codeshi restarts on a new port.
+      const where = directInfo();
+      for (const room of rooms.values()) if (room.state === 'active') publish(room, { event: 'update', ...(changed ? { projectsChanged: true } : {}), ...(room.lastReply ? { reply: room.lastReply } : {}), ...(where ? { direct: where } : {}) }).catch(() => { error = 'Remote connection interrupted. Retrying…'; });
     }, 2000); eventTimer.unref();
   }
   async function deliver(room, plan) {
-    if (!enabled || !push || !room.push || !rooms.has(room.id) || now() >= room.expiresAt) return false;
-    const subscription = room.push, result = await push.send(subscription, plan.message, { urgency: plan.urgency, ttl: plan.ttl });
-    if (result === 'gone' && room.push === subscription) { room.push = null; persist(); }
-    return result === 'sent';
+    if (!enabled || !rooms.has(room.id) || now() >= room.expiresAt) return false;
+    let sent = false;
+    if (push && room.push) {
+      const subscription = room.push, result = await push.send(subscription, plan.message, { urgency: plan.urgency, ttl: plan.ttl });
+      if (result === 'gone' && room.push === subscription) { room.push = null; persist(); }
+      if (result === 'sent') sent = true;
+    }
+    if (nativePush && room.nativePush) {
+      const subscription = room.nativePush, result = await nativePush.sendAlert(subscription, plan.message, { urgency: plan.urgency, ttl: plan.ttl });
+      if (result === 'gone' && room.nativePush === subscription) { room.nativePush = null; persist(); }
+      if (result === 'sent') sent = true;
+    }
+    return sent;
   }
   // An alert for a phone with Codeshi open waits up to HOLD: if the page leaves in that time, unanswered, the alert
   // goes to the lock screen after all. A page that leaves without saying so stops counting as open on its own.
@@ -517,12 +630,67 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   // One alert, chosen by alertPush, to each approved phone that turned notifications on and isn't looking at Codeshi
   // right now: an open page already shows it and plays its sound. A phone that unsubscribed is forgotten.
   async function alert(plan) {
-    if (!enabled || !push || !plan?.message) return 0;
-    const targets = [...rooms.values()].filter(room => room.state === 'active' && room.push && now() < room.expiresAt);
+    if (!enabled || (!push && !nativePush) || !plan?.message) return 0;
+    const targets = [...rooms.values()].filter(room => room.state === 'active' && ((push && room.push) || (nativePush && room.nativePush)) && now() < room.expiresAt);
     for (const room of targets) if (isActiveNow(room)) hold(room, plan);
     const results = await Promise.all(targets.filter(room => !isActiveNow(room)).map(room => deliver(room, plan)));
     return results.filter(Boolean).length;
   }
+  // Remote iOS Live Activity updates (#23, #207): counts only, monotonic timestamps, and push-to-start when idle.
+  async function syncLiveActivityForRoom(room, working, needs) {
+    const la = room.liveActivity;
+    if (!enabled || !nativePush || !la?.enabled || !la?.endpoint || !rooms.has(room.id) || now() >= room.expiresAt) return false;
+    const state = (room.liveActivityState ||= { active: Boolean(la.updateGrant), working: 0, needs: 0, lastTimestamp: 0, sentAt: 0 });
+    const shouldBeActive = working > 0 || needs > 0;
+    const nowMs = now();
+    const refreshDue = shouldBeActive && state.sentAt > 0 && nowMs - state.sentAt >= 240_000;
+    if (state.active === shouldBeActive && state.working === working && state.needs === needs && !refreshDue) return false;
+    const ts = Math.max(Math.floor(nowMs / 1000), (state.lastTimestamp || 0) + 1);
+    if (!shouldBeActive) {
+      if (la.updateGrant && (state.active || state.working > 0 || state.needs > 0)) {
+        const grant = la.updateGrant;
+        const result = await nativePush.sendLiveActivity(la.endpoint, grant, { event: 'end', working: 0, needs: 0, timestamp: ts, dismissalDate: ts });
+        if (result === 'gone' || result === 'sent') {
+          if (la.updateGrant === grant) { la.updateGrant = null; la.activityId = null; persist(); }
+        }
+        state.active = false; state.working = 0; state.needs = 0; state.lastTimestamp = ts; state.sentAt = nowMs;
+        return result === 'sent';
+      }
+      state.active = false; state.working = 0; state.needs = 0;
+      return false;
+    }
+    if (la.updateGrant) {
+      const grant = la.updateGrant;
+      const result = await nativePush.sendLiveActivity(la.endpoint, grant, { event: 'update', working, needs, timestamp: ts, staleDate: ts + 300 });
+      if (result === 'sent') {
+        state.active = true; state.working = working; state.needs = needs; state.lastTimestamp = ts; state.sentAt = nowMs;
+        return true;
+      }
+      if (result === 'gone' && la.updateGrant === grant) {
+        la.updateGrant = null; la.activityId = null; state.active = false; persist();
+      } else {
+        return false;
+      }
+    }
+    if (la.pushToStartGrant && !state.active) {
+      const grant = la.pushToStartGrant;
+      const result = await nativePush.sendLiveActivity(la.endpoint, grant, { event: 'start', working, needs, timestamp: ts, staleDate: ts + 300 });
+      if (result === 'sent') {
+        state.active = true; state.working = working; state.needs = needs; state.lastTimestamp = ts; state.sentAt = nowMs;
+        return true;
+      }
+      if (result === 'gone' && la.pushToStartGrant === grant) { la.pushToStartGrant = null; persist(); }
+    }
+    return false;
+  }
+  async function syncLiveActivity(summary) {
+    if (!enabled || !nativePush || !summary) return 0;
+    const working = Math.max(0, Math.min(999, Math.floor(Number(summary.working) || 0)));
+    const needs = Math.max(0, Math.min(999, Math.floor(Number(summary.needs) || 0)));
+    const targets = [...rooms.values()].filter(room => room.state === 'active' && room.liveActivity?.enabled && room.liveActivity?.endpoint && now() < room.expiresAt);
+    const results = await Promise.all(targets.map(room => syncLiveActivityForRoom(room, working, needs)));
+    return results.filter(Boolean).length;
+  }
   const manage = input => { const next = transition.then(() => action(input)); transition = next.catch(() => {}); return next; };
-  return { status, manage, notify, alert, close: async () => { clearTimeout(eventTimer); const next = transition.then(() => shutdown()); transition = next.catch(() => {}); await next; } };
+  return { status, manage, notify, alert, syncLiveActivity, close: async () => { clearTimeout(eventTimer); const next = transition.then(() => shutdown()); transition = next.catch(() => {}); await next; } };
 }

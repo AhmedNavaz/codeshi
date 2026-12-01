@@ -1,4 +1,4 @@
-import {app,BaseWindow,BrowserWindow,Menu,Notification,Tray,WebContentsView,contentTracing,dialog,ipcMain,nativeImage,nativeTheme,powerMonitor,safeStorage,screen,session,shell,powerSaveBlocker} from 'electron';
+import {app,BaseWindow,BrowserWindow,Menu,Notification,Tray,WebContentsView,contentTracing,desktopCapturer,dialog,ipcMain,nativeImage,nativeTheme,powerMonitor,safeStorage,screen,session,shell,powerSaveBlocker,systemPreferences} from 'electron';
 import {encryptedVault} from '../src/github-signin.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -26,6 +26,7 @@ import {giveFrontBack} from './front.mjs';
 import {closeWithin,safeSend,writeShutdownLog} from './shutdown.mjs';
 import {commandState,connectionFile,installCommand,removeConnection,uninstallCommand,writeConnection} from './cli.mjs';
 import {createPreview} from './preview.mjs';
+import {createPhonePages} from './phone-pages.mjs';
 import {createTraceRecorder} from './trace.mjs';
 import {APP_ID,ensureStartMenuShortcut} from './windows.mjs';
 import {createWorkspaceWindows,cascade} from './workspace-windows.mjs';
@@ -54,7 +55,7 @@ else app.setPath('userData',preferredUserData(app.getPath('appData'),app.getPath
 // Windows ties notifications and the taskbar entry to this ID (see windows.mjs).
 if(process.platform==='win32'&&!development)app.setAppUserModelId(APP_ID);
 const primary=app.requestSingleInstanceLock();
-let relay,win,origin,keepAwake,updater,tray=null,overlay=null,preview=null,quitting=false,confirmQuit=()=>true;
+let relay,win,origin,keepAwake,updater,tray=null,overlay=null,preview=null,phonePages=null,quitting=false,confirmQuit=()=>true;
 // The main window and any workspace opened in a window of its own (#203), all pages of the same local engine.
 const pages=createWorkspaceWindows();
 const livePages=()=>pages.windows();
@@ -67,7 +68,7 @@ if(!primary) app.quit();
 else {
   app.on('second-instance',(_event,argv=[])=>{if(argv.includes('--background'))return;if(openMain)return openMain();windowWanted=true;app.dock?.show();if(win){if(win.isMinimized())win.restore();win.show();win.focus();}});
   app.on('before-quit',event=>{if(relay&&!quitting){if(!confirmQuit()){event.preventDefault();return;}event.preventDefault();quitting=true;sendAll('relay:quitting');keepAwake?.dispose();updater?.finishOnQuit();updater?.dispose();closeWithin(options=>relay.close(options),{log:line=>writeShutdownLog(path.join(app.getPath('userData'),'shutdown.log'),line)}).then(()=>{relay.killAll?.();app.quit();setTimeout(()=>app.exit(0),2000);});}});
-  app.on('will-quit',()=>{relay?.killAll?.();removeConnection(connectionFile(app.getPath('userData')));keepAwake?.dispose();overlay?.dispose();preview?.dispose();tray?.destroy();tray=null;});
+  app.on('will-quit',()=>{relay?.killAll?.();removeConnection(connectionFile(app.getPath('userData')));keepAwake?.dispose();overlay?.dispose();preview?.dispose();phonePages?.dispose();tray?.destroy();tray=null;});
   app.on('window-all-closed',()=>app.quit());
   app.whenReady().then(async()=>{
     // The packaged app's layered icon switches between Paper and Ink with the appearance; in development the Dock shows a picture, so swap it.
@@ -420,6 +421,10 @@ else {
       folders:id=>{try{return id?relay.registry.get(id).folders.map(folder=>({name:folder.displayName||folder.name,path:folder.path})):[];}catch{return [];}},
       // The pick goes to the window showing its workspace (#203), else to the main window, which switches to it.
       onPick:pick=>{for(const resolve of previewPicks.splice(0))resolve(pick);const to=pages.showing(pick.projectId)||win;if(!to||to.isDestroyed())return;if(pick.focus){bring(to);if(pick.sketch)to.webContents.send('relay:preview-pick',{projectId:pick.projectId,sketch:true});else to.webContents.send('relay:menu-command','focus-message');return;}to.webContents.send('relay:preview-pick',{projectId:pick.projectId,text:pick.text,image:pick.image,...(pick.design?{design:true,images:pick.images,...(pick.card?{card:pick.card}:{})}:{})});}});
+    // Preview on the phone: the workspace's page in a hidden window for pictures, taps and Point and tell, and live video
+    // of a page or a simulator, for a paired phone (src/phone-preview.mjs).
+    phonePages=createPhonePages({BrowserWindow,session,ipcMain,desktopCapturer,nativeImage,systemPreferences,root});
+    relay.setPreviewControl(phonePages);
     const previewStack=id=>{
       try{
         const review=relay.projectReview?.state(id);

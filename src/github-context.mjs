@@ -61,7 +61,8 @@ export function logExcerpt(log, { tail = 30, around = 25, limit = 6000 } = {}) {
   return text.length > limit ? `[…]\n${text.slice(-limit)}` : text;
 }
 
-async function originOf(folder, run) {
+// The GitHub repository a folder's origin points at, such as acme/app; null when it has none.
+export async function originOf(folder, run) {
   try { return githubRepository(await run(gitExecutable(), ['config', '--get', 'remote.origin.url'], { cwd: folder.path, timeout: 4000 }))?.replace('https://github.com/', '') || null; }
   catch { return null; }
 }
@@ -77,8 +78,8 @@ async function chooseFolder(folders, parsed, folderId, run) {
   return github[0];
 }
 
-const gh = (run, args, cwd, extra = {}) => run('gh', args, { cwd, timeout: 15000, maxBuffer: 4 * 1024 * 1024, ...extra });
-const ghJson = async (...args) => JSON.parse(await gh(...args));
+export const gh = (run, args, cwd, extra = {}) => run('gh', args, { cwd, timeout: 15000, maxBuffer: 4 * 1024 * 1024, ...extra });
+export const ghJson = async (...args) => JSON.parse(await gh(...args));
 
 async function issueComments(run, repo, number, count, cwd) {
   if (!count) return { comments: [], omitted: 0 };

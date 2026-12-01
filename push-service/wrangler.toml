@@ -1,0 +1,15 @@
+name = "codeshi-push"
+main = "src/index.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+[vars]
+APNS_BUNDLE_ID = "com.codeshi.remote"
+ALLOW_SANDBOX = "true"
+
+# Secrets — set with `wrangler secret put <NAME>`, never commit values:
+# - GRANT_SECRET: random 32+ byte secret for HMAC-signing device/sender grants
+# - APNS_KEY_P8: Apple Push Notification Auth Key (.p8 PEM contents)
+# - APNS_KEY_ID: 10-character Apple Key ID
+# - APNS_TEAM_ID: 10-character Apple Team ID (e.g. 2W983VKWJH)
+# - FCM_SERVICE_ACCOUNT_JSON: Google Cloud service account JSON for FCM HTTP v1

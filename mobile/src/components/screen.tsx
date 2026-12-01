@@ -22,9 +22,18 @@ export function useLargeTitle() {
 }
 
 // The connection, said plainly when it isn't working: reconnecting, or the computer can't be reached.
+// In the demo, a line says so on every page. Development builds can hide it for App Store screenshots
+// (EXPO_PUBLIC_CODESHI_SHOTS=1), since a paired app shows no such line; release builds always show it.
+const SHOTS = __DEV__ && process.env.EXPO_PUBLIC_CODESHI_SHOTS === '1';
 export function ConnectionBanner() {
   const colors = useColors();
   const relay = useRelay();
+  if (relay.demo) return SHOTS ? null : (
+    <View accessibilityRole="text" style={[styles.banner, { backgroundColor: colors.accentBg, borderColor: colors.border }]}>
+      <Icon name="play.circle" size={15} color={colors.accent} />
+      <Text style={[styles.text, { color: colors.text }]}>Demo: sample workspaces on this phone. Nothing runs on a computer. Leave it in Settings.</Text>
+    </View>
+  );
   if (relay.phase === 'active' && relay.online) return null;
   const text = relay.phase === 'connecting' ? (relay.message || 'Connecting to your computer…') : 'Can’t reach your computer. Codeshi keeps trying.';
   return (

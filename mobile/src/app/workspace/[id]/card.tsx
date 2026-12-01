@@ -8,7 +8,7 @@ import { Markdown } from '@/components/markdown';
 import { Page } from '@/components/screen';
 import { AgentMark, Button, Group, Icon, Row } from '@/components/ui';
 import { api } from '@/relay/connection';
-import { AGENTS, agentName } from '@/relay/types';
+import { AGENTS, agentName, executionRevision } from '@/relay/types';
 import { useCodeshi } from '@/state/codeshi';
 import { act, useLoad } from '@/state/load';
 import { useColors } from '@/theme';
@@ -53,7 +53,7 @@ export default function CardScreen() {
   };
   const runCard = () => run('run', async () => {
     const c = await api('/api/conversation?tail=1', { project: id });
-    return api('/api/board/run', { project: id, body: { ids: [cardId], executionRevision: c.execution?.defaults?.revision ?? 0, billingConfirmed: false } });
+    return api('/api/board/run', { project: id, body: { ids: [cardId], executionRevision: executionRevision(c), billingConfirmed: false } });
   });
   const sendBack = () => Alert.prompt?.('Send back to Ready', 'Say what still needs doing. The agent gets it with the card.', [
     { text: 'Cancel', style: 'cancel' },

@@ -9,9 +9,10 @@ import { Empty, Group, Icon, Orb, Row } from '@/components/ui';
 import { api } from '@/relay/connection';
 import { act, useLoad } from '@/state/load';
 import { useColors } from '@/theme';
+import { openApp } from './preview';
 
 type Command = { id: string; name: string; command: string; folderId?: string; directory?: string; test?: boolean };
-type Session = { status: string; exitCode?: number | null; startedAt?: string; endedAt?: string | null; error?: string | null };
+type Session = { status: string; exitCode?: number | null; startedAt?: string; endedAt?: string | null; error?: string | null; urls?: string[]; apps?: string[] };
 const live = (session?: Session) => session && ['starting', 'running'].includes(session.status);
 
 export default function Run() {
@@ -28,8 +29,19 @@ export default function Run() {
     await act(() => api(`/api/commands/${live(sessions[command.id]) ? 'stop' : 'start'}`, { project: id, body: { id: command.id } }), refresh);
     setBusy('');
   };
+  // A running dev server can be previewed; an Expo server's app opens on this phone.
+  const serving = commands.some(command => live(sessions[command.id]) && sessions[command.id]?.urls?.length);
+  const apps = commands.flatMap(command => (live(sessions[command.id]) ? sessions[command.id]?.apps || [] : []).map(url => ({ url, name: command.name })));
   return (
     <Page loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
+      {serving || apps.length ? (
+        <Group title="Your app">
+          {serving ? <Row title="Preview" detail="See it live on this Wi-Fi, as pictures from anywhere, or as video" icon="eye" tint="accent" onPress={() => router.push({ pathname: '/workspace/[id]/preview' as any, params: { id } })} last={!apps.length} /> : null}
+          {apps.map((app, index) => (
+            <Row key={app.url} title={app.url.startsWith('exp://') ? 'Open in Expo Go' : 'Open on this phone'} detail={app.name} icon="iphone.and.arrow.forward" tint="accent" onPress={() => openApp(app.url, app.url.startsWith('exp://'))} last={index === apps.length - 1} />
+          ))}
+        </Group>
+      ) : null}
       {commands.length ? (
         <Group title="Commands" footer="Add or change commands in the Run panel on the computer.">
           {commands.map((command, index) => {

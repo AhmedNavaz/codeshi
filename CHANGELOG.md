@@ -2,6 +2,36 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-01
+
+### Added
+- **Computer support for the Codeshi app for iPhone** ([#207](https://github.com/AhmedNavaz/codeshi/issues/207)). Codeshi now supports the native Codeshi app alongside the phone page: computer status (online state, version, uptime, battery and **Keep awake**), Face ID–signed changes (merges, commits, pull requests, Undo, settings and unlocking a terminal), interactive terminal sessions that auto-lock after 15 minutes of inactivity, and opt-in encrypted native push and Live Activity support when a push sender is configured.
+- **Preview and GitHub in the Codeshi app for iPhone** ([#207](https://github.com/AhmedNavaz/codeshi/issues/207)). A workspace's menu on the phone has two new pages, so you can see what an agent built and decide what's next without the computer in front of you.
+  - **Preview** lists the dev servers the workspace's commands are running, and the iOS simulators and Android emulators running on the computer. Only addresses the workspace's own commands printed can be opened.
+  - **Pictures** works from anywhere. The desktop app opens the page in a hidden window at phone, tablet or laptop size, and sends a picture. A tap, swipe or typing on the picture is done on the page, and a new picture comes back. **Point and tell** on a picture puts the element you boxed, where it is in the code and a cropped picture in the message box. Pictures pass through the shared relay, so there are at most 150 for each page or simulator opened and 600 a day for each computer.
+  - **Live on this Wi-Fi** opens the dev server itself, live, in the app, on the same network or Tailscale. A share in front of the dev server lets in only this phone; starting it asks for Face ID, and it closes after 15 minutes without use.
+  - **Live video** streams the page, or a simulator's window, straight from the computer to the phone over WebRTC for up to 30 minutes, without passing through the relay.
+  - **Simulators** send pictures through Xcode and adb. Taps and typing work in Android emulators, and in iOS simulators when idb is installed.
+  - **GitHub** shows the workspace's open issues, open pull requests with their checks, what was finished lately and the latest Actions runs, read through your own `gh` login. An issue or pull request opens in full, a failing check with the part of its log that explains it, and **Ask the agent** puts it in the message box.
+  - A running dev server's output on the phone links to Preview, and an app link Expo prints offers **Open in Expo Go** or **Open on this phone**.
+
+  Pictures, Point and tell and video need the desktop app. The new pages also need this version of Codeshi on the computer.
+- **The Codeshi app connects straight to your computer on the same Wi-Fi.** With the same Away-from-home pairing, the iPhone app now sends its requests directly to the computer when both are on the same network or Tailscale, instead of through Firebase. Each request takes a few milliseconds there instead of up to a second. Requests are sealed with the same key and get the same checks. If the computer doesn't answer on the network, the same request goes through Firebase, so nothing runs twice. **Settings › Connection** in the app says **On this Wi-Fi** while it's used. While remote access is on, the computer listens on its local network, and only for requests sealed with a paired app's key. This needs this version of Codeshi on the computer.
+- **Plan cards show when a contract or schema they built on changed** ([#89](https://github.com/AhmedNavaz/codeshi/issues/89)). When a contract or schema card is edited or re-run, finished cards built on it now show a notice on the Plan and offer **Check again**, including on merged cards.
+
+### Changed
+- **The Codeshi app loads faster.** Only the screen in front reloads when an agent does something. Before, every tab and page you'd opened did too, and those reloads queued ahead of what you were doing. A screen you open again shows what it showed last time while it asks for the latest, and a conversation asks only for what's new. Send, answers, approvals and Stop go ahead of reloads still waiting, and the app checks which agents and models there are less often.
+- **One-time coffee option beside Patreon.** The Sponsor button, Help menu, What's New and README now offer a one-time coffee on Gumroad beside monthly Patreon support.
+
+### Fixed
+- **Google Antigravity reliability and model fallback.** Mid-turn Antigravity execution errors no longer finish silently as a completed turn; quota, network and execution failures are classified accurately; and when Antigravity does not offer a requested model, routing falls back safely instead of failing before sending.
+- **Renaming and restoring terminal tabs.** Double-clicking a tab to rename it keeps focus even while output arrives in another tab, and restored terminal tabs keep their name and position in the tab strip.
+- **Sending from the phone after execution settings change** ([#208](https://github.com/AhmedNavaz/codeshi/issues/208), [#210](https://github.com/AhmedNavaz/codeshi/pull/210), thanks [@seeebbii](https://github.com/seeebbii)). After a workspace's agent, model or access changed, the phone refused messages with "Execution policy changed". The phone's short conversation now carries the current execution settings revision, and the Codeshi app reads both 1.1.0 and 1.2.0 formats.
+- **Attaching files when a parent of the data folder is a symbolic link** ([#167](https://github.com/AhmedNavaz/codeshi/issues/167), [#209](https://github.com/AhmedNavaz/codeshi/pull/209), thanks [@seeebbii](https://github.com/seeebbii)), such as `/var` for a fresh profile on macOS, while still refusing a symlinked attachments folder itself.
+- **A long question or approval in the Codeshi app could hide its buttons below the screen.** Its text and options now scroll inside the card, and **Skip** and **Submit**, or **Deny** and **Approve**, stay on screen, above the keyboard too.
+
+Thanks to [@seeebbii](https://github.com/seeebbii) for fixing file attachments under symlinked data directories ([#209](https://github.com/AhmedNavaz/codeshi/pull/209)) and phone sending after execution settings change ([#210](https://github.com/AhmedNavaz/codeshi/pull/210)).
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

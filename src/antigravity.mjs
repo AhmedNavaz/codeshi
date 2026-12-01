@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GeminiClient } from './acp-client.mjs';
+import { toolOutput } from './acp-tools.mjs';
 import { commandEnvironment, withBinaryPath } from './resolve-binary.mjs';
 import { googleRelay, relayEnvironment } from './google-relay.mjs';
 import { cleanQuestions } from './agent-questions.mjs';
@@ -117,6 +118,53 @@ export function removeRuntimeSkill(workspace) {
 export const antigravityRelay = (options, { commands = false } = {}) => options.relay !== undefined ? Promise.resolve(options.relay) : googleRelay({ commands }).catch(() => null);
 // On Windows, the standalone agy_acp_server.exe bundle takes ~20+ seconds to unpack and initialize.
 export const antigravityInitializeTimeout = (platform = process.platform) => platform === 'win32' ? 45000 : 15000;
+// Metadata and usage probes spawn a fresh runtime, initialize, and open a session (plus /usage), which routinely takes
+// 5–12s on macOS and longer on Windows. Keep probe budgets above initialize + session setup so probes finish cleanly.
+export const antigravityProbeTimeout = (platform = process.platform) => antigravityInitializeTimeout(platform) + 15000;
+// Antigravity's runtime reports fatal backend/executor errors by failing in-flight tool updates with this text and
+// still resolving session/prompt with end_turn. Real shell failures carry an integer exit code and are ordinary steps.
+const antigravityTerminationText = /^(Encountered retryable error from model provider:\s*)?Agent execution terminated due to error\.\s*(?:\(([\s\S]*)\))?/;
+export function antigravityToolTermination(tool) {
+  if (!tool || tool.status !== 'failed') return null;
+  const raw = tool.rawOutput;
+  if (raw && typeof raw === 'object' && (Number.isInteger(raw.exitCode) || Number.isInteger(raw.exit_code))) return null;
+  const output = toolOutput(tool);
+  const match = output.match(antigravityTerminationText);
+  if (!match) return null;
+  return { retryable: Boolean(match[1]), raw: output, detail: (match[2] || '').replace(/^"|"$/g, '').trim() };
+}
+export function antigravityResponseError(text) {
+  const reply = String(text || '').trim();
+  if (!reply) return null;
+  if (/^Usage Limit Reached\r?\n\r?\nYou have reached your current quota for this period\./.test(reply)) return reply;
+  if (/^Agent execution error:\s+(?:model unreachable|iterateResponseStream|agent executor error|Error \d{3}\b)/i.test(reply)) return reply;
+  return null;
+}
+export function antigravityExecutionError(terminated, response = '') {
+  const reply = String(response || '').trim();
+  const canned = antigravityResponseError(reply);
+  if (terminated) {
+    // A retryable provider error can recover and finish with a normal reply.
+    if (terminated.retryable && reply && !canned && !terminated.raw.includes(reply)) return null;
+  } else if (!canned) return null;
+  const combined = `${reply}\n${terminated?.raw || ''}`;
+  const category = /usage.?limit|rate.?limit|quota|\b429\b|RESOURCE_EXHAUSTED|credits?.*(?:exhaust|deplet)/i.test(combined) ? 'quota'
+    : /unauth|not.?logged|login|sign.?in|authenticat|\b401\b/i.test(combined) ? 'authentication'
+    : /timed? out|ETIMEDOUT|DEADLINE_EXCEEDED|\b504\b/i.test(combined) ? 'timeout'
+    : /Bad Gateway|model unreachable|Failed to connect|CCPAConnectionError|iterateResponseStream|URLError|SSLEOFError|\b50[23]\b|UNAVAILABLE/i.test(combined) ? 'network'
+    : 'execution';
+  let message;
+  if (category === 'quota' && /^Usage Limit Reached\b/i.test(reply)) message = reply.slice(0, 600);
+  else if (canned) message = reply.slice(0, 600);
+  else if (reply) {
+    const code = terminated?.detail?.match(/\bError\s+(\d{3})\b/);
+    const suffix = code && !reply.includes(code[1]) ? ` (Error ${code[1]})` : '';
+    message = `Antigravity ended the turn with an error: ${reply.slice(0, 450)}${suffix}`;
+  } else {
+    message = `Antigravity ended the turn with an error: ${(terminated.detail || terminated.raw).slice(0, 500)}`;
+  }
+  return Object.assign(new Error(message), { category });
+}
 // The runtime reports a failed Google request as a bare "Internal error"; its log says what actually went wrong.
 export function googleConnectionError(error, log) {
   if (/timed? out/i.test(error?.message || '')) return Object.assign(new Error(error.message), { category: 'timeout' });
@@ -132,10 +180,20 @@ const leaves = options => (options || []).flatMap(option => option.options ? lea
 export async function configureAntigravitySession(client, session, config) {
   for (const [id, value] of [['mode', 'default'], ...(config.model ? [['model', config.model]] : []), ...(config.effort ? [['thinking_level', config.effort]] : [])]) {
     const option = session.configOptions?.find(option => option.id === id || id === 'thinking_level' && option.id === 'thought_level');
-    if (!option || !leaves(option.options).some(entry => entry.value === value)) throw new Error(`Antigravity does not offer the requested ${id}. No prompt was sent.`);
+    const offered = leaves(option?.options).map(entry => entry?.value).filter(entry => typeof entry === 'string' && entry);
+    if (!option || !offered.includes(value)) {
+      const detail = id === 'model' ? ` (${value}${offered.length ? `; offered: ${offered.join(', ')}` : ''})` : '';
+      throw Object.assign(new Error(`Antigravity does not offer the requested ${id}${detail}. No prompt was sent.`), {
+        code: 'antigravity_option_unavailable',
+        category: 'execution',
+        configId: id,
+        requestedValue: value,
+        offeredValues: offered,
+      });
+    }
     if (option.currentValue !== value) {
       const result = await client.request('session/set_config_option', { sessionId: session.sessionId, configId: option.id, value });
-      session.configOptions = result.configOptions;
+      if (Array.isArray(result?.configOptions)) session.configOptions = result.configOptions;
     }
     if (session.configOptions?.find(row => row.id === option.id)?.currentValue !== value) throw new Error(`Antigravity did not confirm ${id}. No prompt was sent.`);
   }

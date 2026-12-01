@@ -7,6 +7,9 @@ It has its own `package.json`, so installing the desktop app never pulls it in, 
 ## What's here
 
 - **Pairing:** scan the QR code from **Remote access → Away from home**, paste a link from **Move to another browser**, or type its code. The app shows the six-digit number to check, and the computer chooses **Allow**. It also makes its Face ID key then (see below).
+- **Straight to the computer on the same network:** with one pairing, the app goes through the relay from anywhere, and straight to the computer when both are on the same Wi-Fi or Tailscale network (`src/phone-direct.mjs`). The computer gives its local addresses and port inside a sealed check-in reply. The app asks each address, uses the first that answers, and sends the same sealed requests there, which the computer answers with every check it uses for the relay. If an address doesn't answer within moments, the request goes through the relay with the same ID, so it never runs twice, and the app looks again after 30 seconds or when it comes back to the front. **Settings › Connection** says **On this Wi-Fi** while it's used. The **Same Wi-Fi** connection in **Remote access** is for phone browsers; the app doesn't use it. Android doesn't use the direct way yet, since it allows plain HTTP only when an app opts in.
+- **Loading:** every request waits its turn in the one mailbox, so the app asks for little. Only the screen in front reloads when the computer says something changed, a screen opens with what it showed last time while it asks again, a conversation asks only for what's new, and something you do (send, answer, approve, stop) goes ahead of reloads still waiting.
+- **Try the demo:** on the pairing screen, for anyone without Codeshi on a computer, App Review included. `src/demo/` answers the app's requests on the phone with three made-up workspaces: a run in progress, a command to approve, a task to merge, a Plan, Git changes, files, a terminal, Activity, and a sample GitHub project and Preview (`src/demo/preview.ts`). What you do in it changes only that copy in memory; nothing reaches the relay or a computer, and changes don't ask for Face ID. A line on each page says it's the demo, and **Settings → Leave the demo** goes back to pairing.
 - **Home, the control room:** your computer (online or not, its name, Codeshi's version, uptime and battery) with a **Keep awake** switch; tiles for what's working, what needs you, what's ready to merge and today's tokens; a live card for each run, with its step, timer, **Open** and **Stop**; what needs you; and your workspaces. The tab shows a badge while something needs you.
 - **Workspaces:** every workspace, searchable.
 - **A workspace's conversation:**
@@ -22,13 +25,23 @@ It has its own `package.json`, so installing the desktop app never pulls it in, 
   - **Plan**: List and Columns, **Run Ready**, drafts, schedules, and a card's details edited in full, with its answer and comments
   - **Changes**: staged and unstaged files with their diffs, staging, **Commit**, **Open pull request** and the latest commits
   - **Files**: every folder and file, read only, with line numbers
-  - **Run**: the workspace's commands, started and stopped, with their output
+  - **Run**: the workspace's commands, started and stopped, with their output. A running dev server's output links to **Preview**, and an app link Expo prints offers **Open in Expo Go** or **Open on this phone**
+  - **Preview**: the workspace's running dev servers, and the iOS simulators and Android emulators running on the computer. Only addresses the workspace's own commands printed can be opened (`src/phone-preview.mjs`):
+    - **Pictures**, from anywhere: the desktop app opens the page in a hidden window at phone, tablet or laptop size, and the phone gets a picture. A tap, swipe or typing on the picture is done on the page, and a new picture comes back, only when something changed. Pictures go through the relay, whose free allowance everyone shares, so there are at most 150 for each page or simulator opened and 600 a day for the computer.
+    - **Point and tell** on a picture: draw a box, add a note, and the element under it, where it is in the code and a cropped picture go into the message box.
+    - **Live on this Wi-Fi**: the dev server itself, live, in the app's web view, on the same network or Tailscale. Codeshi opens a share in front of the dev server that only this phone has the key to (`src/lan-preview.mjs`); starting it asks for Face ID, and it closes after 15 minutes without use. iOS asks for Local Network access the first time.
+    - **Live video**: the page, or a simulator's window, streamed over WebRTC from the desktop app straight to the phone, for up to 30 minutes; the relay only carries the setup. Streaming a simulator needs Screen Recording permission for Codeshi on a Mac.
+    - **Simulators**: pictures through `xcrun simctl` and `adb`. Taps, swipes and typing work in Android emulators, and in iOS simulators only when [idb](https://fbidb.io) is installed on the computer; iOS simulators can always open a link and switch light or dark.
+  - **GitHub**: the workspace's open issues, open pull requests with their checks, what was finished lately and the latest Actions runs, read through the computer's own `gh` login (`src/github-overview.mjs`). An issue or pull request opens in full, with a failing check's log cut to the part that explains it, and **Ask the agent** puts it in the message box.
   - **Terminal**: the workspace's terminals and the agent CLI tab, live in xterm.js. Watching needs nothing more; opening or unlocking one asks for Face ID, and then you can type, with Esc, Tab, ^C and arrow keys, until it's been quiet for 15 minutes
   - **Timeline**: each run, with **Undo** after a preview of every file
   - **Brief**: memory with suggestions to keep, skills and task limits
   - **Workspace settings**: folders and the rules saved by **Always allow**, which can be revoked
 - **Tasks** and **Activity** tabs, across every workspace.
 - **Settings:** each agent's sign-in and usage; the computer's General, Routing & handoffs, Testing, Alerts and Experimental settings; the app's own appearance (System, Light, Dark, Graphite); Face ID; and **Disconnect**.
+- **Notifications (opt in):** Settings › This app can turn on lock-screen notifications. The computer encrypts the alert title and workspace name with a per-pairing AES-256-GCM key before sending through the stateless push service (`push-service/`). On iOS, `CodeshiNotificationService` decrypts it on-device using a narrowly scoped shared Keychain access group (`$(AppIdentifierPrefix)com.codeshi.remote.notifications`) and falls back to generic text if locked or unavailable. On Android, encrypted data messages are decrypted on-device. Tapping opens that workspace; nothing is approved from a notification.
+- **Live Activity & widget (iPhone, opt in):** Settings › This app can show aggregate working and attention counts on the Lock Screen, Dynamic Island and Home Screen widget, with no workspace names or messages. The app observes ActivityKit push-to-start and update tokens and registers them over the sealed connection for remote updates when the push service is configured, and also updates locally while open. Needs a signed build provisioned for `group.com.codeshi.remote`, `com.codeshi.remote.NotificationService` and the shared Keychain group.
+- **Ongoing status (Android, opt in):** Settings › This app can keep a silent ongoing status notification showing aggregate working/attention counts on Android, separate from iOS Live Activities.
 
 ## Face ID
 
@@ -88,6 +101,8 @@ The reply's `remote.invite.url` is the pairing link. A waiting device appears un
 
 For screenshots of a simulator with no window, start the bundler with `EXPO_PUBLIC_CODESHI_DRIVER` set to a local address. A development build then fetches that address every second and opens the route it returns, such as `/workspaces` or `/workspace/<id>`. It only ever navigates; it never runs code. Release builds drop it.
 
+For App Store screenshots, add `EXPO_PUBLIC_CODESHI_DEMO=1`, which opens the demo on launch, and `EXPO_PUBLIC_CODESHI_SHOTS=1`, which hides the demo line and development notices. Its workspaces are `demo-storefront`, `demo-api` and `demo-docs`. Both are development-only too.
+
 ## Layout
 
 ```
@@ -96,11 +111,13 @@ src/app/            screens (Expo Router): tabs for Home, Workspaces, Tasks, Act
 src/relay/          the connection, the shared logic and the computer's types
 src/state/          what screens share: connection, workspaces, Needs you, agents
 src/components/     Markdown, diffs, images, the terminal view, the cards for what needs you, and shared controls
+src/demo/           Try the demo: sample content, and the stand-in that answers the app's requests on the phone
 src/theme.tsx       Codeshi's colours, from public/editor-theme.css
 ```
 
 ## Not yet
 
-- **Not built yet:** notifications, the Live Activity, widgets, and the push sender (`push-service/`); voice; starting a new task from the phone; Canvas.
+- **Not built yet:** Android home-screen widgets; voice; starting a new task from the phone; Canvas. Native notifications, remote Live Activity updates/push-to-start, the iOS Notification Service Extension, Android ongoing status and `push-service/` are implemented locally and still need deployed Cloudflare/APNs/FCM credentials and physical-device verification (see `docs/native-phone-alerts.md`).
+- **iPad:** the first App Store version is iPhone only (`supportsTablet` is off in `app.json`). Turn it on in a later version once the layout has been checked on iPad; a version that supports iPad can't drop it later.
 - **Android:** not tried yet.
 - **App icons:** iOS uses the layered `assets/codeshi.icon`; Android has no adaptive icon yet.

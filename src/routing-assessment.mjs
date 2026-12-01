@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isAntigravityACP } from './antigravity.mjs';
+import { isAntigravityACP, antigravityProbeTimeout } from './antigravity.mjs';
 import { processStart } from './mutation-lock.mjs';
 import { quotaKey, usualWindowSpend } from './usage-watch.mjs';
 import { googleProfileRoot } from './account-environment.mjs';
@@ -123,20 +123,33 @@ export class RoutingDispatcher {
     this.references = new RoutingReferences();
   }
 
+  // Antigravity spawns a runtime per metadata/usage check (~5–12s on macOS, longer on Windows); give it enough room to
+  // finish in the background instead of timing out at 10s, while still honoring short test-configured probeLimitMs values.
+  probeLimitFor(provider, bin) {
+    if (provider === 'gemini' && isAntigravityACP(bin) && this.probeLimitMs >= 10000) {
+      return Math.max(this.probeLimitMs, antigravityProbeTimeout());
+    }
+    return this.probeLimitMs;
+  }
+
   // One account's sign-in, plan usage and models, with one check at a time. The reading outlives the Send that asked for it.
   // Readings are kept per account (#186): the existing account's under the agent's name, as before.
   probe(provider, accountId = this.broker.accounts.defaultId(provider)) {
     const key = quotaKey(provider, accountId);
     if (this.probes.has(key)) return this.probes.get(key);
     const broker = this.broker, options = broker.usageOptions(provider, accountId), known = this.readings.get(key), revision = options.account?.revision ?? 1;
-    const models = Promise.resolve(broker.handoff.modelRows(provider, this.probeLimitMs, options.account)).catch(error => { if (known?.models?.length) return known.models; throw error; });
+    const limit = this.probeLimitFor(provider, options.bin);
+    const models = Promise.resolve(broker.handoff.modelRows(provider, limit, options.account)).catch(error => { if (known?.models?.length) return known.models; throw error; });
     const work = timeout(Promise.all([
       Promise.resolve(broker.handoff.account(provider, { ...options, workspace: broker.workspace })).catch(error => ({ installed: true, authenticated: true, billingSource: 'unknown', error: error?.message })),
       Promise.resolve(broker.checks.usage(provider, options)).catch(error => ({ available: false, reason: error?.message || 'Usage could not be read.' })),
       models
-    ]), this.probeLimitMs)
+    ]), limit)
       .then(([account, usage, rows]) => {
-        this.readings.set(key, { at: Date.now(), bin: options.bin, account, usage, models: rows, accountId: options.account?.accountId || 'existing', revision });
+        // listModels returns [] with source:'unavailable' instead of throwing on transient Antigravity timeouts/network
+        // errors; keep the last known models rather than wiping them unless the account is actually signed out.
+        const resolvedModels = rows.length || account?.authenticated === false || (!account?.error && !account?.errorCategory) ? rows : (known?.models || rows);
+        this.readings.set(key, { at: Date.now(), bin: options.bin, account, usage, models: resolvedModels, accountId: options.account?.accountId || 'existing', revision });
       })
       .catch(error => {
         const isTimeout = /timed? out/i.test(error?.message || '');
@@ -215,7 +228,8 @@ export class RoutingDispatcher {
     const keepsSession = () => !current || !providers.includes(current) || rows.some(row => row.provider === current && Date.now() - row.readAt < READING_LIFETIME_MS);
     if (!routed.error && routed.quota.state === 'ok' && keepsSession()) return rows;
 
-    const deadline = Date.now() + this.probeLimitMs, remaining = new Set(probePromises);
+    const waitLimit = Math.max(this.probeLimitMs, ...providers.map(provider => this.probeLimitFor(provider, this.broker.usageOptions(provider).bin)));
+    const deadline = Date.now() + waitLimit, remaining = new Set(probePromises);
     for (const p of probePromises) p.then(() => remaining.delete(p), () => remaining.delete(p));
     while (remaining.size > 0 && Date.now() < deadline) {
       if (run?.stopped) throw fail('Routing assessment stopped. Your draft is saved.');
@@ -417,7 +431,8 @@ export class RoutingDispatcher {
 
       // Recheck or join remaining in-flight probes before rejecting stale plan usage
       if ((choice.error || choice.quota?.state === 'stale') && this.probes.size > 0) {
-        const deadline = Date.now() + this.probeLimitMs;
+        const waitLimit = Math.max(this.probeLimitMs, ...broker.availableProviders().map(provider => this.probeLimitFor(provider, broker.usageOptions(provider).bin)));
+        const deadline = Date.now() + waitLimit;
         while (this.probes.size > 0 && Date.now() < deadline) {
           if (run.stopped) throw fail('Routing assessment stopped. Your draft is saved.');
           await Promise.race([

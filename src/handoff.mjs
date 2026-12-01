@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { assessQuota } from './task-budget.mjs';
 import { continuationRequest } from './context.mjs';
+import { isAntigravityACP, antigravityProbeTimeout } from './antigravity.mjs';
 import { accountStatus, listModels, providerUsage } from './providers.mjs';
 import { usualWindowSpend } from './usage-watch.mjs';
 import '../public/routing.js';
@@ -133,9 +134,11 @@ export class HandoffMonitor {
     return mode && FLOW_HANDOFF[mode] ? { threshold: FLOW_HANDOFF[mode], automatic: true, mode } : this.preferences();
   }
   async modelRows(provider, limitMs = 5000, account = null) {
+    const options = this.broker.usageOptions(provider, account);
+    const effectiveLimit = provider === 'gemini' && isAntigravityACP(options.bin) && limitMs >= 5000 ? Math.max(limitMs, antigravityProbeTimeout()) : limitMs;
     let timer;
     try {
-      const result = await Promise.race([this.models(provider, this.broker.usageOptions(provider, account)), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Model lookup timed out.')), limitMs); timer.unref?.(); })]);
+      const result = await Promise.race([this.models(provider, options), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Model lookup timed out.')), effectiveLimit); timer.unref?.(); })]);
       const rows = result?.models || result?.data || result || [];
       return Array.isArray(rows) ? rows : [];
     } finally { clearTimeout(timer); }

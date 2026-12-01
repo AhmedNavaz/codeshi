@@ -8,7 +8,7 @@
   const project = () => api.getState().projectId;
   const normal = () => !['flow', 'plan'].includes(window.relayFlow?.view?.());
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
-  let serial = 0, dragged = null, dragging = null, rendering = false;
+  let serial = 0, dragged = null, dragging = null, rendering = false, renaming = null;
   function workspace(id = project()) {
     if (!workspaces.has(id)) {
       const old = saved[id] || {};
@@ -64,7 +64,10 @@
         entry.besideButton?.setAttribute('aria-label', `Open ${entry.title} beside chat`);
         entry.closeButton?.setAttribute('aria-label', `Close ${entry.title}`);
       }
-      for (const key of ws.order) list.append(ws.entries.get(key).row);
+      // Rows move only when they are out of order: moving a row takes focus from a tab name being typed in it, and
+      // output arriving in another tab renders the strip several times a second.
+      const rows = ws.order.map(key => ws.entries.get(key).row), shown = [...list.children].slice(-rows.length);
+      if (rows.length !== shown.length || rows.some((row, index) => row !== shown[index])) list.append(...rows);
       $('main-tab-new').disabled = !id;
     } finally { rendering = false; }
     window.dispatchEvent(new CustomEvent('relay-tabs'));
@@ -110,9 +113,10 @@
     const input = node('input', 'main-tab-name'); input.value = entry.title; input.maxLength = 60; input.setAttribute('aria-label', 'Tab name');
     entry.label.hidden = true; entry.button.append(input); input.focus(); input.select?.();
     let done = false;
-    const finish = save => { if (done) return; done = true; const title = input.value.trim(); input.remove(); entry.label.hidden = false; if (save && title) { entry.customTitle = title; entry.title = title; call(entry.onRename, title); persist(entry.projectId); } render(); };
+    renaming = input;
+    const finish = save => { if (done) return; done = true; if (renaming === input) renaming = null; const title = input.value.trim(); input.remove(); entry.label.hidden = false; if (save && title) { entry.customTitle = title; entry.title = title; call(entry.onRename, title); persist(entry.projectId); } render(); };
     input.addEventListener('click', e => e.stopPropagation());
-    input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); finish(e.key === 'Enter'); } });
+    input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); finish(e.key === 'Enter'); entry.button.focus(); } });
     input.addEventListener('blur', () => finish(true));
   }
   function move(id, before) {
@@ -156,6 +160,21 @@
     }
     persist(spec.projectId); render(); return entry;
   }
+  // A remembered tab started again under a new id takes the remembered tab's place in the strip and its name, now
+  // and after the next restart.
+  function adopt(oldId, newId, projectId = project()) {
+    const ws = workspace(projectId), old = ws.entries.get(oldId), entry = ws.entries.get(newId);
+    if (!old || oldId === newId) return;
+    if (!entry) { remove(oldId, { projectId }); return; }
+    if (old.customTitle) { entry.customTitle = old.customTitle; entry.title = old.customTitle; call(entry.onRename, old.customTitle); }
+    ws.order = ws.order.filter(key => key !== newId); ws.order.splice(ws.order.indexOf(oldId), 0, newId);
+    ws.savedOrder = ws.savedOrder.map(key => key === oldId ? newId : key);
+    const remembered = saved[projectId]?.tabs?.find(tab => tab.id === oldId);
+    if (remembered) remembered.id = newId;
+    if (ws.active === oldId) ws.active = newId;
+    if (ws.beside === oldId) ws.beside = newId;
+    remove(oldId, { projectId });
+  }
   function notify(id, projectId = project()) { const entry = workspace(projectId).entries.get(id); if (entry && !isVisible(id, projectId)) { entry.unread = true; render(); } }
   $('main-tab-chat').addEventListener('click', () => select('chat'));
   $('main-tab-new').addEventListener('click', () => window.relayTerminal?.new?.());
@@ -185,6 +204,6 @@
   let lastProject;
   window.addEventListener('relay-state', () => { if (lastProject === project()) return; lastProject = project(); render(); const ws = workspace(); call(ws.entries.get(ws.active === 'chat' ? ws.beside : ws.active)?.onSelect); });
   window.addEventListener('relay-flow', render);
-  window.relayTabs = { upsert, select, remove, close, openBeside, notify, isVisible, isActive: (id, scope = project()) => scope === project() && workspace(scope).active === id, active: () => workspace().focused || workspace().active, showChat: () => select('chat'), getSaved: (id, kind) => (Array.isArray(saved[id]?.tabs) ? saved[id].tabs : []).filter(t => !kind || t.kind === kind).map(t => ({ ...t })), render };
+  window.relayTabs = { upsert, select, remove, close, openBeside, notify, isVisible, adopt, renaming: () => Boolean(renaming?.isConnected), isActive: (id, scope = project()) => scope === project() && workspace(scope).active === id, active: () => workspace().focused || workspace().active, showChat: () => select('chat'), getSaved: (id, kind) => (Array.isArray(saved[id]?.tabs) ? saved[id].tabs : []).filter(t => !kind || t.kind === kind).map(t => ({ ...t })), render };
   render();
 })();

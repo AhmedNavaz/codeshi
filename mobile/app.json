@@ -2,16 +2,24 @@
   "expo": {
     "name": "Codeshi",
     "slug": "codeshi",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "codeshi",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#fbf8f3",
     "ios": {
-      "bundleIdentifier": "dev.codeshi.app",
+      "bundleIdentifier": "com.codeshi.remote",
+      "buildNumber": "2",
+      "appleTeamId": "2W983VKWJH",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "icon": "./assets/codeshi.icon",
-      "supportsTablet": true
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Codeshi connects straight to your computer when both are on the same Wi-Fi, which is faster than the internet relay. It also opens your dev site over this Wi-Fi when you choose Live on this Wi-Fi."
+      }
     },
     "android": {
       "package": "dev.codeshi.app",
@@ -19,6 +27,41 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-widgets",
+        {
+          "groupIdentifier": "group.com.codeshi.remote",
+          "enablePushNotifications": true,
+          "frequentUpdates": true,
+          "widgets": [
+            {
+              "name": "CodeshiOverview",
+              "displayName": "Codeshi overview",
+              "description": "See how many workspaces are working and need your attention.",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "systemLarge",
+                  "accessoryCircular",
+                  "accessoryRectangular",
+                  "accessoryInline"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#c84b31",
+          "defaultChannel": "codeshi-attention",
+          "enableRemoteNotifications": true,
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      "./plugins/withNotificationService",
       [
         "expo-splash-screen",
         {

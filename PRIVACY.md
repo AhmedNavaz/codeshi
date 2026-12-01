@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated: November 30, 2026_
+_Last updated: December 1, 2026_
 
 This policy covers the Codeshi desktop app, the Codeshi app for iPhone, the phone page at remote.codeshi.dev, and the
 website codeshi.dev.
@@ -34,6 +34,11 @@ Remote access lets your phone talk to Codeshi on your computer when you're away 
   [Google's privacy policy](https://policies.google.com/privacy). Messages are replaced as new ones arrive, and a
   room is deleted when you disconnect. After a crash or a network outage, encrypted leftovers can remain until that
   computer turns remote access on again or they are cleaned up.
+- **On the same network.** When your phone and computer are on the same Wi-Fi, or the same Tailscale network, the
+  iPhone app sends its requests straight to your computer instead of through the relay, encrypted with the same key.
+  Your computer tells the app its local address inside an encrypted message, and while remote access is on it answers
+  on your local network only, and only requests made with that key. Nothing goes to Google that way. iOS asks for Local
+  Network access the first time.
 - **On your iPhone.** The app keeps its connection key and a device ID in the iPhone's Keychain, on that device only.
   **Disconnect this app** in Settings removes them.
 - **Face ID.** When you pair, the app makes a signing key that only Face ID or your passcode can unlock, kept in the
@@ -44,6 +49,16 @@ Remote access lets your phone talk to Codeshi on your computer when you're away 
 - **Notifications.** The phone page can show lock-screen notifications sent by your computer with Web Push. They are
   encrypted for your phone, and your browser's push service (Apple, Google or Mozilla) delivers them. The iPhone app
   doesn't use push notifications yet.
+- **Preview and GitHub.** These pages show what your computer sees, and add no Codeshi server:
+  - Pictures of your dev site or a simulator are encrypted like everything else and pass through the relay.
+  - **Live on this Wi-Fi** opens your dev site straight from your computer over your own network, or your Tailscale
+    network, with a key only your phone gets. On that network it travels as plain HTTP, as your dev server's own
+    address would. iOS asks for Local Network access the first time.
+  - **Live video** goes straight between your phone and your computer, encrypted by WebRTC. To find each other, both ask
+    a public STUN server, run by Google or Cloudflare, for their public IP address; those servers see your IP addresses,
+    under their own privacy policies, but no video or content.
+  - The GitHub page is read by your computer with your own `gh` sign-in, as any `gh` command would, under
+    [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 - **The demo.** **Try the demo** shows sample workspaces made up on your phone. Nothing in it is sent anywhere.
 - **No analytics or advertising.** The app has no analytics or crash-reporting libraries and no advertising
   identifier. If you choose in iOS Settings to share crash reports with app developers, Apple sends them to us as Apple

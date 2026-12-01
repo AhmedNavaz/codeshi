@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
+import { ConnectionBanner } from '@/components/screen';
 import { AgentMark, Button, Card, Empty, Icon, IconTile, Orb, Pill, Section, StatTile } from '@/components/ui';
 import { api } from '@/relay/connection';
 import { L } from '@/relay/logic';
@@ -88,7 +89,7 @@ export default function Home() {
   const computer = useLoad<Computer>(() => api('/api/computer'), 'computer', { live: false });
   const activity = useLoad(() => api('/api/activity'), 'activity-today', { live: false });
   const running = (projects || []).filter(item => item.runningConversationId);
-  const live = useLoad<Live[]>(() => liveRuns(projects || []), `live:${running.map(item => `${item.id}:${item.runningConversationId}`).join(',')}`);
+  const live = useLoad<Live[]>(() => liveRuns(projects || []), `live:${running.map(item => `${item.id}:${item.runningConversationId}`).join(',')}`, { every: 5000 });
   // The computer and today's numbers every half minute while Home is open.
   useFocusEffect(useCallback(() => { const timer = setInterval(() => { computer.refresh(); activity.refresh(); }, 30000); return () => clearInterval(timer); }, [computer.refresh, activity.refresh]));
   const known: Need[] = (needs || []).filter(item => NEED_WORDS[item.kind]);
@@ -112,6 +113,7 @@ export default function Home() {
         <Text style={[styles.title, { color: colors.textStrong }]}>Control room</Text>
       </View>
 
+      {relay.demo ? <ConnectionBanner /> : null}
       <Card tone={online ? 'success' : 'danger'} style={styles.computer}>
         <View style={styles.computerHead}>
           <IconTile name={c?.platform === 'darwin' ? 'laptopcomputer' : 'desktopcomputer'} tint={online ? 'success' : 'danger'} size={42} />

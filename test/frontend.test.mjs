@@ -8591,6 +8591,66 @@ test('the Plan drawer’s Test command field does not assume an npm project (#17
   assert.equal(field.value, '', 'Leaving it empty still falls back to the command marked in Run.');
 });
 
+test('a Plan card built on a contract or schema that changed says so, names the card that changed it and offers Check again (#89)', async () => {
+  const ui = await browser({ boardUI: true, wide: true }), posted = [];
+  const ids = { contract: 'c0000000-0000-4000-8000-000000000001', schema: 'c0000000-0000-4000-8000-000000000002', ui: 'c0000000-0000-4000-8000-000000000003', api: 'c0000000-0000-4000-8000-000000000004', merged: 'c0000000-0000-4000-8000-000000000005', fresh: 'c0000000-0000-4000-8000-000000000006', kept: 'c0000000-0000-4000-8000-000000000007', copy: 'c0000000-0000-4000-8000-000000000008' };
+  const card = (id, title, column, extra = {}) => ({ id, title, column, notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId: 'app', dependsOn: [], checks: [], revision: 1, order: 1, attempts: [], ...extra });
+  const passed = { result: { status: 'complete', summary: 'Built it.', files: 2, tests: 'passed' } };
+  const board = { revision: 1, access: { mode: 'edit', approvalPolicy: 'ask' }, folders: [{ id: 'app', name: 'App' }], limits: {}, cards: [
+    card(ids.contract, 'Agree the promo API', 'review', { role: 'backend', artifact: 'contract', revision: 2, ...passed, taskState: { id: 't1', status: 'complete', tests: 'passed', provider: 'codex' } }),
+    card(ids.schema, 'Add the promo table', 'done', { role: 'database', artifact: 'schema', ...passed, taskState: { id: 't2', status: 'complete', tests: 'passed', provider: 'codex' } }),
+    card(ids.ui, 'Build the promo field', 'review', { role: 'frontend', dependsOn: [ids.contract], ...passed, needsRecheck: true, invalidatedBy: { cardId: ids.contract, kind: 'contract', revision: '2' }, taskState: { id: 't3', status: 'complete', tests: 'passed', provider: 'codex' } }),
+    card(ids.api, 'Serve promo codes', 'done', { role: 'backend', dependsOn: [ids.schema], ...passed, needsRecheck: true, invalidatedBy: { cardId: ids.schema, kind: 'schema', revision: 'r2' }, taskState: { id: 't4', status: 'complete', tests: 'passed', provider: 'codex' } }),
+    card(ids.merged, 'Store redemptions', 'done', { role: 'backend', dependsOn: [ids.schema], result: { ...passed.result, status: 'integrated' }, needsRecheck: true, invalidatedBy: { cardId: ids.schema, kind: 'schema', revision: 'r2' }, taskState: { id: 't5', status: 'integrated', provider: 'codex' } }),
+    card(ids.fresh, 'Show the discount', 'done', { role: 'frontend', dependsOn: [ids.contract], ...passed, taskState: { id: 't6', status: 'complete', tests: 'passed', provider: 'codex' } }),
+    card(ids.kept, 'Log redemptions', 'done', { role: 'backend', dependsOn: [ids.schema], ...passed, needsRecheck: true, invalidatedBy: { cardId: ids.schema, kind: 'schema', revision: 'r2' }, taskState: { id: 't7', status: 'kept', provider: 'codex' } }),
+    card(ids.copy, 'Validate the code', 'review', { role: 'backend', dependsOn: [ids.contract], ...passed, needsRecheck: true, invalidatedBy: { cardId: ids.contract, kind: 'contract', revision: '2' }, taskState: { id: 't8', status: 'complete', tests: 'passed', hasWorktree: true, copyFiles: 3, provider: 'codex' } }),
+  ] };
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/board') return response(board);
+    if (request.path.startsWith('/api/board/')) { posted.push(request.path); return response({ board, card: board.cards[0] }); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('open-plan').click(); await flush();
+  const face = id => ui.$('board-columns').querySelectorAll('.board-card').find(item => item.dataset.card === id);
+  const badge = id => face(id).querySelector('.board-card-state');
+  // The mark replaces Tests passed in Review and shows on an accepted card, in the attention tone; a card without it is unchanged.
+  for (const id of [ids.ui, ids.api, ids.merged, ids.kept]) { assert.equal(badge(id)?.textContent, 'Needs another check'); assert.equal(badge(id).dataset.tone, 'attention'); }
+  assert.equal(badge(ids.fresh), null, 'An accepted card that nothing changed under has no status in Columns.');
+  assert.equal(badge(ids.copy)?.textContent, 'Merge first', 'Changes still in its own copy are merged first.');
+  assert.notEqual(badge(ids.contract)?.textContent, 'Needs another check', 'The card that changed isn’t marked itself.');
+  const drawer = () => ui.$('board-drawer-body'), action = text => [...(ui.$('board-drawer-actions')?.querySelectorAll('button') || []), ...drawer().querySelectorAll('button')].find(item => item.textContent === text);
+  const note = () => drawer().querySelector('.board-recheck')?.textContent || '';
+  // In Review: names the contract card, and Check again is offered though its tests had passed.
+  face(ids.ui).click(); await flush();
+  assert.equal(note(), '“Agree the promo API” changed its contract after this card was built on it. Check it again: its tests passing clears this. Or send it back to run it again.');
+  action('Check again').click(); await flush();
+  assert.equal(posted.at(-1), `/api/board/cards/${ids.ui}/recheck`);
+  // Accepted, and finished in place: checked again where it is, without reopening it.
+  face(ids.api).click(); await flush();
+  assert.equal(note(), '“Add the promo table” changed its schema after this card was built on it. Check it again: its tests passing clears this. Or reopen it and run it again.');
+  assert.ok(action('Reopen'));
+  action('Check again').click(); await flush();
+  assert.equal(posted.at(-1), `/api/board/cards/${ids.api}/recheck`);
+  // Merged from its own copy: its changes are in the folder, so it is checked there too.
+  face(ids.merged).click(); await flush();
+  assert.match(note(), /Check it again: its tests passing clears this\. Or reopen it and run it again\.$/);
+  action('Check again').click(); await flush();
+  assert.equal(posted.at(-1), `/api/board/cards/${ids.merged}/recheck`);
+  // Kept as a branch: its changes aren't in the folder, so it says to run it again.
+  face(ids.kept).click(); await flush();
+  assert.equal(note(), '“Add the promo table” changed its schema after this card was built on it. Reopen it and run it again on the new schema.');
+  assert.equal(action('Check again'), undefined);
+  // Still in its own copy: it is merged first, then checked.
+  face(ids.copy).click(); await flush();
+  assert.equal(note(), '“Agree the promo API” changed its contract after this card was built on it. Review and merge it first, then check it again.');
+  assert.equal(action('Check again'), undefined); assert.ok(action('Review and merge'));
+  // An accepted card with nothing changed under it offers no Check again.
+  face(ids.fresh).click(); await flush();
+  assert.equal(note(), ''); assert.equal(action('Check again'), undefined);
+});
+
 test('the board shows a workspace’s cards in five columns, runs exactly the cards chosen and leaves accepting to you (#132)', async () => {
   const ui = await browser({ boardUI: true, wide: true }), posted = [];
   const card = (id, title, column, extra = {}) => ({ id, title, column, notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: 1, attempts: [], ...extra });
@@ -10968,6 +11028,75 @@ test('sidebar switch navigates Workspaces, Run and Git; Git opens diffs as tabs;
   ui.$('sidebar-switch').dispatchEvent(new UIEvent('keydown', { key: 'Home' }));
   assert.equal(ui.window.relaySidebar.active(), 'workspaces');
   assert.equal(ui.$('sidebar-workspaces').hidden, false);
+});
+
+test('a remembered shell started again keeps its place and name, a tab name being typed survives output in other tabs and a double-click on a shell, and a notice shows over any tab (#193)', async () => {
+  const savedTabs = { 'project-two': { tabs: [
+    { id: 'terminal:old-1', title: 'API', customTitle: 'API server', kind: 'terminal', restore: { panes: [{ folderId: 'api' }], split: null } },
+    { id: 'command:test', title: 'test', kind: 'command', restore: { commandId: 'test' } },
+  ], active: 'chat', beside: null, ratio: 50 } };
+  const ui = await browser({ moreProjects: true, tabsUI: true, commandsUI: true, terminalUI: true, stored: { 'throughline:work-tabs:v1': JSON.stringify(savedTabs) } });
+  const sessions = [];
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/terminal') return response({ sessions: clone(sessions), shell: 'zsh' });
+    if (request.path === '/api/terminal/start') {
+      const value = { id: 'spawned-1', projectId: request.projectId, folderId: 'api', folderName: 'API', cwd: '/workspace/other/api', shell: '/bin/zsh', status: 'running', exitCode: null, signal: null, error: null, startedAt: new Date().toISOString(), endedAt: null, cols: 80, rows: 24, tabId: 'spawned-1', pane: 0, split: null, order: 1 };
+      sessions.push(value);
+      return response(value, 201);
+    }
+    if (request.path === '/api/commands') return response({ commands: [{ id: 'test', name: 'test', folderId: 'api', directory: '', command: 'npm test', test: true }], sessions: {} });
+    return next();
+  });
+  await ui.switchProject('project-two');
+  await flush(); await flush();
+  const rows = () => ui.$('main-tool-tabs').querySelectorAll('.work-tab').filter(row => !row.hidden);
+  const labels = () => rows().map(row => row.querySelector('.main-tab-label').textContent);
+  assert.deepEqual(rows().map(row => row.dataset.tabId), ['terminal:old-1', 'command:test']);
+
+  // Start again replaces the remembered shell's tab where it was, with its name, also in what is remembered.
+  rows()[0].querySelector('.main-tab').click(); await flush();
+  ui.$('tab-primary').querySelectorAll('button').find(button => button.textContent === 'Start again').click();
+  await flush(); await flush();
+  assert.deepEqual(rows().map(row => row.dataset.tabId), ['terminal:spawned-1', 'command:test']);
+  assert.deepEqual(labels(), ['API server', 'test']);
+  const remembered = JSON.parse(ui.storage.get('throughline:work-tabs:v1'))['project-two'].tabs;
+  assert.deepEqual(remembered.map(tab => [tab.id, tab.customTitle || tab.title]), [['terminal:spawned-1', 'API server'], ['command:test', 'test']]);
+
+  // Output in a tab behind Chat renders the strip, which leaves rows in place, so a tab name being typed keeps focus.
+  ui.$('main-tab-chat').click(); await flush();
+  const strip = ui.$('main-tool-tabs'), append = strip.append.bind(strip);
+  let moves = 0; strip.append = (...nodes) => { moves++; return append(...nodes); };
+  const testButton = rows()[1].querySelector('.main-tab');
+  testButton.dispatchEvent(new UIEvent('keydown', { key: 'F2' }));
+  const name = testButton.querySelector('.main-tab-name');
+  ui.eventSources.find(source => source.url.includes('id=spawned-1')).dispatchEvent(new UIEvent('data', { data: JSON.stringify({ data: 'GET / 200\r\n' }) }));
+  assert.equal(rows()[0].classList.contains('tab-unread'), true, 'The output marked the shell tab, so the strip rendered.');
+  assert.equal(moves, 0, 'Rows already in order are not moved.');
+  assert.equal(ui.document.activeElement, name, 'The name being typed keeps focus.');
+  name.value = 'Unit tests';
+  name.dispatchEvent(new UIEvent('keydown', { key: 'Enter' }));
+  assert.deepEqual(labels(), ['API server', 'Unit tests']);
+  assert.equal(ui.document.activeElement, testButton, 'Enter returns focus to the tab.');
+  strip.append = append;
+
+  // A double-click selects a shell tab and then opens its name; the shell doesn't take focus from the name.
+  const shellButton = rows()[0].querySelector('.main-tab'), term = ui.terminals.at(-1);
+  shellButton.click(); await flush();
+  const focusedBefore = term.focused;
+  assert(focusedBefore > 0, 'Selecting a shell tab focuses the shell.');
+  shellButton.dispatchEvent(new UIEvent('dblclick'));
+  const shellName = shellButton.querySelector('.main-tab-name');
+  ui.window.relayTabs.select('terminal:spawned-1'); await flush();
+  assert.equal(term.focused, focusedBefore, 'The shell waits while its tab is being renamed.');
+  assert.equal(ui.document.activeElement, shellName);
+  shellName.dispatchEvent(new UIEvent('keydown', { key: 'Escape' }));
+  assert.deepEqual(labels(), ['API server', 'Unit tests'], 'Escape keeps the name.');
+
+  // With the shell in front, the chat is hidden, and a notice still shows.
+  ui.window.relayUI.showNotice('Project files are busy.');
+  assert.equal(ui.$('chat-stage').hidden, true);
+  for (let node = ui.$('notice'); node && node !== ui.document.body; node = node.parentNode) assert.ok(!node.hidden, `The notice is not inside hidden ${node.id || node.className}.`);
+  assert.equal(ui.$('notice-text').textContent, 'Project files are busy.');
 });
 
 

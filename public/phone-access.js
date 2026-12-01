@@ -98,7 +98,7 @@
   function drawRemote(state, rows, revealInvite) {
     if (!state?.configured) { kit.note(target, state?.error || t('Remote access is not configured in this build. Same Wi-Fi pairing is available.')); return; }
     const manage = input => action({ ...input, connection: 'remote' });
-    kit.row(rows, { label: state.enabled ? t('Remote access is on') : t('Remote access is off'), description: t('Works over mobile data or another Wi-Fi network. Firebase carries encrypted messages between the paired phone and computer. Paired browsers stay allowed for up to a week and across Codeshi restarts until you turn this off or remove them.'), control: kit.button(state.enabled ? t('Turn off remote access') : t('Enable remote access'), () => manage({ action: state.enabled ? 'stop' : 'start' }), state.enabled ? '' : 'primary') });
+    kit.row(rows, { label: state.enabled ? t('Remote access is on') : t('Remote access is off'), description: t('Works over mobile data or another Wi-Fi network. Firebase carries encrypted messages between the paired phone and computer. On the same network, the Codeshi app connects to this computer directly instead, encrypted the same way. Paired browsers stay allowed for up to a week and across Codeshi restarts until you turn this off or remove them.'), control: kit.button(state.enabled ? t('Turn off remote access') : t('Enable remote access'), () => manage({ action: state.enabled ? 'stop' : 'start' }), state.enabled ? '' : 'primary') });
     if (state.error) kit.note(target, state.error);
     if (!state.enabled) return;
     if (state.invite) {

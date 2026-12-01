@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { GeminiClient } from './acp-client.mjs';
 import { acpApprovalRequest, acpToolItem, allowedWrites, writeKey } from './acp-tools.mjs';
-import { isAntigravityACP, antigravityInvocation, antigravityRelay, antigravitySessionParams, configureAntigravitySession, antigravityAccount, antigravityQuestion, verifyAntigravity, removeRuntimeSkill, antigravityInitializeTimeout } from './antigravity.mjs';
+import { isAntigravityACP, antigravityInvocation, antigravityRelay, antigravitySessionParams, configureAntigravitySession, antigravityAccount, antigravityQuestion, verifyAntigravity, removeRuntimeSkill, antigravityInitializeTimeout, antigravityToolTermination, antigravityExecutionError } from './antigravity.mjs';
 import { probeCli } from './cli-probe.mjs';
 import { withBinaryPath } from './resolve-binary.mjs';
 import { readWorkspaceFile, writeWorkspaceFile } from './workspace-files.mjs';
@@ -80,7 +80,7 @@ export async function runGemini(config, { event, approval, refusal = () => null,
   let client;
   try { client = clientFactory({ bin: config.bin, cwd: config.workspace, ...options }); }
   catch (error) { options.cleanup(); throw error; }
-  let sessionId, response = '', segment = 0, steering = false, denied = false, deniedReason = '', asking = 0, loading = false;
+  let sessionId, response = '', segment = 0, steering = false, denied = false, deniedReason = '', asking = 0, loading = false, terminated = null;
   const tools = new Map(), approvedWrites = new Set();
   const timer = setInterval(() => { if (cancelled()) { if (sessionId) client.send({ method: 'session/cancel', params: { sessionId } }); client.close(); } }, 100);
   // Text before a tool is finished: what comes after it is a new message, below the tool, not more of the same one.
@@ -135,12 +135,18 @@ export async function runGemini(config, { event, approval, refusal = () => null,
       const update = p.update || {};
       // Text after the prompt was stopped for a note is the runtime's notice that it was cancelled, not a reply.
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && !steering) { response += update.content.text; event({ type: 'relay.delta', id: segment ? `response-${segment}` : 'response', text: update.content.text }); }
-      if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) event({ type: 'relay.plan', steps: update.entries.map(entry => ({ text: entry.content, status: entry.status === 'completed' ? 'done' : entry.status === 'in_progress' ? 'active' : 'pending' })) });
-      if (update.sessionUpdate === 'agent_thought_chunk') event({ type: 'relay.progress', phase: 'reasoning' });
+      if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) { terminated = null; event({ type: 'relay.plan', steps: update.entries.map(entry => ({ text: entry.content, status: entry.status === 'completed' ? 'done' : entry.status === 'in_progress' ? 'active' : 'pending' })) }); }
+      if (update.sessionUpdate === 'agent_thought_chunk') { terminated = null; event({ type: 'relay.progress', phase: 'reasoning' }); }
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+        const seen = tools.has(update.toolCallId);
         const tool = { ...tools.get(update.toolCallId), ...update };
+        if (antigravity) {
+          const hit = update.sessionUpdate === 'tool_call_update' ? antigravityToolTermination(tool) : null;
+          if (hit) terminated = hit;
+          else terminated = null;
+        }
         // A command that outlasts its wait moves to the background, and the agent speaks again when it ends, with no new tool between.
-        if (!tools.has(update.toolCallId) || tool.kind === 'execute' && ['completed', 'failed'].includes(tool.status)) finishText();
+        if (!seen || tool.kind === 'execute' && ['completed', 'failed'].includes(tool.status)) finishText();
         tools.set(tool.toolCallId, tool);
         event({ type: ['completed', 'failed'].includes(tool.status) ? 'item.completed' : 'item.started', item: acpToolItem(tool) });
         syncSilence();
@@ -171,12 +177,12 @@ export async function runGemini(config, { event, approval, refusal = () => null,
       session = await client.request('session/new', params, 60000); sessionId = session.sessionId;
       if (typeof sessionId !== 'string' || !sessionId) throw new Error('Invalid Gemini ACP session.');
     }
-    // Only a session the runtime can continue is worth remembering.
-    if (resume) event({ type: 'thread.started', thread_id: sessionId });
     if (antigravity) await configureAntigravitySession(client, session, config);
     if (!antigravity && config.model && session.models?.currentModelId !== config.model) throw new Error('Gemini did not select the requested model. No prompt was sent.');
     const images = config.images || [];
     if (images.length && !initialized.agentCapabilities?.promptCapabilities?.image) throw new Error('This Gemini CLI does not support image attachments.');
+    // Only a session the runtime can continue is worth remembering, and only once it is configured to prompt.
+    if (resume) event({ type: 'thread.started', thread_id: sessionId });
     metadata({ effectiveModel: antigravity ? session.configOptions?.find(option => option.id === 'model')?.currentValue || config.model || 'Provider default' : session.models?.currentModelId || config.model || 'Provider default', effectiveEffort: antigravity ? session.configOptions?.find(option => ['thinking_level', 'thought_level'].includes(option.id))?.currentValue || null : null, transport: 'acp', account: antigravity ? antigravityAccount(session) : { authenticated: true, authMode: 'native-cli', billingSource: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY ? 'api' : 'unknown' } });
     event({ type: 'relay.progress', phase: 'working' });
     if (cancelled()) throw new Error('Gemini run cancelled.');
@@ -187,6 +193,7 @@ export async function runGemini(config, { event, approval, refusal = () => null,
     let prompt = [{ type: 'text', text: config.prompt }, ...images.map(image => ({ type: 'image', mimeType: image.mime, data: image.data }))], result;
     const turns = [];
     while (true) {
+      terminated = null;
       result = await client.request('session/prompt', { sessionId, prompt }, promptSilence, { silence: true });
       steering = false; turns.push(result.usage);
       if (!notes.length || cancelled()) break;
@@ -197,6 +204,10 @@ export async function runGemini(config, { event, approval, refusal = () => null,
     const usage = promptUsage(turns); if (usage) metadata({ usage });
     if (result.stopReason !== 'end_turn' || cancelled()) throw new Error('Gemini turn did not complete: ' + (result.stopReason || 'unknown'));
     if (denied) throw new Error('Gemini requested an action that was denied or unsupported. Some work may be incomplete.' + (deniedReason ? ' ' + deniedReason : ''));
+    if (antigravity) {
+      const failure = antigravityExecutionError(terminated, response);
+      if (failure) throw failure;
+    }
     finishText();
     event({ type: 'turn.completed' });
   } finally { steerable(null); clearInterval(timer); client.close(); options.cleanup(); removeSkill(); }

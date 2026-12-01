@@ -56,7 +56,7 @@ test('a hung shutdown step in the server times out so commands, terminals and wo
   assert.equal(hung?.error, 'timed out');
   assert.deepEqual(steps.map(step => step.name), [
     'remote access', 'move', 'watch-along', 'reviews', 'project review',
-    'commands', 'terminals', 'voice', 'workspaces', 'activity', 'connections',
+    'commands', 'terminals', 'previews', 'voice', 'workspaces', 'activity', 'connections',
   ]);
   assert.match(lines[0], /project review \d+ ms \(timed out\)/);
 });

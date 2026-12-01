@@ -1,6 +1,6 @@
 {
   "name": "codeshi",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Claude Code, Codex, Gemini and local models in one conversation. Switch agents mid-task, keep going when one hits its limit, and use the plans you already pay for.",
   "keywords": [
     "claude-code",

@@ -37,12 +37,14 @@ import { contextLimit } from './context-rollover.mjs';
 import { createPhoneAccess } from './phone-access.mjs';
 import { createRemotePhoneAccess } from './phone-remote.mjs';
 import { createWebPush } from './web-push.mjs';
+import { createNativePush } from './native-push.mjs';
 import { phoneConversation } from './phone-conversation.mjs';
 import { chooseTip, dismissTip, markShown } from './suggestions.mjs';
 import { catalog, chooseLanguage, languages, localesDir as defaultLocales, textFor } from './i18n.mjs';
 import { shareableReport, sharePost } from './smart-results.mjs';
 import { activityPatch, createActivity, noteActivity } from './activity.mjs';
 import { computerStatus } from './computer-status.mjs';
+import { createPreviewRoutes } from './phone-preview.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets = { '/project-commands.js': ['project-commands.js', 'text/javascript; charset=utf-8'], '/project-commands.css': ['project-commands.css', 'text/css; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/desktop-controls.js': ['desktop-controls.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'], '/files.js': ['files.js', 'text/javascript; charset=utf-8'], '/files.css': ['files.css', 'text/css; charset=utf-8'], '/onboarding.css': ['onboarding.css', 'text/css; charset=utf-8'],
@@ -151,6 +153,8 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const commandRoutes = createCommandRoutes({ registry, body, json });
   const projectReviewRoutes = createProjectReviewRoutes({ registry, commands: commandRoutes.commands, body, json });
   const terminalRoutes = createTerminalRoutes({ registry, body, json, cli: cliCommand(cliConnection) });
+  // Preview on the phone: the workspace's app live on the Wi-Fi, as pictures, from simulators and as video.
+  const previewRoutes = createPreviewRoutes({ registry, commands: commandRoutes.commands, body, json });
   const voiceRoutes = createVoiceRoutes({ body, json, ...(voice ? { sessions: voice } : {}) });
   // Work time and activity: counted here from what the window reports, kept for this month and last month.
   // Each workspace's share is counted too (#199): its runs, prompts, cards and merges, and its part of the working time.
@@ -410,6 +414,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
       if (await projectReviewRoutes.route({ req, res, url })) return;
       if (await commandRoutes.route({ req, res, url })) return;
       if (await terminalRoutes.route({ req, res, url })) return;
+      if (await previewRoutes.route({ req, res, url })) return;
       if (await voiceRoutes.route({ req, res, url })) return;
       if (await workspaceRoutes({ req, res, url })) return;
       if (await githubRepoRoutes({ req, res, url })) return;
@@ -508,11 +513,26 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const phoneBridge = { handle: (req, res) => server.emit('request', req, res), local: () => ({ port: server.address()?.port, accessToken }) };
   let remotePhoneConfig = phoneOptions?.remoteConfig;
   if (!remotePhoneConfig) { try { remotePhoneConfig = JSON.parse(fs.readFileSync(path.join(root, 'remote', 'firebase-public.json'), 'utf8')); } catch { /* Local Wi-Fi pairing works without a remote service. */ } }
+  const pushKeyFile = path.join(registry.dataRoot, 'phone-push-key.json');
   const remotePhone = createRemotePhoneAccess({ config: remotePhoneConfig, storeFile: path.join(registry.dataRoot, 'phone-firebase-auth.json'), ...phoneBridge, ...(phoneOptions?.remoteClientFactory ? { clientFactory: phoneOptions.remoteClientFactory } : {}),
-    push: createWebPush({ keyFile: path.join(registry.dataRoot, 'phone-push-key.json'), ...(phoneOptions?.pushFetch ? { fetch: phoneOptions.pushFetch } : {}) }) });
-  registry.on('update', () => remotePhone.notify()); registry.on('projects', () => remotePhone.notify('projects'));
+    push: createWebPush({ keyFile: pushKeyFile, ...(phoneOptions?.pushFetch ? { fetch: phoneOptions.pushFetch } : {}) }),
+    nativePush: createNativePush({ keyFile: pushKeyFile, serviceURL: phoneOptions?.pushServiceURL ?? remotePhoneConfig?.pushURL ?? null, ...(phoneOptions?.nativePushFetch ? { fetch: phoneOptions.nativePushFetch } : {}) }) });
+  let liveActivityTimer = null;
+  const scheduleLiveActivity = () => {
+    if (liveActivityTimer) return;
+    liveActivityTimer = setTimeout(() => {
+      liveActivityTimer = null;
+      const working = registry.list().filter(project => project.runningConversationId).length;
+      const needs = buildNeedsYou({ registry }).items.length;
+      remotePhone.syncLiveActivity({ working, needs }).catch(error => console.error('Codeshi could not update a phone Live Activity:', error.message));
+    }, 1500);
+    liveActivityTimer.unref?.();
+  };
+  registry.on('update', () => { remotePhone.notify(); scheduleLiveActivity(); });
+  registry.on('projects', () => { remotePhone.notify('projects'); scheduleLiveActivity(); });
   // A paired phone's lock screen, for the moments chosen in the Phone row of Settings › Alerts.
   registry.on('notify', notice => {
+    scheduleLiveActivity();
     const plan = alertPush(notice, notificationPreferences());
     if (plan) remotePhone.alert(plan).catch(error => console.error('Codeshi could not notify a phone:', error.message));
   });
@@ -632,6 +652,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
     };
     try {
       closeAccountConnections();
+      clearTimeout(liveActivityTimer); liveActivityTimer = null;
       await step('remote access', () => phoneAccess.close());
       await step('move', () => moveRoutes.close());
       await step('watch-along', () => watchAlong.close());
@@ -639,6 +660,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
       await step('project review', () => projectReviewRoutes.close());
       await step('commands', () => commandRoutes.close());
       await step('terminals', () => terminalRoutes.close());
+      await step('previews', () => previewRoutes.close());
       await step('voice', () => voiceRoutes.close());
       await step('workspaces', () => registry.close());
       await step('activity', () => activity.close());
@@ -656,6 +678,8 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
     getText: () => textFor(currentLanguage(), localesDir),
     getKeepAwakePreference: () => config.keepAwake === true,
     setKeepAwakeControl: control => { keepAwakeControl = control; },
+    // The desktop app's hidden windows for page pictures and video on the phone; Codeshi run as a plain server has none.
+    setPreviewControl: control => previewRoutes.setDesktop(control),
     // Handoff near a usage limit (#17): offered at 90% by default, automatic only when allowed, 0 turns offers off.
     getHandoffPreferences: () => handoffPreferences(),
     setHandoffPreferences,

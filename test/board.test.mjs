@@ -2304,6 +2304,16 @@ test('board_card_artifact and board_card_outcome persist, invalidate downstream 
   assert.equal(env.card(ui.id).needsRecheck, true);
   assert.equal(env.card(ui.id).invalidatedBy?.cardId, contract.id);
 
+  // An accepted card with the mark is checked again where it stays; without the mark, an accepted card isn't checked again.
+  // This one worked in its own copy, merged when it was accepted, so it is checked on the folder.
+  assert.equal(env.task(env.card(ui.id).task).status, 'integrated');
+  env.board.recheck(env.c, ui.id);
+  await until(() => env.card(ui.id).needsRecheck === false && env.task(env.card(ui.id).task)?.stepCheck?.status === 'done', 'recheck of an accepted card to clear needsRecheck');
+  assert.equal(column(env, ui), 'done', 'Checking it again leaves it accepted.');
+  assert.throws(() => env.board.recheck(env.c, ui.id), /Only a finished card can be checked again/);
+  env.board.edit(env.c, contract.id, { notes: 'Contract v4: the currency is required.' });
+  assert.equal(env.card(ui.id).needsRecheck, true, 'Editing the contract marks the accepted card again.');
+
   // Failing a card's tests and calling proceed records an accepted board_card_outcome; re-running an invalidated card clears needsRecheck.
   env.board.accept(env.c, contract.id);
   env.board.move(env.c, ui.id, { column: 'ready' });

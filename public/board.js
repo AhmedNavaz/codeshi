@@ -229,6 +229,24 @@
   };
   const draftKind = card => !card.draft ? null : card.draft.remove ? 'remove' : card.draft.was ? 'change' : 'new';
   const draftWord = card => ({ new: 'Draft', change: 'Changed', remove: card.draft?.into ? 'To merge' : 'To remove' })[draftKind(card)] || '';
+  // A finished card built on a contract or schema that changed since (#89): the card that changed it, and how to clear it.
+  // Check again tests the folder, so it needs the card's changes there: finished in place, or merged from its own copy. One
+  // whose changes are still in its copy is merged first, and one kept as a branch is run again instead.
+  const canRecheck = card => {
+    const task = card.taskState;
+    return card.needsRecheck === true && ['review', 'done'].includes(card.column) && task?.tests !== 'running' && (task?.status === 'integrated' || (task?.status === 'complete' && !task.hasWorktree));
+  };
+  function recheckOf(card) {
+    if (!card.needsRecheck || card.draft || !['review', 'done'].includes(card.column)) return null;
+    const by = card.invalidatedBy || {}, kind = by.kind === 'schema' ? 'schema' : 'contract', source = by.cardId ? cardBy(by.cardId) : null;
+    const lead = source ? `“${source.title}” changed its ${kind} after this card was built on it.` : `The ${kind} this card was built on changed.`;
+    const rerun = card.column === 'done' ? 'reopen it and run it again' : 'send it back to run it again', task = card.taskState;
+    const next = task?.tests === 'running' ? 'Checking it again now.'
+      : canRecheck(card) ? `Check it again: its tests passing clears this. Or ${rerun}.`
+      : task?.status === 'complete' && task.hasWorktree ? 'Review and merge it first, then check it again.'
+      : `${rerun[0].toUpperCase()}${rerun.slice(1)} on the new ${kind}.`;
+    return { text: 'Needs another check', tone: 'attention', detail: `${lead} ${next}` };
+  }
   // What a card says about itself in one short line, from its task while it has one.
   function stateOf(card) {
     const task = card.taskState;
@@ -254,6 +272,7 @@
       if (task?.hasWorktree && task.copyFiles !== 0) return { text: 'Merge first', tone: 'attention', detail: 'Its changes are in the task’s own copy. Review and merge them in its task.' };
       const tests = card.result?.tests;
       if (tests === 'running') return { text: TESTS.running, tone: 'running', detail: 'Running the project’s tests on this card’s result. The cards after it wait for them.' };
+      if (!['repairing', 'reviewing'].includes(task?.review?.status)) { const stale = recheckOf(card); if (stale) return stale; }
       if (tests === 'failed' || tests === 'interrupted') return { text: card.result.testsAccepted ? `${testsWord(tests, card.result)} · continued` : testsWord(tests, card.result), tone: 'trouble', detail: card.result.testsAccepted ? 'You chose to let the cards after it build on it anyway.' : `${card.result.testsReason || ''}${task?.holds ? ' The cards after it wait until you check it again or continue anyway.' : ''}`.trim() };
       const review = task?.review;
       if (review?.status === 'repairing') return { text: 'Repairing', tone: 'running', detail: review.waiting || review.reason || '' };
@@ -261,6 +280,7 @@
       if (review?.status === 'passed') return { text: review.round ? 'Passed after repair' : 'Passed review', tone: 'done', detail: review.reason || '' };
       return { text: tests === 'passed' ? TESTS.passed : 'Finished', tone: 'done' };
     }
+    if (card.column === 'done') return card.taskState?.tests === 'running' ? { text: TESTS.running, tone: 'running', detail: 'Checking it again on the folder as it is now.' } : recheckOf(card);
     if (card.column === 'ready' && /already running/i.test(card.reason || '')) return { text: 'Waiting', tone: 'waiting', detail: 'Waiting for a free slot' };
     if (card.column === 'ready' && card.reason) return { text: 'Back', tone: 'trouble', detail: card.reason };
     return null;
@@ -1160,16 +1180,22 @@
       if (merge) { row.append(busyButton(button('Review and merge', () => { if (window.relayTaskThreads?.review && card.taskState?.id) return window.relayTaskThreads.review(card.taskState.id); return openTask(card); }, 'primary-button'))); accept.className = 'secondary-button'; accept.disabled = true; accept.title = state?.detail || ''; }
       row.append(accept);
       // Its tests hold the cards after it (#162): check it again, or let them build on it anyway.
+      // A contract or schema it was built on that changed since asks for the same check, even when its tests had passed.
       const tests = card.taskState?.tests;
-      if (card.taskState?.status === 'complete' && tests && tests !== 'running' && tests !== 'passed') row.append(busyButton(button('Check again', () => act(`/api/board/cards/${card.id}/recheck`, {}, () => api.announce('Checking the card again.'), `recheck:${card.id}`)), `recheck:${card.id}`, 'Checking…'));
-      if (card.taskState?.holds && tests !== 'running' && card.taskState.review?.status !== 'repairing') row.append(busyButton(button('Continue anyway', () => act(`/api/board/cards/${card.id}/continue`, {}, () => api.announce('The cards after it can start.'), `continue:${card.id}`)), `continue:${card.id}`, 'Continuing…'));
+      if ((card.taskState?.status === 'complete' && tests && tests !== 'running' && tests !== 'passed') || canRecheck(card)) row.append(checkAgain(card));
+      if (card.taskState?.holds && tests !== 'running' && card.taskState.review?.status !== 'repairing') row.append(continueAnyway(card));
       if (!merge) row.append(busyButton(button('Send back…', () => sendBack(card)), `send-back:${card.id}`, 'Sending back…'));
       // Asking more opens the card's own conversation with the message box ready; it comes back here when it finishes.
       if (card.taskState?.status === 'complete') quiet.append(link(button('Ask a follow-up', () => askFollowUp(card))));
       else if (card.taskState) quiet.append(link(button('Show the conversation', () => openTask(card))));
     }
     if (card.column === 'done' && card.taskState) quiet.append(link(button('Show the conversation', () => openTask(card))));
-    if (card.column === 'done') { row.append(move('Reopen', 'ready', undefined, 'Reopening…'), ...(card.agent || inFlow() ? [scheduleButton(card)] : [])); }
+    if (card.column === 'done') {
+      // An accepted card built on a contract or schema that changed (#89) is checked again where it is, without reopening it.
+      if (canRecheck(card)) row.append(checkAgain(card));
+      if (card.taskState?.holds && card.taskState.tests !== 'running') row.append(continueAnyway(card));
+      row.append(move('Reopen', 'ready', undefined, 'Reopening…'), ...(card.agent || inFlow() ? [scheduleButton(card)] : []));
+    }
     next.append(suggestNextButton(card), addNextButton(card));
     quiet.append(link(attachButton(card)));
     if (['backlog', 'ready', 'done'].includes(card.column)) quiet.append(remove);
@@ -1179,6 +1205,8 @@
     if (!quiet.children.length) quiet.remove();
     return box;
   }
+  const checkAgain = card => busyButton(button('Check again', () => act(`/api/board/cards/${card.id}/recheck`, {}, () => api.announce('Checking the card again.'), `recheck:${card.id}`)), `recheck:${card.id}`, 'Checking…');
+  const continueAnyway = card => busyButton(button('Continue anyway', () => act(`/api/board/cards/${card.id}/continue`, {}, () => api.announce('The cards after it can start.'), `continue:${card.id}`)), `continue:${card.id}`, 'Continuing…');
   function sendBack(card) {
     const reason = window.prompt('What should change? It goes back to Ready with this note. (Optional)', '');
     if (reason === null) return;
@@ -1228,6 +1256,8 @@
     else if (state?.detail && watching) parts.push(node('p', 'board-status', state.detail));
     if (watching) { const lines = liveLines(card, watching, { withWho: true }); lines.classList.add('board-watch'); lines.setAttribute('aria-label', 'This card’s run'); parts.push(lines); }
     if (card.column === 'ready' && card.reason) parts.push(node('p', 'board-status trouble', card.reason));
+    const stale = recheckOf(card);
+    if (stale && !(watching && state?.detail === stale.detail)) { const note = node('p', 'board-status attention board-recheck', stale.detail); note.setAttribute('role', 'note'); parts.push(note); }
     const findings = reviewBox(card); if (findings) parts.push(findings);
     if (card.result && ['review', 'done'].includes(card.column)) parts.push(resultBox(card));
     if (card.column === 'done' && card.acceptedAt) parts.push(node('p', 'board-status done', `Accepted by you, ${when(card.acceptedAt)}.`));
@@ -2882,7 +2912,7 @@
     // A card waiting says for what: the cards it waits for that aren't done, or why it was held.
     else if (kind === 'waiting') { const before = (card.dependsOn || []).map(cardBy).filter(other => other && other.column !== 'done').map(other => `“${other.title}”`); words.push(before.length ? `Waits for ${listed(before)}` : state?.text || 'Waiting', before.length ? '' : state?.detail || ''); }
     else if (kind === 'stopped') words.push(card.reason || 'Stopped');
-    else if (kind === 'finished') words.push(resultWords(card) || 'Finished', card.acceptedAt ? `accepted ${when(card.acceptedAt)}` : '');
+    else if (kind === 'finished') words.push(state?.text || '', resultWords(card, { tests: !state }) || 'Finished', card.acceptedAt ? `accepted ${when(card.acceptedAt)}` : '');
     const said = node('span', `plan-run-state${state?.tone ? ` ${state.tone}` : ''}`, words.filter(Boolean).join(' · '));
     meta.append(node('span', 'plan-run-who', agent));
     if (sub && card.column === 'doing') meta.append(node('span', 'plan-run-sub', sub.short));

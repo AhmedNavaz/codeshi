@@ -149,7 +149,7 @@
       window.relayTabs.upsert({
         id: 'cli', projectId: id, kind: 'cli', title: 'CLI', element: entry.surface,
         state: entry.session ? live(entry.session) ? 'running' : entry.session.status === 'failed' || entry.session.exitCode ? 'failed' : 'finished' : entry.restored ? 'stopped' : 'running',
-        restore: {}, onSelect: () => requestAnimationFrame(() => { fitShown(); focus(); }),
+        restore: {}, onSelect: () => requestAnimationFrame(() => { fitShown(); if (!window.relayTabs?.renaming?.()) focus(); }),
         onClose: () => close(id), onRestore: () => { if (id === projectId()) return open(); },
       });
     }

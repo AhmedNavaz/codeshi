@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { Broker } from '../src/broker.mjs';
 import { assessmentPrompt, parseAssessment, runAssessmentWorker } from '../src/routing-assessment.mjs';
+import { antigravityProbeTimeout } from '../src/antigravity.mjs';
 import { CodexClient, runClaude, runCodex } from '../src/providers.mjs';
 import { scriptCLIs } from './platform.mjs';
 
@@ -481,4 +482,37 @@ test('cancellation during probe wait stops cleanly and leaves no duplicate run',
   await assert.rejects(dispatching, /assessment stopped/i);
   assert.equal(broker.running, null);
   assert.equal(c.messages.filter(m => m.role === 'user').length, 0);
+});
+
+test('Antigravity probes get a longer timeout and transient model-list errors retain previously cached models', async t => {
+  const { broker } = setup(t);
+  const agyBin = '/opt/google/agy_acp_server.par';
+  assert.equal(broker.router.probeLimitFor('gemini', agyBin), antigravityProbeTimeout());
+  assert.equal(broker.router.probeLimitFor('codex', '/usr/bin/codex'), broker.router.probeLimitMs);
+  broker.router.probeLimitMs = 50;
+  assert.equal(broker.router.probeLimitFor('gemini', agyBin), 50, 'Explicitly short test deadlines remain respected.');
+  broker.router.probeLimitMs = 10000;
+
+  const cachedModels = [{ id: 'gemini-4-neon', displayName: 'Neon' }, { id: 'gemini-4-carbon', displayName: 'Carbon' }];
+  broker.configuredBins.gemini = agyBin;
+  broker.router.readings.set('gemini', {
+    at: Date.now() - 60000,
+    bin: agyBin,
+    account: { installed: true, authenticated: true, billingSource: 'subscription' },
+    usage: usage(),
+    models: cachedModels,
+  });
+
+  // Transient timeout / empty model list with unknown auth keeps cached models
+  broker.handoff.account = async () => ({ installed: true, available: true, authenticated: 'unknown', errorCategory: 'timeout', error: 'Gemini protocol timed out: initialize' });
+  broker.handoff.models = async () => ({ models: [], source: 'unavailable', errorCategory: 'timeout' });
+  broker.checks.usage = async () => ({ available: false, errorCategory: 'timeout' });
+  await broker.router.probe('gemini');
+  assert.deepEqual(broker.router.readings.get('gemini').models, cachedModels, 'Transient timeout must not wipe cached Gemini models.');
+
+  // Explicit sign-out clears cached models
+  broker.handoff.account = async () => ({ installed: true, available: true, authenticated: false });
+  broker.handoff.models = async () => ({ models: [], source: 'unavailable' });
+  await broker.router.probe('gemini');
+  assert.deepEqual(broker.router.readings.get('gemini').models, [], 'Signed-out account clears cached models.');
 });

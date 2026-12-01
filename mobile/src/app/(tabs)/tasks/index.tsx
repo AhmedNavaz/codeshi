@@ -23,7 +23,7 @@ export default function AllTasks() {
       catch { return []; }
     }));
     return lists.flat().filter((task: Listed) => !task.closed) as Listed[];
-  }, `all-tasks:${ids.join(',')}`);
+  }, `all-tasks:${ids.join(',')}`, { every: 5000 });
   const tasks = data || [];
   const groups: [string, Listed[]][] = [
     ['Needs you', tasks.filter(task => taskState(task).orb === 'need')],

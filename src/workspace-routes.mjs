@@ -4,6 +4,7 @@ import { workspaceGit, workspaceGitDiff } from './workspace-git.mjs';
 import { commitChanges, committer, stageChanges, unstageChanges } from './workspace-commit.mjs';
 import { listFiles, readExplorerFile, saveExplorerFile, searchFiles } from './file-explorer.mjs';
 import { githubContext } from './github-context.mjs';
+import { githubOverview } from './github-overview.mjs';
 import { openPullRequest, pullRequestPreview } from './pull-request.mjs';
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
@@ -51,8 +52,24 @@ async function gitActivity(folders) {
 }
 const gitActions = { '/api/git/stage': stageChanges, '/api/git/unstage': unstageChanges, '/api/git/commit': commitChanges };
 
-export function createWorkspaceRoutes({ registry, body, json, readGitHub = githubContext, pullRequests = { preview: pullRequestPreview, open: openPullRequest } }) {
+export function createWorkspaceRoutes({ registry, body, json, readGitHub = githubContext, readOverview = githubOverview, pullRequests = { preview: pullRequestPreview, open: openPullRequest }, now = Date.now }) {
+  const overviews = new Map();
   return async ({ req, res, url }) => {
+    // Where the workspace's GitHub project stands, for the phone: issues, pull requests, what's done and Actions. Read
+    // only, through the person's gh login. Kept for 30 seconds, so going back and forth on the phone doesn't ask GitHub
+    // again; pulling to refresh asks for it fresh.
+    if (url.pathname === '/api/git/github') {
+      if (req.method !== 'GET') fail('Use GET for the GitHub overview.', 405);
+      const projectId = url.searchParams.get('projectId');
+      if (!projectId) fail('Select a workspace first.');
+      const project = registry.get(projectId), folderId = String(url.searchParams.get('folderId') || '').slice(0, 100);
+      const key = `${projectId}:${folderId}`, cached = overviews.get(key);
+      if (cached && url.searchParams.get('fresh') !== '1' && now() - cached.at < 30_000) { json(res, 200, cached.value); return true; }
+      const value = await readOverview(project.folders, { folderId });
+      overviews.delete(key); overviews.set(key, { at: now(), value });
+      if (overviews.size > 20) overviews.delete(overviews.keys().next().value);
+      json(res, 200, value); return true;
+    }
     // An issue or pull request read through the person's gh login, cleaned and returned for the message box. Read only.
     if (url.pathname === '/api/git/github-context') {
       if (req.method !== 'POST') fail('Use POST to read GitHub context.', 405);

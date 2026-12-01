@@ -7,6 +7,7 @@ import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, StyleSheet, Tex
 import { Page } from '@/components/screen';
 import { AgentMark, Button, Empty, Group, Icon, Orb, Row } from '@/components/ui';
 import { api } from '@/relay/connection';
+import { executionRevision } from '@/relay/types';
 import { act, useLoad } from '@/state/load';
 import { useColors } from '@/theme';
 import { type BoardCard, cardDetail, cardOrb, COLUMN_NAMES, COLUMNS, type Schedule } from '@/components/plan';
@@ -36,7 +37,7 @@ export default function Plan() {
     setRunning(true);
     await act(async () => {
       const c = await api('/api/conversation?tail=1', { project: id });
-      await api('/api/board/run', { project: id, body: { ids: ready.map(card => card.id), executionRevision: c.execution?.defaults?.revision ?? 0, billingConfirmed: false } });
+      await api('/api/board/run', { project: id, body: { ids: ready.map(card => card.id), executionRevision: executionRevision(c), billingConfirmed: false } });
     }, refresh, 'Not started');
     setRunning(false);
   }

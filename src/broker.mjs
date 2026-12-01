@@ -1,4 +1,4 @@
-import { isAntigravityACP, antigravityReadOnly, skillHome, homeSkillsFolder, skillHomesSupported } from './antigravity.mjs';
+import { isAntigravityACP, antigravityProbeTimeout, antigravityReadOnly, skillHome, homeSkillsFolder, skillHomesSupported } from './antigravity.mjs';
 import { fork } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -9,7 +9,7 @@ import { isAgy, agyUnsupported } from './gemini.mjs';
 import { resolveBinary } from './resolve-binary.mjs';
 import { fileURLToPath } from 'node:url';
 import { prepareContext, emptyContext, validateContext, continuationRequest } from './context.mjs';
-import { classifyError, capabilities, accountStatus, subagentUsage, accountsView } from './providers.mjs';
+import { classifyError, capabilities, accountStatus, clearGoogleMetadata, subagentUsage, accountsView } from './providers.mjs';
 import { workspaceBaseline } from './workspace-baseline.mjs';
 import { RunCheckpoints } from './checkpoints.mjs';
 import { normalizeUsage, readLedger, summarizePlans, taskIdentity, taskResult } from './task-ledger.mjs';
@@ -1063,7 +1063,7 @@ export class Broker extends EventEmitter {
 
   // failedAccount: the account that is near its limit (#186). Another account of the same agent with room for the same model
   // comes first; any other agent's row is bound to its account new tasks use while it has room, else the one with most.
-  async findRoutingFallback(c, run, { failedProvider, failedModel, failedQuota, usage = null, failedAccount = null } = {}) {
+  async findRoutingFallback(c, run, { failedProvider, failedModel, failedQuota, usage = null, failedAccount = null, offeredModels = null, tryOtherAccount = true } = {}) {
     if (!run?.routing) return null;
     const mode = run.routing.mode || 'smart';
     const request = run.message?.text ? run.message : c.messages.find(m => m.runId === run.id && m.role === 'user'), text = request?.text || '';
@@ -1077,7 +1077,7 @@ export class Broker extends EventEmitter {
     const outcomes = globalThis.relayRouting.measuredOutcomes?.(c?.runs) || null;
     const neededSkills = this.skills?.neededForTask?.(c, { text, relation: 'continuation' }) || [];
     const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
-    if (failedAccount && this.accounts.multiple(failedProvider)) {
+    if (tryOtherAccount && failedAccount && this.accounts.multiple(failedProvider)) {
       // A yes to charges was for the first account, so another account goes only if it is on a subscription.
       const other = await this.handoff.otherAccount(c, { provider: failedProvider, account: failedAccount, model: failedModel, startModel: failedModel, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, mode: run.mode, approvalPolicy: run.approvalPolicy }, { threshold, action: 'routing', automatic: true }).catch(() => null);
       if (other) return { provider: failedProvider, descriptor: this.accounts.descriptor(failedProvider, other.account.id), model: failedModel, effort: run.effort ?? null, steppedDown: false, routing: { mode, reason: [baseReason, 'Moved to another account near its limit'].filter(Boolean).join(' · ').slice(0, 300), tier: tier || null, ...(savedAssessment ? { assessment: savedAssessment } : {}) }, usage: null, account: null, quota: other.quotaEvidence };
@@ -1093,7 +1093,17 @@ export class Broker extends EventEmitter {
         if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.isolation === 'unsupported' || (!allowApi && account.billingSource !== 'subscription') || !this.handoff.supportsWorkspace(provider, account, run)) return null;
         if (provider === failedProvider && usage && descriptor.accountId === (failedAccount?.accountId || EXISTING)) { provUsage = usage; } else { provUsage = this.router?.readings?.get(key)?.usage; if (!provUsage && c.quotaReadings?.[key]) { provUsage = { available: true, windows: c.quotaReadings[key].windows, checkedAt: c.quotaReadings[key].observedAt }; } if (!provUsage) provUsage = await this.checks.usage(provider, options); }
         this.observeQuota(c, provider, provUsage, descriptor);
-        models = await this.handoff.modelRows(provider, 5000, descriptor);
+        const providerOffered = provider === failedProvider && Array.isArray(offeredModels)
+          ? (provider === 'gemini' ? offeredModels.filter(id => String(id || '').toLowerCase().startsWith('gemini')) : offeredModels)
+          : null;
+        if (providerOffered && !providerOffered.length) return null;
+        if (providerOffered) {
+          const cached = this.router?.readings?.get(key)?.models || [];
+          const byId = new Map(cached.map(row => [row.id || row.model || row.value, row]));
+          models = providerOffered.map(id => byId.get(id) || { id, model: id, displayName: id });
+        } else {
+          models = await this.handoff.modelRows(provider, 5000, descriptor);
+        }
       } catch { return null; }
       return { account, provUsage, models };
     };
@@ -1364,11 +1374,52 @@ export class Broker extends EventEmitter {
           run.billingSource = signedIn.billingSource;
           if (signedIn.billingSource !== 'subscription' && !billingConfirmed) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
         }
+        const applyRoutingFallback = async (fallback, reason, activityText) => {
+          const previousProvider = provider, previousModel = model, previousAccount = account;
+          provider = fallback.provider;
+          model = fallback.model;
+          effort = fallback.effort;
+          run.provider = provider;
+          run.model = model;
+          run.effort = effort;
+          run.routing = { ...run.routing, ...(fallback.routing || {}), steppedDown: fallback.steppedDown || false, fallbackFrom: previousProvider };
+          lease.release();
+          lease = this.acquireMutation(`provider:${provider}`);
+          run.lease = lease;
+          // The account routing chose for the new agent, or another account of the same one (#186).
+          run.releaseAccount?.();
+          account = run.account = fallback.descriptor || this.accounts.descriptor(provider, this.accountFor(c, provider));
+          run.releaseAccount = this.accounts.hold(provider, account.accountId, 'a run');
+          const sameSession = provider === previousProvider && account.accountId === previousAccount?.accountId;
+          bin = resolveBinary(provider, { override: this.configuredBins[provider], googleRoot: this.googleRoot });
+          this.bins[provider] = bin;
+          actualTransport = transportFor(provider, transport, this.configuredBins[provider]);
+          run.steerable = !review && actualTransport !== 'cli';
+          // Another agent starts a fresh session with the brief prepared below; a smaller model of the same agent keeps its own.
+          sessionId = effectiveFresh || !sameSession ? null : c.sessions[provider]?.id;
+          // The account the switch was chosen from, read moments ago. A charge needs the same consent as any other
+          // start (#87): an agent that isn't billed to a subscription only runs if you confirmed charges for this run.
+          const signedIn = fallback.account || (this.configuredBins[provider] ? { authenticated: true, authMode: "test", billingSource: "subscription" } : await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot, account }));
+          this.checkAccount(provider, account, signedIn);
+          this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: signedIn.authenticated, authMode: signedIn.authMode, billingSource: signedIn.billingSource } } });
+          if (signedIn.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
+          // A charge needs your yes for this account: a yes given for the first account doesn't carry to another.
+          if (signedIn.billingSource !== 'subscription' && (!billingConfirmed || account.accountId !== previousAccount?.accountId)) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
+          run.billingSource = signedIn.billingSource;
+          prepared = prepareContext(c, text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, fresh: true, provider, mode, session: { sessionReason: provider === previousProvider ? 'account-changed' : 'cross-agent-handoff', previousProvider }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: true, provider, native: this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
+          this.record(c, { type: 'run_metadata', metadata: { routingFallback: { from: previousProvider, fromModel: previousModel, to: provider, toModel: model, toEffort: effort ?? null, toTransport: actualTransport, ...(previousAccount ? { fromAccount: previousAccount.accountId } : {}), toAccount: { id: account.accountId, revision: account.revision }, freshSession: !sessionId, reason } } });
+          this.message(c, 'activity', activityText({ previousProvider, previousModel, previousAccount }), provider);
+          if (fallback.usage) this.observeQuota(c, provider, fallback.usage, account);
+          if (fallback.quota) this.record(c, { type: 'run_metadata', metadata: { routingQuota: fallback.quota } });
+          Object.assign(executionOptions, { provider, model, effort });
+          this.emit('update', { conversationId: c.id });
+        };
         if (routing && !review && !local) {
           let usage = evidence?.usage || null, timer;
           try {
             // A check the routing step already started is reused rather than repeated.
-            usage ||= await Promise.race([this.checks.usage(provider, { ...this.usageOptions(provider, account), refresh: !routingEvidence }), new Promise(resolve => { timer = setTimeout(() => resolve(null), 6000); })]);
+            const usageLimitMs = provider === 'gemini' && isAntigravityACP(bin) ? antigravityProbeTimeout() : 6000;
+            usage ||= await Promise.race([this.checks.usage(provider, { ...this.usageOptions(provider, account), refresh: !routingEvidence }), new Promise(resolve => { timer = setTimeout(() => resolve(null), usageLimitMs); })]);
           } catch { /* Unavailable stays unknown, with no assumed capacity. */ }
           finally { clearTimeout(timer); }
           if (run.stopped) return complete(null, null, new Error('Run stopped.'));
@@ -1386,46 +1437,10 @@ export class Broker extends EventEmitter {
             } else if (['near', 'exhausted'].includes(quota.state)) {
               const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: model, failedQuota: quota, usage, failedAccount: account });
               if (fallback) {
-                const previousProvider = provider, previousModel = model, previousAccount = account;
-                provider = fallback.provider;
-                model = fallback.model;
-                effort = fallback.effort;
-                run.provider = provider;
-                run.model = model;
-                run.effort = effort;
-                run.routing = { ...run.routing, ...(fallback.routing || {}), steppedDown: fallback.steppedDown || false, fallbackFrom: previousProvider };
-                lease.release();
-                lease = this.acquireMutation(`provider:${provider}`);
-                run.lease = lease;
-                // The account routing chose for the new agent, or another account of the same one (#186).
-                run.releaseAccount?.();
-                account = run.account = fallback.descriptor || this.accounts.descriptor(provider, this.accountFor(c, provider));
-                run.releaseAccount = this.accounts.hold(provider, account.accountId, 'a run');
-                const sameSession = provider === previousProvider && account.accountId === previousAccount?.accountId;
-                bin = resolveBinary(provider, { override: this.configuredBins[provider], googleRoot: this.googleRoot });
-                this.bins[provider] = bin;
-                actualTransport = transportFor(provider, transport, this.configuredBins[provider]);
-                run.steerable = !review && actualTransport !== 'cli';
-                // Another agent starts a fresh session with the brief prepared below; a smaller model of the same agent keeps its own.
-                sessionId = effectiveFresh || !sameSession ? null : c.sessions[provider]?.id;
-                // The account the switch was chosen from, read moments ago. A charge needs the same consent as any other
-                // start (#87): an agent that isn't billed to a subscription only runs if you confirmed charges for this run.
-                const signedIn = fallback.account || (this.configuredBins[provider] ? { authenticated: true, authMode: "test", billingSource: "subscription" } : await accountStatus(provider, { bin, workspace: this.workspace, googleRoot: this.googleRoot, account }));
-                this.checkAccount(provider, account, signedIn);
-                this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: signedIn.authenticated, authMode: signedIn.authMode, billingSource: signedIn.billingSource } } });
-                if (signedIn.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
-                // A charge needs your yes for this account: a yes given for the first account doesn't carry to another.
-                if (signedIn.billingSource !== 'subscription' && (!billingConfirmed || account.accountId !== previousAccount?.accountId)) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
-                run.billingSource = signedIn.billingSource;
-                prepared = prepareContext(c, text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, fresh: true, provider, mode, session: { sessionReason: provider === previousProvider ? 'account-changed' : 'cross-agent-handoff', previousProvider }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: true, provider, native: this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
-                this.record(c, { type: 'run_metadata', metadata: { routingFallback: { from: previousProvider, fromModel: previousModel, to: provider, toModel: model, toEffort: effort ?? null, toTransport: actualTransport, ...(previousAccount ? { fromAccount: previousAccount.accountId } : {}), toAccount: { id: account.accountId, revision: account.revision }, freshSession: !sessionId, reason: `${previousProvider} quota is ${quota.state} (${globalThis.relayRouting.quotaText(quota)})` } } });
-                this.message(c, 'activity', provider === previousProvider && account.accountId !== previousAccount?.accountId
-                  ? `${this.accountName(previousProvider, previousAccount?.accountId)} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${this.accountName(provider, account.accountId)}${model ? ` (${model})` : ''}.`
-                  : `${previousProvider === 'codex' ? 'Codex' : previousProvider === 'claude' ? 'Claude' : 'Gemini'} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : 'Codex'}${model ? ` (${model})` : ''}.`, provider);
-                if (fallback.usage) this.observeQuota(c, provider, fallback.usage, account);
-                if (fallback.quota) this.record(c, { type: 'run_metadata', metadata: { routingQuota: fallback.quota } });
-                Object.assign(executionOptions, { provider, model, effort });
-                this.emit('update', { conversationId: c.id });
+                await applyRoutingFallback(fallback, `${provider} quota is ${quota.state} (${globalThis.relayRouting.quotaText(quota)})`, ({ previousProvider, previousAccount }) =>
+                  provider === previousProvider && account.accountId !== previousAccount?.accountId
+                    ? `${this.accountName(previousProvider, previousAccount?.accountId)} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${this.accountName(provider, account.accountId)}${model ? ` (${model})` : ''}.`
+                    : `${previousProvider === 'codex' ? 'Codex' : previousProvider === 'claude' ? 'Claude' : 'Gemini'} is near its quota limit (${globalThis.relayRouting.quotaText(quota)}). Smart routing switched to ${provider === 'claude' ? 'Claude' : provider === 'gemini' ? 'Gemini' : 'Codex'}${model ? ` (${model})` : ''}.`);
               } else if (spendRemainder) {
                 remainderNote();
               } else {
@@ -1438,6 +1453,9 @@ export class Broker extends EventEmitter {
         } else if (!review && !local && run.billingSource === 'subscription') this.readQuota(c, provider, { account });
         if (!review) await this.checkpoints.before(c, run);
         if (run.stopped) return complete(null, null, new Error('Run stopped.'));
+        // The worker cannot launch a provider until its PID and mutation lease are durable.
+        if (this.execution.current(c, task.id)?.override?.scope === 'step') this.record(c, { type: 'execution_override_used', taskId: task.id });
+        const spawnWorker = () => {
         this.execution.assert(c, execution, executionOptions); verifyExecution?.();
         const command = commandFor(provider, { mode, approvalPolicy, sessionId, bin, workspace: this.workspace, workspaces: this.workspaces, effort });
         if (provider === 'codex') {
@@ -1454,8 +1472,6 @@ export class Broker extends EventEmitter {
         const maxBudgetUsd = provider === 'claude' && ['sdk', 'cli'].includes(actualTransport) ? remainingSpend : null;
         if (maxBudgetUsd !== null && actualTransport === 'cli') command.args.push('--max-budget-usd', String(Math.max(0, maxBudgetUsd)));
         if (remainingSpend !== null) this.record(c, { type: 'run_metadata', metadata: { budgetEnforcement: { spend: maxBudgetUsd !== null ? 'native' : 'reported-usage', maxSpendUSD: remainingSpend } } });
-        // The worker cannot launch a provider until its PID and mutation lease are durable.
-        if (this.execution.current(c, task.id)?.override?.scope === 'step') this.record(c, { type: 'execution_override_used', taskId: task.id });
         // Each agent gets the enabled skills through its own skill system (#86): Claude from Codeshi's private plugin, Codex
         // and Gemini from a private copy. Codex gets its scope even with none enabled, so it uses no skill you didn't enable.
         if (!review && !local && this.nativeSkillRoute(provider, actualTransport) && (provider === 'codex' || prepared.metadata?.skillCatalog)) {
@@ -1494,6 +1510,17 @@ export class Broker extends EventEmitter {
               run.failed = true; run.errorCategory = message.category; run.stderr = clip(run.stderr + '\n' + message.message);
               // A saved session the agent can no longer continue: the next message starts a fresh one with a task brief.
               if (message.category === 'session' && sessionId && c.sessions[provider]?.id === sessionId) this.record(c, { type: 'session_lost', provider, id: sessionId });
+              if (message.code === 'antigravity_option_unavailable' && message.configId === 'model') {
+                clearGoogleMetadata();
+                const offered = Array.isArray(message.offeredValues) ? message.offeredValues : [];
+                const geminiOffered = provider === 'gemini' ? offered.filter(id => String(id || '').toLowerCase().startsWith('gemini')) : offered;
+                const reading = this.router?.readings?.get(quotaKey(provider, account));
+                if (reading && Array.isArray(reading.models)) {
+                  const allowedSet = new Set(geminiOffered);
+                  reading.models = reading.models.filter(row => allowedSet.has(row.id || row.model || row.value));
+                }
+                run.unofferedModel = { model: model || null, offered: geminiOffered };
+              }
             }
             if (message.type === 'approval') {
               if (review && !['Read', 'Glob', 'Grep'].includes(message.request.kind)) { run.child.send({ type: 'approval-result', id: message.request.id, allow: false }); return; }
@@ -1538,12 +1565,35 @@ export class Broker extends EventEmitter {
             }
           } catch (error) { run.failed = true; run.errorCategory = classifyError(error); run.stderr = error.message; this.cancel(run); }
         });
-        run.child.on('close', (code, signal) => { if (buffer?.trim()) consume(buffer); complete(code, signal, run.spawnError); });
+        run.child.on('close', (code, signal) => {
+          if (buffer?.trim()) consume(buffer);
+          const missed = run.unofferedModel;
+          if (!run.stopped && !run.terminalSuccess && missed && routing && routing.selectedBy !== 'you' && !review && !local && !orchestrate && !automaticReview && !run.modelFallbackTried && !c.messages.some(m => m.runId === runId && m.role === 'assistant')) {
+            run.modelFallbackTried = true;
+            run.unofferedModel = null;
+            (async () => {
+              try {
+                const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: missed.model, failedAccount: account, offeredModels: missed.offered, tryOtherAccount: false });
+                if (run.stopped || !fallback) return complete(code, signal, run.spawnError);
+                run.failed = false; run.errorCategory = null; run.stderr = ''; run.child = null; run.spawnError = null; run.nativeSkills = null;
+                const label = p => p === 'claude' ? 'Claude' : p === 'gemini' ? 'Gemini' : 'Codex';
+                await applyRoutingFallback(fallback, `${provider} did not offer ${model || 'the requested model'}`, ({ previousProvider, previousModel }) =>
+                  `${label(previousProvider)}${previousModel ? ` (${previousModel})` : ''} is temporarily unavailable. Smart routing switched to ${label(provider)}${model ? ` (${model})` : ''}.`);
+                if (run.stopped) return complete(null, null, new Error('Run stopped.'));
+                spawnWorker();
+              } catch (error) { run.errorCategory = error.category || classifyError(error); complete(null, null, error); }
+            })();
+            return;
+          }
+          complete(code, signal, run.spawnError);
+        });
         const pidStart = processStart(run.child.pid);
         this.record(c, { type: 'run_process', pid: run.child.pid, pidStart });
         lease.setProcess(run.child.pid, pidStart);
         this.execution.assert(c, execution, executionOptions); verifyExecution?.();
         run.child.send({ type: 'start', config: { ...(maxBudgetUsd !== null && actualTransport === 'sdk' ? { maxBudgetUsd } : {}), bin, googleRoot: this.googleRoot, ...(account ? { account: workerAccount(account), googleProfile: googleProfileRoot(account, this.googleRoot) } : {}), args: command.args, workspace: this.workspace, workspaces: this.workspaces, workspaceFolders: this.workspaceFolders, prompt: prepared.prompt, images, transport: actualTransport, provider, mode, approvalPolicy, model, effort, sessionId, ...(run.nativeSkills ? { skills: provider === 'claude' ? { plugin: run.nativeSkills.plugin, names: run.nativeSkills.names } : { folder: run.nativeSkills.folder, names: run.nativeSkills.names, chosen: run.nativeSkills.chosen } } : {}), ...(local ? { local } : {}), ...(review ? { reviewSnapshot: true } : {}) } });
+        };
+        spawnWorker();
       } catch (error) { run.errorCategory = error.category || classifyError(error); complete(null, null, error); }
     };
     launch();

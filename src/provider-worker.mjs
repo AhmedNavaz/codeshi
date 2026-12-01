@@ -55,7 +55,17 @@ process.on('message', async message => {
     };
     await (config.transport === 'acp' ? runGemini(config, callbacks) : config.transport === 'app-server' ? runCodex(config, callbacks) : runClaude(config, callbacks));
     await sendLast({ type: 'adapter-complete' });
-  } catch (error) { await sendLast({ type: 'failure', message: error.message, category: error.category || classifyError(error) }); process.exitCode = 1; }
+  } catch (error) {
+    await sendLast({
+      type: 'failure',
+      message: error.message,
+      category: error.category || classifyError(error),
+      ...(error.code ? { code: error.code } : {}),
+      ...(error.configId ? { configId: error.configId } : {}),
+      ...(Array.isArray(error.offeredValues) ? { offeredValues: error.offeredValues } : {}),
+    });
+    process.exitCode = 1;
+  }
   finally { if (config.transport !== 'cli') { finished = true; process.disconnect(); } }
 });
 setTimeout(() => { if (!running) process.exit(1); }, 10000).unref();

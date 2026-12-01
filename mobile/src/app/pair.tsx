@@ -56,6 +56,11 @@ export default function Pair() {
         {state.phase === 'connecting' ? <View style={styles.status}><ActivityIndicator color={colors.muted} /><Text style={[styles.text, { color: colors.muted }]}>Connecting…</Text></View> : null}
         {message && state.phase !== 'connecting' ? <Text accessibilityRole="alert" style={[styles.problem, { color: colors.danger }]}>{message}</Text> : null}
         <Text style={[styles.small, { color: colors.muted }]}>Your computer must be awake, online and running Codeshi. What you send and receive is encrypted on this phone and your computer.</Text>
+        <View style={[styles.demo, { borderTopColor: colors.border }]}>
+          <Text style={[styles.text, { color: colors.muted }]}>No computer with Codeshi nearby?</Text>
+          <Button title="Try the demo" icon="play.circle" onPress={() => relay.startDemo()} disabled={state.phase === 'connecting'} />
+          <Text style={[styles.small, { color: colors.muted, marginTop: 0 }]}>Sample workspaces on this phone. Nothing connects to a computer, and nothing you do in it is sent anywhere.</Text>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -75,4 +80,5 @@ const styles = StyleSheet.create({
   status: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
   problem: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
   small: { fontSize: 13, lineHeight: 18, textAlign: 'center', marginTop: 18 },
+  demo: { gap: 10, marginTop: 18, paddingTop: 22, borderTopWidth: StyleSheet.hairlineWidth },
 });

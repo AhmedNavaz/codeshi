@@ -18,7 +18,7 @@ import { identityOf } from './account-registry.mjs';
 
 export function classifyError(error) {
   const text = typeof error === 'string' ? error : `${error?.code || ''} ${error?.message || ''} ${JSON.stringify(error?.data || error || {})}`;
-  if (/usage.?limit|rate.?limit|hit.*limit|limit.*reset|out of.*usage|quota|429|credits?.*(?:exhaust|deplet)|UsageLimitExceeded/i.test(text)) return 'quota';
+  if (/usage.?limit|rate.?limit|hit.*limit|limit.*reset|out of.*usage|quota|429|credits?.*(?:exhaust|deplet)|UsageLimitExceeded|RESOURCE_EXHAUSTED/i.test(text)) return 'quota';
   if (/unauth|not.?logged|login|sign.?in|authenticat|401|invalid.?api.?key/i.test(text)) return 'authentication';
   if (/ENOENT|not found|not installed|could not be found|Cannot find package/i.test(text)) return 'installation';
   if (/permission|approv|denied|sandbox|EACCES|EPERM/i.test(text)) return 'permission';
@@ -463,6 +463,7 @@ export function cancelSignIn(provider, accountId = 'existing') { const login = l
 // Each Google check starts the Antigravity runtime and a session, which takes seconds. The app asks for the account
 // and its models together, so both share one check, and a signed-in result is reused briefly. Each account has its own.
 const googleChecks = new Map();
+export function clearGoogleMetadata() { googleChecks.clear(); }
 function sharedGoogleMetadata({ bin, googleRoot, googleProfile, refresh = false, clientFactory }) {
   if (clientFactory) return googleMetadata({ bin, googleRoot, googleProfile }, clientFactory);
   const key = JSON.stringify([bin, googleRoot || null, googleProfile || null]), current = googleChecks.get(key);

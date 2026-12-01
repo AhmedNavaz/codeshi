@@ -2,7 +2,7 @@
 // the phone page (public/phone.js), so approvals, billing checks, queues and task ownership are decided on the computer.
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Haptics from 'expo-haptics';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionSheetIOS, ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Image } from 'expo-image';
@@ -16,12 +16,23 @@ import { ConnectionBanner } from '@/components/screen';
 import { AgentMark, Button, Empty, Icon, Orb } from '@/components/ui';
 import { api, relay } from '@/relay/connection';
 import { L, Routing } from '@/relay/logic';
-import { AGENTS, agentName, type Approval, type Conversation, type Folder, type Message, type Provider, type Question } from '@/relay/types';
+import { AGENTS, agentName, type Approval, type Conversation, executionRevision, type Folder, type Message, notSentReason, type Provider, type Question } from '@/relay/types';
 import { type ModelRow, useCodeshi, usedPercent } from '@/state/codeshi';
+import { takeHandoffs } from '@/state/compose';
 import { mono, useColors } from '@/theme';
 
 const STOPPED_BECAUSE: Record<string, string> = { quota: 'Usage limit reached.', authentication: 'Sign-in required.', permission: 'A permission request was declined.', protocol: 'The agent connection stopped.', interrupted: 'Run stopped.' };
 type Settings = { provider: string; model: string; effort: string | null; mode: string; approvalPolicy: string };
+
+// What the last few conversations showed, for this app session: opening one again shows it at once and asks the computer
+// only for what changed since, instead of a spinner and the last 40 messages every time.
+type Shown = { c: Conversation | null; messages: Message[]; cursor: number | null };
+const shownBefore = new Map<string, Shown>(), SHOWN_KEPT = 8;
+function keepShown(key: string, value: Shown) {
+  shownBefore.delete(key); shownBefore.set(key, value);
+  while (shownBefore.size > SHOWN_KEPT) shownBefore.delete(shownBefore.keys().next().value!);
+}
+relay.subscribe(state => { if (state.phase !== 'active') shownBefore.clear(); });
 
 const modelId = (row: ModelRow) => row.id || row.model || row.value || '';
 const modelLabel = (row: ModelRow) => row.displayName || row.name || modelId(row) || 'Default';
@@ -37,9 +48,10 @@ export default function WorkspaceScreen() {
   const { projects, providers, accounts, usage, models, loadAgents, refreshProjects } = useCodeshi();
   const project = projects?.find(item => item.id === id) || null;
 
-  const [c, setC] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const shownKey = `${id}:${thread || ''}`;
+  const [c, setC] = useState<Conversation | null>(() => shownBefore.get(shownKey)?.c ?? null);
+  const [messages, setMessages] = useState<Message[]>(() => shownBefore.get(shownKey)?.messages ?? []);
+  const [loaded, setLoaded] = useState(() => shownBefore.has(shownKey));
   const [error, setError] = useState('');
   const [limit, setLimit] = useState(40);
   const [draft, setDraft] = useState('');
@@ -53,9 +65,15 @@ export default function WorkspaceScreen() {
   const view = useRef(0), cursor = useRef<number | null>(null), refreshing = useRef(false), again = useRef(false), saving = useRef(0);
   const retry = useRef<{ key: string; id: string } | null>(null);
 
-  // ---- Keeping in step with the computer. Moving to another conversation starts from nothing, so an answer still on
-  // its way can't land in the wrong one.
-  useEffect(() => { view.current++; cursor.current = null; setMessages([]); setC(null); setLoaded(false); setLimit(40); setError(''); }, [id, thread]);
+  // ---- Keeping in step with the computer. Moving to another conversation starts from what it last showed (or nothing),
+  // never from this one, so an answer still on its way can't land in the wrong one. Only what's new since then is asked for.
+  const latest = useRef({ c, messages });
+  latest.current = { c, messages };
+  useEffect(() => {
+    const kept = shownBefore.get(shownKey);
+    view.current++; cursor.current = kept?.cursor ?? null; latest.current = { c: kept?.c ?? null, messages: kept?.messages ?? [] };
+    setMessages(latest.current.messages); setC(latest.current.c); setLoaded(Boolean(kept)); setLimit(40); setError('');
+  }, [shownKey]);
   const refresh = useCallback(async () => {
     if (refreshing.current) { again.current = true; return; }
     refreshing.current = true;
@@ -65,9 +83,12 @@ export default function WorkspaceScreen() {
     try {
       const update: Conversation = await api(`/api/conversation?${query}`, { project: id });
       if (at !== view.current) return;
-      setMessages(current => L.mergeMessages(current, update));
+      const previous = latest.current.c, merged = L.mergeMessages(latest.current.messages, update);
+      const next = { ...update, step: update.step || (update.delta ? previous?.step ?? null : null), earlier: update.delta ? previous?.earlier ?? 0 : update.earlier || 0 };
       cursor.current = Number.isSafeInteger(update.cursor) ? update.cursor! : null;
-      setC(previous => ({ ...update, step: update.step || (update.delta ? previous?.step ?? null : null), earlier: update.delta ? previous?.earlier ?? 0 : update.earlier || 0 }));
+      latest.current = { c: next, messages: merged };
+      setMessages(merged); setC(next);
+      keepShown(`${id}:${thread || ''}`, { c: next, messages: merged, cursor: cursor.current });
       setLoaded(true); setError('');
       if (!saving.current && update.id) setSettings({ provider: update.provider || 'claude', model: update.model || '', effort: update.effort ?? update.efforts?.[update.provider || '']?.[update.model || 'default'] ?? null, mode: update.mode || 'edit', approvalPolicy: update.approvalPolicy || 'ask' });
     } catch (failure: any) {
@@ -80,13 +101,23 @@ export default function WorkspaceScreen() {
       if (again.current) { again.current = false; refresh(); }
     }
   }, [id, thread, limit, router]);
-  useEffect(() => { refresh(); }, [refresh]);
+  // Only while this conversation is in front: a page opened over it (Plan, Changes, a file) has the mailbox to itself,
+  // and coming back asks once for what changed meanwhile.
+  const focused = useRef(false);
+  useFocusEffect(useCallback(() => { focused.current = true; refresh(); return () => { focused.current = false; }; }, [refresh]));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const off = relay.onEvent(type => { if (type === 'update' || type === 'ready') { if (!timer) timer = setTimeout(() => { timer = null; refresh(); }, 150); } });
+    const off = relay.onEvent(type => { if ((type === 'update' || type === 'ready') && focused.current) { if (!timer) timer = setTimeout(() => { timer = null; refresh(); }, 150); } });
     return () => { off(); if (timer) clearTimeout(timer); };
   }, [refresh]);
   useEffect(() => { loadAgents(id); }, [id, loadAgents]);
+  // What GitHub or Preview handed over for this workspace goes into the message box, after anything already typed.
+  useFocusEffect(useCallback(() => {
+    const handed = takeHandoffs(id);
+    if (!handed.length) return;
+    setDraft(current => [current.trim(), ...handed.map(item => item.text.trim())].filter(Boolean).join('\n\n'));
+    setFiles(current => [...current, ...handed.flatMap(item => item.files || [])].slice(0, 6));
+  }, [id]));
 
   const running = Boolean(c && (c.status === 'running' || c.activeRun));
   const asks = c?.pendingApprovals || [];
@@ -125,7 +156,7 @@ export default function WorkspaceScreen() {
     if (routed?.error) { Alert.alert('Not sent', routed.error); return; }
     const provider = routed?.provider || settings.provider, model = routed ? routed.model : settings.model, effort = routed ? routed.effort : settings.effort;
     const note = routed ? { mode: routed.mode, reason: routed.reason, tier: routed.tier, escalation: routed.escalation || null } : undefined;
-    const { mode, approvalPolicy } = settings, revision = c.execution?.defaults?.revision ?? 0;
+    const { mode, approvalPolicy } = settings, revision = executionRevision(c);
     setSending(true);
     try {
       if (!await billingAllowed(provider)) return;
@@ -138,7 +169,7 @@ export default function WorkspaceScreen() {
       setDraft(''); setFiles([]); retry.current = null;
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     } catch (failure: any) {
-      Alert.alert('Not sent', failure?.message || 'Try again.');
+      Alert.alert('Not sent', notSentReason(failure?.message));
     } finally { setSending(false); refresh(); }
   }
   // Added to the run that's working instead of waiting for it to end.
@@ -208,6 +239,7 @@ export default function WorkspaceScreen() {
     choose(project?.name || 'Workspace', [
       { label: 'Tasks', run: go('/workspace/[id]/tasks') }, { label: 'Plan', run: go('/workspace/[id]/plan') },
       { label: 'Changes', run: go('/workspace/[id]/changes') }, { label: 'Files', run: go('/workspace/[id]/files') },
+      { label: 'Preview', run: go('/workspace/[id]/preview') }, { label: 'GitHub', run: go('/workspace/[id]/github') },
       { label: 'Run', run: go('/workspace/[id]/run') }, { label: 'Terminal', run: go('/workspace/[id]/terminal') }, { label: 'Timeline', run: go('/workspace/[id]/timeline') },
       { label: 'Brief', run: go('/workspace/[id]/brief') }, { label: 'Workspace settings', run: go('/workspace/[id]/settings') },
     ]);
@@ -405,7 +437,9 @@ const styles = StyleSheet.create({
   note: { flexDirection: 'row', gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
   noteText: { flex: 1, fontSize: 14, lineHeight: 20 },
   plain: { fontSize: 14, lineHeight: 20, fontFamily: undefined },
-  bottom: { paddingHorizontal: 12, paddingTop: 8, gap: 10 },
+  // Allowed to shrink, so a tall question or approval fits between the header and the keyboard or home indicator: the
+  // card's own text scrolls and its buttons stay on screen (components/asks.tsx).
+  bottom: { paddingHorizontal: 12, paddingTop: 8, gap: 10, flexShrink: 1 },
   now: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   nowText: { flex: 1, fontSize: 14 },
   nowTime: { fontSize: 13, fontVariant: ['tabular-nums'], fontFamily: mono },

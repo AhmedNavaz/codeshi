@@ -1674,9 +1674,10 @@ export class Board {
     return { card, step: { id: card.id, title: card.title, role: card.role || 'builder', artifact: card.artifact || null, check: card.check || null, dependsOn: card.dependsOn || [] }, dependents: this.cards(c).some(other => other.dependsOn?.includes(card.id)) };
   }
   // A finished card's tests: run them again, or let the cards after it build on it anyway. Either is yours to decide.
+  // An accepted card is checked again only when a contract or schema it was built on changed since (#89).
   recheck(c, id) {
     const card = this.find(c, id), task = this.task(c, card);
-    if (!task || card.column !== 'review') throw fail('Only a finished card can be checked again.');
+    if (!task || !(card.column === 'review' || (card.column === 'done' && card.needsRecheck))) throw fail('Only a finished card can be checked again.');
     this.main.tasks.recheckTask(c, task);
     return this.public(c, this.find(c, id));
   }

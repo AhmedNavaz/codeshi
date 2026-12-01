@@ -78,7 +78,7 @@ function isUserFacingItem(text) {
 
 export function releaseNotes(changelog, current, since = null) {
   const releases = []; let release, section;
-  for (const line of changelog.slice(0, 256 * 1024).split(/\r?\n/)) {
+  for (const line of changelog.slice(0, 2 * 1024 * 1024).split(/\r?\n/)) {
     if (line.startsWith('## ')) {
       const heading = line.match(/^## \[([^\]]+)\](?: - (\d{4}-\d{2}-\d{2}))?/);
       release = heading && versionPattern.test(heading[1]) ? { version: heading[1], date: heading[2] || null, sections: [], thanks: [] } : null;

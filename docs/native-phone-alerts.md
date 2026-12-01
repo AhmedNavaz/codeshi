@@ -1,0 +1,21 @@
+# Native phone alerts and Live Activities
+
+Working notes for [#207](https://github.com/AhmedNavaz/codeshi/issues/207) and [#23](https://github.com/AhmedNavaz/codeshi/issues/23). The browser's Web Push in `src/web-push.mjs` is already shipped; it stays unchanged for browsers.
+
+## What is implemented locally
+
+- **Stateless authenticated push sender (`push-service/`):** Cloudflare Worker (`push-service/src/index.mjs`) with zero storage and zero payload/token logging. Devices bind native tokens to their paired computer's P-256 public key via `POST /v1/bind` (receiving an HMAC-signed stateless grant). The computer sends via `POST /v1/send` with that grant and an ES256 signature (`X-Codeshi-Timestamp` + `X-Codeshi-Signature`). Alert sends refuse any plaintext `title`/`body` fields and forward only opaque ciphertext + hardcoded generic fallback (`"Codeshi"`). Live Activity sends accept only integer `working`/`needs` counts and timestamps. Delivers to APNs directly (ES256 `.p8` JWT) for iOS alerts and ActivityKit `liveactivity`, and to FCM HTTP v1 (data-only) for Android.
+- **Computer delivery (`src/native-push.mjs`, `src/phone-remote.mjs`, `src/server.mjs`):** Reuses `alertPush` preferences, foreground suppression and the `HOLD` window. Encrypts alert `{ title, body, tag, projectId }` on the computer with AES-256-GCM (combined `iv || ct || tag`, AAD `codeshi-push-v1`) and hashes collapse tags so workspace names/IDs never appear in plaintext headers. Persists native push and Live Activity registrations per approved pairing, discards tokens on `410 gone`, ends active Live Activities on revoke/disconnect/shutdown, and syncs aggregate `{ working, needs }` counts remotely with monotonic timestamps and push-to-start support.
+- **Mobile app (`mobile/`):**
+  - Opt-in **Notifications** toggle in **Settings → This app** (`mobile/src/notifications/push.ts`), storing a dedicated per-pairing 256-bit notification key in a narrowly scoped shared iOS Keychain access group (`$(AppIdentifierPrefix)com.codeshi.remote.notifications`) with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, handling token rotation, disconnect cleanup, Android encrypted data-push presentation, and safe workspace deep-linking on tap (never approving from a notification).
+  - **iOS Notification Service Extension** (`mobile/targets/notification-service/NotificationService.swift` + `mobile/plugins/withNotificationService.js`) using Apple `CryptoKit` to decrypt alerts on-device with a safe generic fallback on lock/timeout/key-mismatch.
+  - **iOS Live Activity & Overview widget** (`mobile/src/live-activity/`): observes ActivityKit push-to-start and per-activity update tokens and registers them over the sealed connection alongside local foreground updates and the counts-only widget timeline.
+  - **Android ongoing status notification** (`mobile/src/live-activity/sync.ts`): separate opt-in **Ongoing status** toggle in **Settings → This app**, keeping a silent sticky counts-only notification on Android while work runs or needs attention.
+
+## Still needed before shipping (credentials, builds & device verification)
+
+This work still requires external setup and physical-device testing that cannot be done purely from unit tests:
+
+1. **Deploy `push-service/` and set secrets in Cloudflare** (`GRANT_SECRET`, `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `FCM_SERVICE_ACCOUNT_JSON`), and point Codeshi at its URL (`CODESHI_PUSH_SERVICE_URL` or `remote/firebase-public.json` `pushURL`). Confirm free-plan quotas before public rollout.
+2. **Provision Apple identifiers & entitlements** for `com.codeshi.remote`, `com.codeshi.remote.NotificationService`, `com.codeshi.remote.ExpoWidgetsTarget`, app group `group.com.codeshi.remote`, and Keychain sharing group `$(AppIdentifierPrefix)com.codeshi.remote.notifications`, then run a fresh signed `expo prebuild` + physical-device build.
+3. **Verify on a physical iPhone and Android device:** pairing, opt-in and denial, token rotation, foreground suppression and background delivery, locked-device decryption (before and after first unlock) and NSE timeout fallback, tapping into an active or removed workspace, Live Activity push-to-start/update/end budgets and recovery after app termination, Android encrypted data-push and ongoing status notification, disconnect/re-pair, and revoked tokens.

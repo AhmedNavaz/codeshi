@@ -43,6 +43,29 @@ export function localCommandURLs(output) {
   }
   return [...urls];
 }
+// Links that open an app on a phone, as `expo start` prints them: exp:// for Expo Go, and exp+<scheme>:// for a
+// development build. Only ones that point at a computer on the local network (or Tailscale), or at Expo's own tunnel,
+// since a phone can't reach anything else; they're opened only when the person taps them on the phone.
+const NEARBY = /^(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|[a-z0-9-]{1,63}\.local)$/i;
+export function appCommandURLs(output) {
+  const urls = new Set();
+  for (const match of stripVTControlCharacters(output).matchAll(/\bexp(?:\+[a-z][a-z0-9.-]{0,60})?:\/\/[^\s<>"'`]+/gi)) {
+    const raw = match[0].replace(/[),.;]+$/, '');
+    try {
+      const url = new URL(raw);
+      let host = url.hostname;
+      if (url.protocol !== 'exp:') {
+        if (url.hostname !== 'expo-development-client') continue;
+        const inner = new URL(url.searchParams.get('url') || '');
+        if (!['http:', 'https:'].includes(inner.protocol) || inner.username || inner.password) continue;
+        host = inner.hostname;
+      }
+      if (!url.username && !url.password && raw.length <= 300 && (NEARBY.test(host) || /^[a-z0-9-]{1,63}\.exp\.direct$/i.test(host))) urls.add(raw);
+    } catch {}
+    if (urls.size === 4) break;
+  }
+  return [...urls];
+}
 const readSmall = file => { try { return fs.statSync(file).size <= 256 * 1024 ? fs.readFileSync(file, 'utf8') : null; } catch { return null; } };
 const exists = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 // Commands a folder offers, found by reading its files and never by running them: package.json scripts, Makefile
@@ -112,7 +135,7 @@ export class ProjectCommands {
     if (!session) return null;
     const fields = ['id', 'projectId', 'commandId', 'name', 'folderId', 'directory', 'command', 'cwd', 'status', 'truncated', 'exitCode', 'signal', 'error', 'startedAt', 'endedAt'];
     // The output comes plain, and as written (with its colours) for the panel to show.
-    return { ...Object.fromEntries(fields.map(key => [key, session[key]])), ...(output ? { output: stripVTControlCharacters(session.output), ansi: session.output } : {}), urls: localCommandURLs(session.output) };
+    return { ...Object.fromEntries(fields.map(key => [key, session[key]])), ...(output ? { output: stripVTControlCharacters(session.output), ansi: session.output } : {}), urls: localCommandURLs(session.output), apps: appCommandURLs(session.output) };
   }
   // Every command with its latest session. The output of one command, or of all when none is named, comes with it.
   state(id, { output } = {}) {

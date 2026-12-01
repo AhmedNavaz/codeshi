@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { antigravityInvocation, antigravitySessionParams, antigravityQuestion, antigravityInitializeTimeout, configureAntigravitySession, googleMetadata, connectGoogle, closeGoogleConnections, verifyAntigravity } from '../src/antigravity.mjs';
+import { antigravityInvocation, antigravitySessionParams, antigravityQuestion, antigravityInitializeTimeout, antigravityProbeTimeout, configureAntigravitySession, googleMetadata, connectGoogle, closeGoogleConnections, verifyAntigravity } from '../src/antigravity.mjs';
 import { GeminiClient } from '../src/acp-client.mjs';
 import { accountStatus, listModels, connectAccount, disconnectAccount } from '../src/providers.mjs';
 import { installAntigravity, googleRuntimePath } from '../src/antigravity-install.mjs';
@@ -395,4 +395,174 @@ test('Gemini account, model, sign-in and sign-out surface structured Antigravity
   await assert.rejects(connectAccount('gemini', { bin, googleRoot: root, clientFactory: () => failing(() => Promise.reject(new Error('Gemini protocol timed out: initialize'))) }), error => error.status === 504);
   await assert.rejects(connectAccount('gemini', { bin, googleRoot: root, clientFactory: () => failing(() => Promise.reject(new Error('ACP crashed'))) }), error => error.status === 502 && /ACP crashed/.test(error.message));
   await assert.rejects(disconnectAccount('gemini', { bin, googleRoot: root, clientFactory: () => failing(() => Promise.reject(new Error('Gemini protocol timed out: initialize'))) }), error => error.status === 504);
+});
+
+test('Antigravity mid-turn execution errors fail with accurate categories instead of completing on end_turn', async t => {
+  const root = folder(t), bin = path.join(root, 'agy_acp_server.par');
+  const runWithUpdates = async (updates) => {
+    const client = new Client();
+    client.request = async function (method, params) {
+      this.requests.push({ method, params });
+      if (method === 'initialize') return initialized;
+      if (method === 'session/new') return this.state;
+      if (method === 'session/set_config_option') {
+        this.state.configOptions.find(row => row.id === params.configId).currentValue = params.value;
+        return { configOptions: this.state.configOptions };
+      }
+      if (method === 'session/prompt') {
+        for (const update of updates) {
+          this.emit('message', { method: 'session/update', params: { sessionId: this.state.sessionId, update } });
+        }
+        return { stopReason: 'end_turn' };
+      }
+      throw new Error('Unexpected method: ' + method);
+    };
+    const events = [];
+    await runGemini({ bin, googleRoot: root, workspace: root, prompt: 'Do work', mode: 'edit', model: 'native-default' }, {
+      clientFactory: () => client,
+      event: value => events.push(value),
+      metadata() {},
+      approval: async () => true,
+    });
+    return events;
+  };
+
+  // 404 entity not found -> execution (NOT installation)
+  await assert.rejects(
+    runWithUpdates([
+      { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed', rawOutput: { output: 'Agent execution terminated due to error. ("agent executor error: Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []")' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Requested entity was not found.' } },
+    ]),
+    error => error.category === 'execution' && /Requested entity was not found/i.test(error.message)
+  );
+
+  // 429 quota -> quota
+  await assert.rejects(
+    runWithUpdates([
+      { sessionUpdate: 'tool_call_update', toolCallId: 't2', status: 'failed', rawOutput: { output: 'Agent execution terminated due to error. ("agent executor error: Error 429, Message: Individual quota reached, Status: RESOURCE_EXHAUSTED")' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Usage Limit Reached\n\nYou have reached your current quota for this period.' } },
+    ]),
+    error => error.category === 'quota' && /Usage Limit Reached/i.test(error.message)
+  );
+
+  // 502 bad gateway -> network
+  await assert.rejects(
+    runWithUpdates([
+      { sessionUpdate: 'tool_call_update', toolCallId: 't3', status: 'failed', rawOutput: { output: 'Agent execution terminated due to error. ("agent executor error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway")' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway' } },
+    ]),
+    error => error.category === 'network' && /502 Bad Gateway/i.test(error.message)
+  );
+
+  // Zero-tool quota refusal text alone -> quota
+  await assert.rejects(
+    runWithUpdates([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Usage Limit Reached\n\nYou have reached your current quota for this period.' } },
+    ]),
+    error => error.category === 'quota' && /Usage Limit Reached/i.test(error.message)
+  );
+
+  // Retryable error followed by subsequent tool progress recovers and completes
+  const recovered = await runWithUpdates([
+    { sessionUpdate: 'tool_call_update', toolCallId: 't4', status: 'failed', rawOutput: { output: 'Encountered retryable error from model provider: Agent execution terminated due to error. ("Error 502, Message: Bad Gateway")' } },
+    { sessionUpdate: 'tool_call', toolCallId: 't5', title: 'Read file', kind: 'read', status: 'completed' },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered and finished.' } },
+  ]);
+  assert(recovered.some(event => event.type === 'turn.completed'), 'A recovered retryable error completes normally.');
+
+  // Real shell command failing with exitCode and printing the phrase is NOT treated as an Antigravity runtime termination
+  const shellFailed = await runWithUpdates([
+    { sessionUpdate: 'tool_call_update', toolCallId: 't6', status: 'failed', rawOutput: { exitCode: 1, output: 'Agent execution terminated due to error.' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The test script printed that line and exited 1.' } },
+  ]);
+  assert(shellFailed.some(event => event.type === 'turn.completed'), 'A command with an exitCode is normal tool output.');
+});
+
+test('configureAntigravitySession reports offered models with structured metadata and runGemini does not persist an unconfigured session', async t => {
+  const root = folder(t), bin = path.join(root, 'agy_acp_server.par');
+  const client = new Client();
+  client.initialized = { ...initialized, agentCapabilities: { ...initialized.agentCapabilities, loadSession: true, sessionCapabilities: { additionalDirectories: {}, resume: {} } } };
+  const events = [];
+  await assert.rejects(
+    runGemini({ bin, googleRoot: root, workspace: root, prompt: 'Hello', mode: 'edit', model: 'gemini-4-neon' }, {
+      clientFactory: () => client,
+      event: value => events.push(value),
+      metadata() {},
+      approval: async () => true,
+    }),
+    error => error.code === 'antigravity_option_unavailable'
+      && error.configId === 'model'
+      && error.requestedValue === 'gemini-4-neon'
+      && Array.isArray(error.offeredValues)
+      && error.offeredValues.includes('native-default')
+      && /gemini-4-neon/.test(error.message)
+      && /offered:.*native-default/.test(error.message)
+  );
+  assert.equal(events.some(event => event.type === 'thread.started'), false, 'Unconfigured session must not be saved.');
+  assert.equal(client.requests.some(req => req.method === 'session/prompt'), false, 'No prompt is sent.');
+});
+
+test('routed Antigravity runs fall back when a cached model is temporarily omitted, while manual runs fail cleanly', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-google-fallback-')));
+  const bin = googleRuntimePath(root), protocol = path.join(root, 'protocol.mjs'), workspace = path.join(root, 'workspace');
+  fs.mkdirSync(path.dirname(bin), { recursive: true }); fs.mkdirSync(workspace);
+  const resumable = { ...initialized, agentCapabilities: { ...initialized.agentCapabilities, loadSession: true, sessionCapabilities: { additionalDirectories: {}, resume: {} } } };
+  const offeredSession = {
+    sessionId: 'google-fallback-session',
+    _meta: { antigravity: { tier: { id: 'personal-free', name: 'Google account' } } },
+    configOptions: [
+      { id: 'mode', currentValue: 'auto_edit', options: [{ value: 'default' }, { value: 'auto_edit' }] },
+      { id: 'model', currentValue: 'gemini-4-carbon', options: [{ name: 'Current models', options: [{ value: 'claude-sonnet-4-5', name: 'Claude' }, { value: 'gemini-4-carbon', name: 'Gemini Carbon' }, { value: 'gemini-4-hydrogen', name: 'Gemini Hydrogen' }] }] },
+      { id: 'thinking_level', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+    ],
+  };
+  fs.writeFileSync(protocol, `#!${process.execPath}
+import readline from 'node:readline';
+const initialized=${JSON.stringify(resumable)},session=${JSON.stringify(offeredSession)},send=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}));
+for await(const line of readline.createInterface({input:process.stdin})){const m=JSON.parse(line);
+if(m.method==='initialize')send({id:m.id,result:initialized});
+if(m.method==='session/new')send({id:m.id,result:session});
+if(m.method==='session/set_config_option'){session.configOptions.find(o=>o.id===m.params.configId).currentValue=m.params.value;send({id:m.id,result:{configOptions:session.configOptions}});}
+if(m.method==='session/prompt'){send({method:'session/update',params:{sessionId:session.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Fallback reply on '+session.configOptions.find(o=>o.id==='model').currentValue}}}});send({id:m.id,result:{stopReason:'end_turn'}});}}
+`, { mode: 0o700 });
+  fs.symlinkSync(protocol, bin);
+  const broker = new Broker({ workspace, dataDir: path.join(root, 'journal'), googleRoot: root, bins: { gemini: bin } });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  broker.availableProviders = () => ['gemini'];
+  broker.handoff.account = async () => ({ installed: true, available: true, authenticated: true, billingSource: 'subscription', source: 'antigravity-acp', capabilities: { additionalDirectories: true } });
+  broker.checks.usage = async () => ({ available: true, checkedAt: new Date().toISOString(), windows: [{ label: '5-hour', usedPercent: 10, resetsAt: new Date(Date.now() + 3600000).toISOString() }] });
+  const staleModels = [
+    { id: 'gemini-4-neon', model: 'gemini-4-neon', displayName: 'Gemini Neon', supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
+    { id: 'gemini-4-carbon', model: 'gemini-4-carbon', displayName: 'Gemini Carbon', supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
+    { id: 'gemini-4-hydrogen', model: 'gemini-4-hydrogen', displayName: 'Gemini Hydrogen', supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] },
+  ];
+  broker.router.readings.set('gemini', {
+    at: Date.now(), bin,
+    account: { installed: true, authenticated: true, billingSource: 'subscription', source: 'antigravity-acp' },
+    usage: { available: true, checkedAt: new Date().toISOString(), windows: [{ label: '5-hour', usedPercent: 10, resetsAt: new Date(Date.now() + 3600000).toISOString() }] },
+    models: [...staleModels],
+  });
+
+  // 1. Routed run automatically falls back to an offered Gemini model (and filters out non-Gemini models)
+  const routed = broker.get(broker.create().id);
+  broker.setRouting(routed, { mode: 'smart' });
+  broker.start(routed, { text: 'Build the feature', provider: 'gemini', mode: 'edit', model: 'gemini-4-neon', effort: 'high', requestId: 'routed-1', routing: { mode: 'smart', tier: 'deep', reason: 'Deep work' } });
+  await broker.running.done;
+  await broker.checkpoints.idle();
+  assert.equal(routed.status, 'complete');
+  assert.equal(routed.lastRun.routingFallback.fromModel, 'gemini-4-neon');
+  assert.match(routed.lastRun.model, /^gemini-4-(?:carbon|hydrogen)$/);
+  assert(routed.messages.some(m => m.role === 'assistant' && /Fallback reply on gemini-4-/.test(m.text)));
+  const cachedIds = broker.router.readings.get('gemini').models.map(m => m.id);
+  assert.equal(cachedIds.includes('gemini-4-neon'), false, 'Unoffered model is trimmed from cached router readings.');
+  assert.equal(cachedIds.includes('claude-sonnet-4-5'), false, 'Non-Gemini models are never added to Gemini readings.');
+
+  // 2. Manual run does NOT silently switch models and does NOT persist an unconfigured session
+  const manual = broker.get(broker.create().id);
+  broker.start(manual, { text: 'Use neon only', provider: 'gemini', mode: 'edit', model: 'gemini-4-neon', effort: 'high', requestId: 'manual-1' });
+  await broker.running.done;
+  await broker.checkpoints.idle();
+  assert.equal(manual.status, 'incomplete');
+  assert.equal(manual.sessions.gemini, undefined, 'Failed unprompted session must not be persisted.');
+  assert(manual.messages.some(m => m.role === 'error' && /gemini-4-neon/.test(m.text) && /offered:.*gemini-4-carbon/.test(m.text)));
 });

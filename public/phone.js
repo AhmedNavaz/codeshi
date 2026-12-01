@@ -851,13 +851,13 @@
       if (S.retry?.key !== key) S.retry = { key, id: L.requestId(crypto) };
       const requestId = S.retry.id;
       if (S.draft) {
-        const task = await api('/api/tasks', { body: { executionRevision: S.c?.execution?.defaults?.revision ?? 0, text, attachments: files, provider, model: model || null, effort: effort || null, mode, approvalPolicy, routing: note, requestId, billingConfirmed, folderId: S.draft, includeHistory: false, dependsOn: null } });
+        const task = await api('/api/tasks', { body: { executionRevision: S.c?.execution?.defaults?.revision ?? S.c?.executionRevision ?? 0, text, attachments: files, provider, model: model || null, effort: effort || null, mode, approvalPolicy, routing: note, requestId, billingConfirmed, folderId: S.draft, includeHistory: false, dependsOn: null } });
         clearComposer(draft);
         await selectThread(task.id);
         return;
       }
-      if (queueing) await api(endpoint('queue'), { body: { executionRevision: S.c?.execution?.defaults?.revision ?? 0, action: 'add', text, provider, model: model || null, effort: effort || null, mode, approvalPolicy, attachments: files, billingConfirmed, ...(note ? { routing: note } : {}) } });
-      else await api(endpoint('messages'), { body: { executionRevision: S.c?.execution?.defaults?.revision ?? 0, text, attachments: files, provider, mode, approvalPolicy, requestId, model: model || undefined, effort: effort || null, routing: note, billingConfirmed } });
+      if (queueing) await api(endpoint('queue'), { body: { executionRevision: S.c?.execution?.defaults?.revision ?? S.c?.executionRevision ?? 0, action: 'add', text, provider, model: model || null, effort: effort || null, mode, approvalPolicy, attachments: files, billingConfirmed, ...(note ? { routing: note } : {}) } });
+      else await api(endpoint('messages'), { body: { executionRevision: S.c?.execution?.defaults?.revision ?? S.c?.executionRevision ?? 0, text, attachments: files, provider, mode, approvalPolicy, requestId, model: model || undefined, effort: effort || null, routing: note, billingConfirmed } });
       clearComposer(draft);
       pinned = true;
       await refreshConversation();
@@ -1372,7 +1372,7 @@
   function setRouting(mode) {
     const auto = routing();
     return attempt(async () => {
-      await api(endpoint('routing'), { body: mode ? { mode, allowApi: auto?.allowApi === true, check: auto?.check === true, executionRevision: S.c?.execution?.defaults?.revision ?? 0 } : { mode: null, executionRevision: S.c?.execution?.defaults?.revision ?? 0 } });
+      await api(endpoint('routing'), { body: mode ? { mode, allowApi: auto?.allowApi === true, check: auto?.check === true, executionRevision: S.c?.execution?.defaults?.revision ?? S.c?.executionRevision ?? 0 } : { mode: null, executionRevision: S.c?.execution?.defaults?.revision ?? S.c?.executionRevision ?? 0 } });
       await refreshConversation(); drawSheet();
     });
   }

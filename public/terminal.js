@@ -300,7 +300,9 @@
         id: tabKey(tab.id), projectId: id, kind: 'terminal', title: names[index] || 'Terminal', element: group.root,
         state: tab.panes.some(item => item.status === 'failed' || (item.exitCode != null && item.exitCode !== 0)) ? 'failed' : tab.panes.some(live) ? 'running' : 'finished',
         restore: { panes: tab.panes.map(item => ({ folderId: item.folderId })), split: tab.panes[1]?.split || null },
-        onSelect: () => { layout(id).tab = tab.id; requestAnimationFrame(() => { fitVisible(); focusPane(); }); },
+        // The shell takes focus once its tab is in front, unless the tab's name is being edited (double-clicking a tab
+        // selects it, then opens its name).
+        onSelect: () => { layout(id).tab = tab.id; requestAnimationFrame(() => { fitVisible(); if (!window.relayTabs?.renaming?.()) focusPane(); }); },
         onClose: () => end(tab.panes.map(item => item.id), id),
       });
     }
@@ -332,7 +334,10 @@
     if (!first) return;
     if (panes[1] && saved.projectId === projectId()) await start(panes[1].folderId, { split: { of: first.id, direction: saved.restore.split === 'down' ? 'down' : 'right' } });
     restored.delete(groupKey(saved.projectId, saved.id));
-    window.relayTabs.remove(saved.id, { projectId: saved.projectId }); saved.element?.remove();
+    // The new shell's tab takes the remembered tab's place and name.
+    if (window.relayTabs.adopt) window.relayTabs.adopt(saved.id, tabKey(first.tabId), saved.projectId);
+    else window.relayTabs.remove(saved.id, { projectId: saved.projectId });
+    saved.element?.remove();
   }
 
   function newUnified() {

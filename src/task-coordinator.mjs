@@ -703,8 +703,9 @@ export class TaskCoordinator {
         if (boardCard?.needsRecheck || boardCard?.invalidatedBy) this.main.board.update(c, boardCard, { needsRecheck: false, invalidatedBy: null });
       }
     }
-    const mergePending = task.mode === 'worktree' && !this.emptyCopy(c, task);
-    if (evaluated.outcome === 'failed' && dependents) this.main.message(c, 'system', plan ? `The tests failed on step ${task.plan.number}, “${step.title}”, so the steps after it wait. Fix it in its task, or ${mergePending ? 'merge it anyway' : 'continue anyway from the plan'}.` : `The tests failed on “${step.title}”, so the cards after it wait. Fix it in its task, or ${mergePending ? 'merge it anyway' : 'continue anyway from the Plan'}.`);
+    const mergePending = task.mode === 'worktree' && task.status === 'complete' && !this.emptyCopy(c, task);
+    // Only a finished card's failed tests hold the cards after it; a merged one checked again holds nothing.
+    if (evaluated.outcome === 'failed' && dependents && task.status === 'complete') this.main.message(c, 'system', plan ? `The tests failed on step ${task.plan.number}, “${step.title}”, so the steps after it wait. Fix it in its task, or ${mergePending ? 'merge it anyway' : 'continue anyway from the plan'}.` : `The tests failed on “${step.title}”, so the cards after it wait. Fix it in its task, or ${mergePending ? 'merge it anyway' : 'continue anyway from the Plan'}.`);
     setImmediate(() => this.tick(c));
   }
   // The test command marked in the Run panel, on a temporary copy of the step's result: the folder as it is for a step
@@ -720,7 +721,7 @@ export class TaskCoordinator {
     if (!task.repoRoot || !fs.existsSync(task.repoRoot)) return { reason: `${task.folderName} isn’t a Git repository, so its tests can’t run on a separate copy.` };
     if (this.checking.has(task.id)) return { reason: 'Its tests were already running.' };
     let plan = { writes: [] };
-    if (task.mode === 'worktree') {
+    if (task.mode === 'worktree' && task.status !== 'integrated') {
       if (!task.worktree || !fs.existsSync(task.worktree)) return { reason: 'Its working copy is gone.' };
       plan = this.planFor(c, task).plan;
       if (plan.conflicts) return { reason: 'Its changes conflict with the folder, so the tests can’t run until that is resolved.' };
@@ -730,14 +731,15 @@ export class TaskCoordinator {
     try {
       const result = await checkCombined({ root: task.repoRoot, prefix: task.prefix || '', plan, command: command.command, directory: command.directory || '', target: path.join(this.directory(task), `check-${randomUUID().slice(0, 8)}`), signal: abort.signal });
       // A copy's result is the one the merge review shows, so the tests needn't run twice.
-      if (task.mode === 'worktree' && !this.closed) this.update(c, task, { check: { digest: plan.digest, status: result.status, exitCode: result.exitCode, output: result.output, command: command.command, at: new Date().toISOString() } });
+      if (task.mode === 'worktree' && task.status !== 'integrated' && !this.closed) this.update(c, task, { check: { digest: plan.digest, status: result.status, exitCode: result.exitCode, output: result.output, command: command.command, at: new Date().toISOString() } });
       return { command: command.command, result };
     } catch (error) { return { command: command.command, result: { status: 'failed', exitCode: null, output: String(error.message).slice(0, 2000) } }; }
     finally { this.checking.delete(task.id); this.main.emit('update', { conversationId: c.id }); }
   }
   recheckStep(c, plan, stepId) { this.recheckTask(c, this.stepTask(c, plan, stepId)); }
   recheckTask(c, task) {
-    if (task.status !== 'complete') throw fail(task.board ? 'Only a card that finished in place can be checked again. One in its own copy is tested when you review it.' : 'Only a finished step can be checked again.');
+    // A Plan card merged from its own copy is checked on the folder, where its changes now are (#89).
+    if (task.status !== 'complete' && !(task.board && task.status === 'integrated')) throw fail(task.board ? 'Only a card that finished in place can be checked again. One in its own copy is tested when you review it.' : 'Only a finished step can be checked again.');
     if (task.stepCheck?.status === 'running' || this.checking.has(task.id)) throw fail('Its tests are already running.');
     const check = { id: randomUUID().slice(0, 8), status: 'running', at: new Date().toISOString() };
     this.update(c, task, { stepCheck: check });

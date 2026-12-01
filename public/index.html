@@ -274,6 +274,8 @@
           <button id="main-tab-new" class="main-tab-new icon-button" type="button" aria-label="New terminal" title="New terminal (⌃⇧`)">+</button>
         </div>
         <section id="cli-view" class="cli-view" role="tabpanel" aria-labelledby="main-tab-cli" hidden><div id="cli-views" class="cli-views"></div><p id="cli-message" class="cli-message" role="status" hidden></p></section>
+        <!-- Above the work area rather than inside the chat, so a notice shows whichever tab is in front (#193). -->
+        <div id="notice" class="notice" role="alert" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></svg><span id="notice-text"></span><button id="notice-retry" type="button">Retry</button><button id="notice-dismiss" class="icon-button" type="button" aria-label="Dismiss notification"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
         <div id="main-work-area" class="main-work-area">
         <div id="chat-stage" class="chat-stage" role="tabpanel" aria-labelledby="main-tab-chat">
         <div id="flow-strip" class="flow-strip" role="group" aria-label="Flow panels" hidden></div>
@@ -309,8 +311,6 @@
           <form id="folder-form" class="folder-form"><label>Folders <span>one path per line</span><textarea id="folder-path" name="folders" autocomplete="off" placeholder="~/projects/backend&#10;~/projects/shared" rows="3" required spellcheck="false"></textarea></label><div class="form-actions"><button id="pick-add-folder" class="secondary-button" type="button" hidden>Choose folders…</button><button id="save-folder" class="primary-button" type="submit"><span id="save-folder-label">Add folder</span> <span aria-hidden="true">→</span></button></div></form>
           <p id="folder-error" class="project-error" role="alert" hidden></p>
         </section>
-
-        <div id="notice" class="notice" role="alert" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></svg><span id="notice-text"></span><button id="notice-retry" type="button">Retry</button><button id="notice-dismiss" class="icon-button" type="button" aria-label="Dismiss notification"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
 
         <section id="previous-chats-notice" class="previous-chats-notice" aria-label="Previous project conversations" hidden><p id="previous-chats-text" role="status"></p><div class="previous-chats-actions"><button id="review-previous-chats" class="secondary-button" type="button">Review conversations</button><button id="dismiss-previous-chats" class="text-link" type="button">Not now</button></div></section>
 
