@@ -1,5 +1,5 @@
 import { GeminiClient } from './acp-client.mjs';
-import { createGoogleMetadataClient, initializeAntigravity, verifyAntigravity, antigravityAccount, antigravityRelay } from './antigravity.mjs';
+import { createGoogleMetadataClient, initializeAntigravity, verifyAntigravity, antigravityAccount, antigravityRelay, trackProbeSession, closeProbeClient } from './antigravity.mjs';
 import { antigravityVersion } from './antigravity-install.mjs';
 
 const unavailable = reason => ({ available: false, source: 'antigravity-acp', windows: [], reason });
@@ -37,8 +37,8 @@ export function parseGoogleQuota(report) {
 }
 
 export async function googleQuota(options, clientFactory = options => new GeminiClient(options)) {
-  const { client, cwd } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
-  let sessionId, report = '', unsupported = false;
+  const { client, cwd, geminiHome } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
+  let sessionId = null, report = '', unsupported = false;
   client.on('message', message => {
     const p = message.params || {};
     if (message.id !== undefined) { unsupported = true; return; }
@@ -55,12 +55,14 @@ export async function googleQuota(options, clientFactory = options => new Gemini
     // The pinned runtime intercepts this exact built-in command before the LLM
     // and hooks. Never fall back to asking a model to estimate account usage.
     if (initialized.agentInfo.version !== antigravityVersion) return unavailable('Usage is not verified for this Antigravity runtime version. Check Models & Quota in Antigravity.');
-    const session = await client.request('session/new', { cwd, mcpServers: [] }, 15000); sessionId = session.sessionId;
-    if (typeof sessionId !== 'string' || !sessionId) return unavailable('Google did not open a usage session.');
+    const session = await client.request('session/new', { cwd, mcpServers: [] }, 15000);
+    sessionId = typeof session?.sessionId === 'string' && session.sessionId ? session.sessionId : null;
+    if (!sessionId) return unavailable('Google did not open a usage session.');
+    trackProbeSession(sessionId);
     const result = await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/usage' }] }, 15000);
     if (result.stopReason !== 'end_turn' || unsupported) return unavailable('Google could not complete its usage report.');
     return { ...parseGoogleQuota(report), plan: antigravityAccount(session).planType || null, defaultModel: session.configOptions?.find(option => option.id === 'model')?.currentValue || null };
   } catch (error) {
     return unavailable(/authenticat|sign.?in|login/i.test(error.message) ? 'Sign in with Google through this connection to read its quota.' : 'Google usage could not be read. Refresh or check Models & Quota in Antigravity.');
-  } finally { client.close(); }
+  } finally { await closeProbeClient(client, geminiHome, sessionId); }
 }

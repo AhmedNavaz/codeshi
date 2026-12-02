@@ -108,6 +108,7 @@ export function commandFor(provider, { mode, approvalPolicy = 'ask', sessionId, 
 const ROUTING_MODES = ['saver', 'smart', 'ultra', 'saving', 'balanced', 'quality'], TIERS = ['light', 'standard', 'deep'];
 const normalizeRoutingMode = mode => ({ saving: 'saver', balanced: 'smart', quality: 'ultra' })[mode] || mode;
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const PACING_POSTURES = ['conserve', 'balanced', 'generous', 'abundant'];
 // What Auto chose and why, as shown before sending; kept with the run and its prompt.
 export function routingNote(routing) {
   if (routing === null || routing === undefined) return null;
@@ -119,7 +120,10 @@ export function routingNote(routing) {
   const assessed = routing.assessment;
   const assessment = assessed && typeof assessed.id === 'string' && TIERS.includes(assessed.tier) && ['low', 'medium', 'high'].includes(assessed.effort) && ['agent', 'local', 'fallback', 'plan'].includes(assessed.source)
     ? { id: assessed.id.slice(0, 128), tier: assessed.tier, effort: assessed.effort, source: assessed.source, reason: typeof assessed.reason === 'string' ? assessed.reason.slice(0, 300) : '', ...(Number.isFinite(assessed.ms) ? { ms: assessed.ms } : {}) } : null;
-  return { mode, reason: typeof routing.reason === 'string' ? routing.reason.slice(0, 300) : '', ...(TIERS.includes(routing.tier) ? { tier: routing.tier } : {}), ...(routing.steppedDown === true ? { steppedDown: true } : {}), ...(routing.plannedHandoff === true ? { plannedHandoff: true } : {}), ...(['expiring', 'asked'].includes(routing.remainder) ? { remainder: routing.remainder } : {}), ...(assessment ? { assessment } : {}), ...(escalation ? { escalation } : {}) };
+  const pace = routing.pacing;
+  const pacing = pace && typeof pace === 'object' && PACING_POSTURES.includes(pace.posture)
+    ? { posture: pace.posture, ...(Number.isFinite(pace.ratio) ? { ratio: Math.round(pace.ratio * 100) / 100 } : {}), ...(Number.isInteger(pace.accounts) && pace.accounts >= 0 ? { accounts: pace.accounts } : {}) } : null;
+  return { mode, reason: typeof routing.reason === 'string' ? routing.reason.slice(0, 300) : '', ...(TIERS.includes(routing.tier) ? { tier: routing.tier } : {}), ...(routing.steppedDown === true ? { steppedDown: true } : {}), ...(routing.plannedHandoff === true ? { plannedHandoff: true } : {}), ...(['expiring', 'asked'].includes(routing.remainder) ? { remainder: routing.remainder } : {}), ...(pacing ? { pacing } : {}), ...(assessment ? { assessment } : {}), ...(escalation ? { escalation } : {}) };
 }
 
 // Where each new imported message goes, as the id of the message it follows (null for the start). A run's prompt and replies stay together as one turn,
@@ -137,7 +141,7 @@ function importPlaces(existing, entries) {
 }
 
 export class Broker extends EventEmitter {
-  constructor({ workspace, workspaces = [], workspaceFolders = [], dataDir, googleRoot = path.join(dataDir, 'google'), bins = {}, acquireMutation = () => ({ release() {}, setProcess() {} }), acquireFolders, withFolders, activeMutations, lane = false, contextPolicy = 'task', handoffPreferences = () => ({ threshold: 90, automatic: false }), verificationCadence = () => 'as-needed', contextLimit = () => 'auto', contextRouting = () => null, tests = null, accounts = null, workspaceId = null }) {
+  constructor({ workspace, workspaces = [], workspaceFolders = [], dataDir, googleRoot = path.join(dataDir, 'google'), bins = {}, acquireMutation = () => ({ release() {}, setProcess() {} }), acquireFolders, withFolders, activeMutations, lane = false, contextPolicy = 'task', handoffPreferences = () => ({ threshold: 90, automatic: false }), verificationCadence = () => 'as-needed', contextLimit = () => 'auto', contextRouting = () => null, usageHabits = () => null, tests = null, accounts = null, workspaceId = null }) {
     super();
     // The workspace this broker works for, a task's lane included, so Activity can count its runs there (#199).
     this.workspaceId = workspaceId;
@@ -155,7 +159,7 @@ export class Broker extends EventEmitter {
       return { id: configured?.id || createHash('sha256').update(directory).digest('hex').slice(0, 16), name: configured?.name || path.basename(directory), ...(configured?.displayName ? { displayName: configured.displayName } : {}), path: directory };
     });
     this.workspaceSignature = createHash('sha256').update(JSON.stringify({ primary: this.workspace, roots: [...this.workspaces].sort() })).digest('hex');
-    this.dataDir = dataDir; this.googleRoot = googleRoot; this.verificationCadence = verificationCadence; this.contextLimit = contextLimit; this.contextRouting = contextRouting;
+    this.dataDir = dataDir; this.googleRoot = googleRoot; this.verificationCadence = verificationCadence; this.contextLimit = contextLimit; this.contextRouting = contextRouting; this.usageHabits = usageHabits;
     this.skills = new SkillCatalog(this);
     this.attachments = new AttachmentStore(dataDir);
     // The saved file index each fresh brief looks files up in (#85), kept next to the journal.
@@ -1139,7 +1143,7 @@ export class Broker extends EventEmitter {
       ...(contextTokens >= 4000 ? { contextTokens } : {}),
       ...(neededSkills.length ? { skills: neededSkills } : {}),
     });
-    const choice = globalThis.relayRouting.route({ text, attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ descriptor, ...row }) => row), current: failedProvider, allowApi, quotaThreshold: threshold });
+    const choice = globalThis.relayRouting.route({ text, attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ descriptor, ...row }) => row), current: failedProvider, allowApi, quotaThreshold: threshold, habits: this.usageHabits?.() || null });
     if (!choice || choice.error || choice.quota?.state !== 'ok') return null;
     const chosenRow = candidates.find(item => item.provider === choice.provider);
     return {
@@ -1147,7 +1151,7 @@ export class Broker extends EventEmitter {
       model: choice.model,
       effort: choice.effort,
       steppedDown: choice.steppedDown || false,
-      routing: { mode, reason: choice.reason, tier: choice.tier, ...(savedAssessment ? { assessment: savedAssessment } : {}), ...(choice.escalation ? { escalation: choice.escalation } : {}) },
+      routing: { mode, reason: choice.reason, tier: choice.tier, ...(choice.pacing ? { pacing: { posture: choice.pacing.posture, ratio: choice.pacing.ratio, accounts: choice.pacing.accounts } } : {}), ...(savedAssessment ? { assessment: savedAssessment } : {}), ...(choice.escalation ? { escalation: choice.escalation } : {}) },
       usage: chosenRow?.usage || null,
       account: chosenRow?.account || null,
       quota: choice.quota
@@ -1274,7 +1278,7 @@ export class Broker extends EventEmitter {
         ...(local ? { local } : {}), ...(review ? { review } : {}), ...(orchestrate ? { orchestration: { goal: text, ...(documents.length ? { documents } : {}), ...(typeof replaces === 'string' && /^[\w-]{1,80}$/.test(replaces) ? { replaces } : {}) } } : {}), ...(c.messages.every(m => m.role !== 'user') ? { title: text.slice(0, 64) } : {}),
         ...(routing ? { routing } : {}), ...(retryOf ? { retryOf } : {}),
         ...(automaticReview ? { automaticReview } : {}),
-        message: { id: randomUUID(), role: 'user', text, ...(author ? { author } : {}), ...(text === continuationRequest ? { continuation: true } : {}), ...(local ? { connection: 'local' } : {}), ...(review ? { reviewId: runId } : {}), ...(orchestrate ? { orchestrationId: runId } : {}), ...(attachments.length ? { attachments } : {}), ...(routing ? { routing: { mode: routing.mode, reason: routing.reason, policy: globalThis.relayRouting.POLICY_VERSION, ...(routing.selectedBy === 'you' ? { selectedBy: 'you' } : {}), ...(routing.tier ? { tier: routing.tier } : {}), ...(routing.steppedDown ? { steppedDown: true } : {}), ...(routing.plannedHandoff ? { plannedHandoff: true } : {}), ...(routing.assessment ? { ratedBy: routing.assessment.source, ...(routing.assessment.ms ? { ratedMs: routing.assessment.ms } : {}) } : {}), model, effort } } : {}), ...(retryOf ? { retry: { of: retryOf } } : {}), provider, createdAt: new Date().toISOString(), runId } });
+        message: { id: randomUUID(), role: 'user', text, ...(author ? { author } : {}), ...(text === continuationRequest ? { continuation: true } : {}), ...(local ? { connection: 'local' } : {}), ...(review ? { reviewId: runId } : {}), ...(orchestrate ? { orchestrationId: runId } : {}), ...(attachments.length ? { attachments } : {}), ...(routing ? { routing: { mode: routing.mode, reason: routing.reason, policy: globalThis.relayRouting.POLICY_VERSION, ...(routing.selectedBy === 'you' ? { selectedBy: 'you' } : {}), ...(routing.tier ? { tier: routing.tier } : {}), ...(routing.steppedDown ? { steppedDown: true } : {}), ...(routing.plannedHandoff ? { plannedHandoff: true } : {}), ...(routing.pacing ? { pacing: routing.pacing } : {}), ...(routing.assessment ? { ratedBy: routing.assessment.source, ...(routing.assessment.ms ? { ratedMs: routing.assessment.ms } : {}) } : {}), model, effort } } : {}), ...(retryOf ? { retry: { of: retryOf } } : {}), provider, createdAt: new Date().toISOString(), runId } });
     } catch (error) { lease.release(); throw error; }
     for (const skill of prepared.metadata?.skills || []) this.message(c, 'activity', skill.route === 'native' && !skill.delivered ? `Asked ${AGENT_NAMES[provider] || provider} to use skill ${skill.name}: ${skill.reason}` : `Using skill ${skill.name}: ${skill.reason}`, provider);
     // A message sent by hand takes the place of a wait for a reset.

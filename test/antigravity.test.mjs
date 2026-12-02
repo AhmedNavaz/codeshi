@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { antigravityInvocation, antigravitySessionParams, antigravityQuestion, antigravityInitializeTimeout, antigravityProbeTimeout, configureAntigravitySession, googleMetadata, connectGoogle, closeGoogleConnections, verifyAntigravity } from '../src/antigravity.mjs';
+import { antigravityInvocation, antigravitySessionParams, antigravityQuestion, antigravityInitializeTimeout, antigravityProbeTimeout, configureAntigravitySession, googleMetadata, connectGoogle, closeGoogleConnections, verifyAntigravity, antigravityPlanMcpServer, antigravityPlanPrompt, PLAN_MCP_SERVER, PLAN_MCP_TOOL, antigravityConversationsDir, antigravityBrainDir, sweepAntigravityProbeSessions } from '../src/antigravity.mjs';
 import { GeminiClient } from '../src/acp-client.mjs';
 import { accountStatus, listModels, connectAccount, disconnectAccount } from '../src/providers.mjs';
 import { installAntigravity, googleRuntimePath } from '../src/antigravity-install.mjs';
@@ -14,6 +14,7 @@ import { resolveBinary } from '../src/resolve-binary.mjs';
 import { runGemini } from '../src/gemini.mjs';
 import { Broker } from '../src/broker.mjs';
 
+const expectedPlanParams = () => ({ mcpServers: [antigravityPlanMcpServer()], _meta: { antigravity: { eagerMcpServers: [PLAN_MCP_SERVER], systemPrompt: { append: antigravityPlanPrompt } } } });
 const initialized = { protocolVersion: 1, agentInfo: { name: 'antigravity-acp', version: '1.4.5' }, authMethods: [{ id: 'oauth-personal' }], agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { additionalDirectories: {} } } };
 const session = () => ({ sessionId: 'google-session', _meta: { antigravity: { tier: { id: 'personal-free', name: 'Google account' } } }, configOptions: [{ id: 'mode', currentValue: 'auto_edit', options: [{ value: 'default' }, { value: 'auto_edit' }, { value: 'yolo' }] }, { id: 'model', currentValue: 'native-default', options: [{ name: 'Current models', options: [{ value: 'native-default', name: 'Provider default' }, { value: 'native-alternative', name: 'Alternative' }] }] }, { id: 'thinking_level', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] });
 function folder(t) { const root = fs.mkdtempSync(path.join(os.tmpdir(), 'throughline-google-test-')); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; }
@@ -40,7 +41,7 @@ test('Google setup isolates native configuration, negotiates folder scope and re
     assert.equal(options.env.GEMINI_HOME, path.join(root, 'profile')); assert.equal(options.env.ANTIGRAVITY_HARNESS_PATH, path.join(root, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external')); assert.equal(options.env.AGY_ACP_DISABLE_WORKSPACE_TRUST, undefined);
     assert.equal(options.env.GOOGLE_API_KEY, undefined); assert.equal(options.env.GEMINI_API_KEY, undefined);
     assert.throws(() => antigravityInvocation({ bin, googleRoot: root, mode: 'read' }), /verified read-only/);
-    assert.deepEqual(antigravitySessionParams(initialized, { workspace: root, workspaces: [root, path.join(root, 'other'), path.join(root, 'other')] }), { cwd: root, additionalDirectories: [path.join(root, 'other')], mcpServers: [] });
+    assert.deepEqual(antigravitySessionParams(initialized, { workspace: root, workspaces: [root, path.join(root, 'other'), path.join(root, 'other')] }), { cwd: root, additionalDirectories: [path.join(root, 'other')], ...expectedPlanParams() });
   } finally { if (previous === undefined) delete process.env.AGY_ACP_DISABLE_WORKSPACE_TRUST; else process.env.AGY_ACP_DISABLE_WORKSPACE_TRUST = previous; }
   for (const version of ['0.99.0', '1.0.0', '1.4.4']) assert.throws(() => verifyAntigravity({ ...initialized, agentInfo: { ...initialized.agentInfo, version } }), /1.4.5/);
 });
@@ -100,7 +101,7 @@ test('Antigravity negotiates all workspace roots and bounds client file operatio
     }
   };
   await assert.rejects(runGemini(config, { clientFactory: () => client, event() {}, metadata() {}, approval: async request => { approved.push(request.input.path); return true; } }), /denied or unsupported/);
-  assert.deepEqual(client.requests.find(row => row.method === 'session/new').params, { cwd: first, additionalDirectories: [second], mcpServers: [] });
+  assert.deepEqual(client.requests.find(row => row.method === 'session/new').params, { cwd: first, additionalDirectories: [second], ...expectedPlanParams() });
   assert.deepEqual(approved, [path.join(first, 'same.txt'), path.join(second, 'same.txt')]);
   assert.equal(fs.readFileSync(path.join(first, 'same.txt'), 'utf8'), 'Updated first');
   assert.equal(fs.readFileSync(path.join(second, 'same.txt'), 'utf8'), 'Updated second');
@@ -114,7 +115,7 @@ test('Antigravity without additional-directory support rejects multiple roots be
   await assert.rejects(runGemini({ bin: path.join(root, 'agy_acp_server.par'), googleRoot: root, workspace: root, workspaces: [path.join(root, 'second')], mode: 'edit', prompt: 'Continue', relay: null }, { clientFactory: () => client, event() {}, metadata() {}, approval: async () => true }), error => /does not support additional workspace folders/.test(error.message) && error.details?.folderChoice);
   assert.deepEqual(client.requests.map(row => row.method), ['initialize']);
   assert(client.closed);
-  assert.deepEqual(antigravitySessionParams(client.initialized, { workspace: root }), { cwd: root, mcpServers: [] });
+  assert.deepEqual(antigravitySessionParams(client.initialized, { workspace: root }), { cwd: root, ...expectedPlanParams() });
   const metadataClient = new Client(); metadataClient.initialized = client.initialized;
   const result = await googleMetadata({ bin: path.join(root, 'agy_acp_server.par'), googleRoot: root, relay: null }, () => metadataClient);
   assert.equal(result.capabilities.additionalDirectories, false);
@@ -260,7 +261,7 @@ if(m.id===102&&m.result){send({method:'session/update',params:{sessionId:session
   assert.equal(broker.running, null, 'The worker finishes after the one-time approvals.');
   await run.done; await broker.checkpoints.idle();
   assert.equal(approvals[0].command, 'npm test');
-  assert.deepEqual(JSON.parse(fs.readFileSync(captured, 'utf8')), { cwd: folders[0].path, additionalDirectories: [folders[1].path], mcpServers: [] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(captured, 'utf8')), { cwd: folders[0].path, additionalDirectories: [folders[1].path], ...expectedPlanParams() });
   for (const folder of folders) assert.equal(fs.readFileSync(path.join(folder.path, 'same.txt'), 'utf8'), 'Updated ' + folder.id);
   assert.equal(conversation.status, 'complete'); assert.equal(conversation.lastRun.effectiveModel, 'native-alternative'); assert.equal(conversation.lastRun.effectiveEffort, 'high'); assert(conversation.messages.some(message => message.text === 'Google completed the task.')); assert.equal(conversation.sessions.gemini, undefined);
   await broker.close(); broker = open();
@@ -305,7 +306,7 @@ if(m.method==='session/prompt'){log({method:m.method,sessionId:m.params.sessionI
   assert.equal(c.status, 'complete'); assert.equal(c.sessions.gemini.id, 'google-session-1');
   assert.deepEqual([c.lastRun.context.sessionMode, c.lastRun.context.sessionReason, c.lastRun.effectiveEffort], ['resumed', 'same-agent-continuation', 'high']);
   const second = logged().filter(entry => entry.method === 'session/resume' || entry.method === 'session/prompt');
-  assert.deepEqual(second.at(-2), { method: 'session/resume', params: { sessionId: 'google-session-1', cwd: workspace, mcpServers: [] } });
+  assert.deepEqual(second.at(-2), { method: 'session/resume', params: { sessionId: 'google-session-1', cwd: workspace, ...expectedPlanParams() } });
   assert.equal(second.at(-1).sessionId, 'google-session-1');
   const continued = envelope(second.at(-1));
   assert.equal(continued.continuation.sessionMode, 'resumed'); assert.equal(continued.currentRequest, 'Second task');
@@ -581,4 +582,102 @@ if(m.method==='session/prompt'){send({method:'session/update',params:{sessionId:
   assert.equal(manual.status, 'incomplete');
   assert.equal(manual.sessions.gemini, undefined, 'Failed unprompted session must not be persisted.');
   assert(manual.messages.some(m => m.role === 'error' && /gemini-4-neon/.test(m.text) && /offered:.*gemini-4-carbon/.test(m.text)));
+});
+
+test('Antigravity coding sessions attach the eager update_plan MCP server and omit it for snapshots and assessments', t => {
+  const root = folder(t);
+  const coding = antigravitySessionParams(initialized, { workspace: root });
+  assert.equal(coding.mcpServers.length, 1);
+  assert.equal(coding.mcpServers[0].name, PLAN_MCP_SERVER);
+  assert.deepEqual(coding.mcpServers[0].env, [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]);
+  assert.deepEqual(coding._meta.antigravity.eagerMcpServers, [PLAN_MCP_SERVER]);
+  assert.match(coding._meta.antigravity.systemPrompt.append, /update_plan/);
+  assert.deepEqual(antigravitySessionParams(initialized, { workspace: root, reviewSnapshot: true }), { cwd: root, mcpServers: [] });
+  assert.deepEqual(antigravitySessionParams(initialized, { workspace: root, routingAssessment: true }), { cwd: root, mcpServers: [] });
+});
+
+test('Antigravity auto-approves update_plan, emits deduplicated relay.plan events, hides it from activity, and still prompts for other MCP tools', async t => {
+  const root = folder(t), client = new Client(), events = [], approvals = [];
+  const planMeta = { mcp: { server: PLAN_MCP_SERVER, tool: PLAN_MCP_TOOL }, is_mcp_tool_call: true };
+  const otherMeta = { mcp: { server: 'other_server', tool: 'update_plan' }, is_mcp_tool_call: true };
+  client.prompt = async () => {
+    const planArgs = {
+      explanation: 'Working through the fix',
+      plan: [
+        { step: 'Inspect files', status: 'completed' },
+        { step: 'Edit implementation', status: 'in_progress' },
+        { step: 'Run tests', status: 'pending' },
+      ],
+    };
+    const rawInput = { arguments: planArgs, ...planArgs };
+    client.emit('message', { method: 'session/update', params: { sessionId: client.state.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'plan-1', title: 'codeshi_plan_update_plan', kind: 'other', status: 'pending', rawInput, _meta: planMeta } } });
+    const perm = await client.rpc({ toolCall: { toolCallId: 'plan-1', title: 'codeshi_plan_update_plan', kind: 'other', rawInput, _meta: planMeta }, options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }] });
+    assert.equal(perm.result.outcome.optionId, 'once');
+    client.emit('message', { method: 'session/update', params: { sessionId: client.state.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'plan-1', status: 'in_progress', rawInput, _meta: planMeta } } });
+    // Terminal update carries no _meta or rawInput; must still stay hidden from activity items.
+    client.emit('message', { method: 'session/update', params: { sessionId: client.state.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'plan-1', status: 'completed', rawOutput: 'Plan updated.' } } });
+    // Another server with a tool of the same name is NOT auto-approved and IS surfaced.
+    const otherPerm = await client.rpc({ toolCall: { toolCallId: 'other-1', title: 'other_server_update_plan', kind: 'other', rawInput, _meta: otherMeta }, options: [{ kind: 'allow_once', optionId: 'once' }] });
+    assert.equal(otherPerm.result.outcome.optionId, 'once');
+  };
+  await runGemini(
+    { bin: path.join(root, 'agy_acp_server.par'), googleRoot: root, workspace: root, mode: 'edit', prompt: 'Fix it', relay: null },
+    { clientFactory: () => client, event: e => events.push(e), metadata() {}, approval: async req => { approvals.push(req); return true; } },
+  );
+  const plans = events.filter(e => e.type === 'relay.plan');
+  assert.equal(plans.length, 1, 'One tool call emits one relay.plan update.');
+  assert.deepEqual(plans[0], {
+    type: 'relay.plan',
+    explanation: 'Working through the fix',
+    steps: [
+      { text: 'Inspect files', status: 'done' },
+      { text: 'Edit implementation', status: 'active' },
+      { text: 'Run tests', status: 'pending' },
+    ],
+  });
+  assert.equal(events.some(e => ['item.started', 'item.completed'].includes(e.type) && e.item?.id === 'plan-1'), false, 'update_plan is kept out of the activity list.');
+  assert.equal(approvals.length, 1, 'Only the unrelated MCP server tool requested approval.');
+  assert.equal(approvals[0].title, 'other_server_update_plan');
+});
+
+test('Google metadata removes its own throwaway probe session and sweeps old probe sessions without touching real conversations', async t => {
+  const writeSession = (conv, brain, id, cwd, ageMs = 0) => {
+    for (const suffix of ['.db', '.db-shm', '.db-wal']) fs.writeFileSync(path.join(conv, id + suffix), 'x');
+    const metaPath = path.join(conv, id + '.meta');
+    fs.writeFileSync(metaPath, JSON.stringify({ cwd }));
+    fs.mkdirSync(path.join(brain, id), { recursive: true });
+    if (ageMs) { const ts = (Date.now() - ageMs) / 1000; fs.utimesSync(metaPath, ts, ts); }
+  };
+
+  // 1. googleMetadata deletes the session it just opened on close.
+  const metaRoot = folder(t), metaProfile = path.join(metaRoot, 'profile'), metaConv = antigravityConversationsDir(metaProfile), metaBrain = antigravityBrainDir(metaProfile);
+  fs.mkdirSync(metaConv, { recursive: true }); fs.mkdirSync(metaBrain, { recursive: true });
+  const client = new Client(), origRequest = client.request.bind(client);
+  client.request = async (method, params) => {
+    const res = await origRequest(method, params);
+    if (method === 'session/new') writeSession(metaConv, metaBrain, res.sessionId, params.cwd, 0);
+    return res;
+  };
+  await googleMetadata({ bin: path.join(metaRoot, 'agy_acp_server.par'), googleRoot: metaRoot, relay: null }, () => client);
+  for (const suffix of ['.db', '.db-shm', '.db-wal', '.meta']) {
+    assert.equal(fs.existsSync(path.join(metaConv, 'google-session' + suffix)), false, 'Probe file removed: ' + suffix);
+  }
+  assert.equal(fs.existsSync(path.join(metaBrain, 'google-session')), false);
+
+  // 2. Sweep removes only old inactive probe sessions and never touches real conversations.
+  const root = folder(t), profile = path.join(root, 'profile'), conv = antigravityConversationsDir(profile), brain = antigravityBrainDir(profile), metaDir = path.join(profile, 'metadata');
+  fs.mkdirSync(conv, { recursive: true }); fs.mkdirSync(brain, { recursive: true }); fs.mkdirSync(metaDir, { recursive: true });
+  writeSession(conv, brain, 'old-probe', metaDir, 5 * 60 * 1000);
+  writeSession(conv, brain, 'fresh-probe', metaDir, 0);
+  writeSession(conv, brain, 'active-probe', metaDir, 5 * 60 * 1000);
+  writeSession(conv, brain, 'real-run', path.join(root, 'my-project'), 5 * 60 * 1000);
+  const swept = await sweepAntigravityProbeSessions(profile, { minAgeMs: 60000, activeIds: new Set(['active-probe']) });
+  assert.equal(swept.removed, 1);
+  assert.equal(fs.existsSync(path.join(conv, 'old-probe.db')), false);
+  assert.equal(fs.existsSync(path.join(conv, 'old-probe.meta')), false);
+  assert.equal(fs.existsSync(path.join(brain, 'old-probe')), false);
+  assert.equal(fs.existsSync(path.join(conv, 'fresh-probe.meta')), true, 'Fresh probe session kept while potentially in flight.');
+  assert.equal(fs.existsSync(path.join(conv, 'active-probe.meta')), true, 'Active probe session kept.');
+  assert.equal(fs.existsSync(path.join(conv, 'real-run.db')), true, 'Real conversation never touched.');
+  assert.equal(fs.existsSync(path.join(brain, 'real-run')), true);
 });

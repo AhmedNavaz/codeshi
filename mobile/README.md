@@ -1,6 +1,12 @@
 # Codeshi app
 
-The Codeshi app for iPhone, iPad and Android (#207), available for iPhone on the [App Store](https://apps.apple.com/us/app/codeshi/id6840995268). It's React Native with Expo, in TypeScript, and connects to Codeshi on your computer through the encrypted relay (`src/phone-remote.mjs`) or directly on the same Wi-Fi.
+The Codeshi companion app, available for iPhone on the [App Store](https://apps.apple.com/us/app/codeshi/id6840995268). Continue your coding conversations, run commands, use terminals, browse files, preview your app, and review and merge work from the same projects on your computer.
+
+![Codeshi on iPhone: conversation, All tools, preview and terminal](../docs/features/mobile.webp)
+
+**All tools** brings together **Build & inspect**, **Plan & ship**, and **Workspace context**. Chat and **Up next** keep the conversation moving; Run, Terminal, Files and Preview let you inspect the result; Changes, Tasks, Plan, GitHub and Brief keep the rest of the project in reach. The agents and files stay on your computer, which must remain awake with Codeshi running.
+
+This folder contains the React Native / Expo TypeScript source for iOS and Android; the public release is currently iPhone only. The app connects through the end-to-end encrypted relay (`src/phone-remote.mjs`) or directly on the same Wi-Fi with the same message encryption. [User guide](../docs/guide.md#codeshi-for-iphone) · [App Store copy and gallery](store/listing.md).
 
 It has its own `package.json`, so installing the desktop app never pulls it in, and desktop packaging leaves this folder out.
 
@@ -17,9 +23,10 @@ It has its own `package.json`, so installing the desktop app never pulls it in, 
   - what the agent is doing, with its timer and a two-tap **Stop**
   - approvals, questions, handoff and retry offers
   - **Continue** after a stopped run
-  - the message box: **Send**, queueing while a run works, **Add to this run**, and photos from the library or camera
+  - the message box: **Send**, queueing while a run works, **Add to this run**, voice dictation, and photos from the library or camera
+  - **Up next**: read queued prompts in full; edit their text, agent, model and access; reorder, remove, pause or resume the queue
   - agent, model, effort and access
-  - the workspace's tasks, and a menu for its other pages
+  - a quick tools strip and **All tools**, grouped into **Build & inspect**, **Plan & ship**, and **Workspace context**
 - **A workspace's pages:**
   - **Tasks**, and **Review and merge**: each file and its lines, conflicts, the tests on the combined result, **Merge**, **Keep as a branch**, **Discard** and **Resolve with an agent**
   - **Plan**: List and Columns, **Run Ready**, drafts, schedules, and a card's details edited in full, with its answer and comments
@@ -29,7 +36,8 @@ It has its own `package.json`, so installing the desktop app never pulls it in, 
   - **Preview**: the workspace's running dev servers, and the iOS simulators and Android emulators running on the computer. Only addresses the workspace's own commands printed can be opened (`src/phone-preview.mjs`):
     - **Pictures**, from anywhere: the desktop app opens the page in a hidden window at phone, tablet or laptop size, and the phone gets a picture. A tap, swipe or typing on the picture is done on the page, and a new picture comes back, only when something changed. Pictures go through the relay, whose free allowance everyone shares, so there are at most 150 for each page or simulator opened and 600 a day for the computer.
     - **Point and tell** on a picture: draw a box, add a note, and the element under it, where it is in the code and a cropped picture go into the message box.
-    - **Live on this Wi-Fi**: the dev server itself, live, in the app's web view, on the same network or Tailscale. Codeshi opens a share in front of the dev server that only this phone has the key to (`src/lan-preview.mjs`); starting it asks for Face ID, and it closes after 15 minutes without use. iOS asks for Local Network access the first time.
+    - **Live on Wi-Fi**: the dev server itself, with hot reload, in the app's web view or Safari on the same network or Tailscale. Codeshi opens a share in front of the dev server that only this phone has the key to (`src/lan-preview.mjs`); it needs no Face ID and closes after 15 minutes without use. iOS asks for Local Network access the first time.
+    - **Live Tunnel (Away)**: a temporary Cloudflare Quick Tunnel opens the running app when away from the local network. The Preview screen lets you open or stop it.
     - **Live video**: the page, or a simulator's window, streamed over WebRTC from the desktop app straight to the phone, for up to 30 minutes; the relay only carries the setup. Streaming a simulator needs Screen Recording permission for Codeshi on a Mac.
     - **Simulators**: pictures through `xcrun simctl` and `adb`. Taps, swipes and typing work in Android emulators, and in iOS simulators only when [idb](https://fbidb.io) is installed on the computer; iOS simulators can always open a link and switch light or dark.
   - **GitHub**: the workspace's open issues, open pull requests with their checks, what was finished lately and the latest Actions runs, read through the computer's own `gh` login (`src/github-overview.mjs`). An issue or pull request opens in full, with a failing check's log cut to the part that explains it, and **Ask the agent** puts it in the message box.
@@ -103,6 +111,16 @@ For screenshots of a simulator with no window, start the bundler with `EXPO_PUBL
 
 For App Store screenshots, add `EXPO_PUBLIC_CODESHI_DEMO=1`, which opens the demo on launch, and `EXPO_PUBLIC_CODESHI_SHOTS=1`, which hides the demo line and development notices. Its workspaces are `demo-storefront`, `demo-api` and `demo-docs`. Both are development-only too.
 
+## Screenshots
+
+The [App Store listing](store/listing.md) has seven gallery panels, each a real capture of the current app: conversation, All tools, preview, terminal, review, an approval and Home. The sample workspaces come from the built-in demo.
+
+- `store/capture.mjs` saves the simulator captures in the git-ignored `output/app-store/screens/` (6.9-inch) and `output/app-store/screens-6.3/`.
+- `store/gallery.json` names each panel's capture, headline and order. The website's renderer turns them into the numbered upload images in `output/app-store/gallery/`, also git-ignored.
+- `../docs/features/mobile.webp` is the README's overview; the website shows the screens one by one.
+
+Capture with the development-only demo and screenshot flags above. Check every capture for loading states, clipped content and development notices before rendering the gallery, and review the rendered images before replacing the App Store set; making screenshots never uploads anything. The steps are in [store/README.md](store/README.md).
+
 ## Layout
 
 ```
@@ -117,7 +135,7 @@ src/theme.tsx       Codeshi's colours, from public/editor-theme.css
 
 ## Not yet
 
-- **Not built yet:** Android home-screen widgets; Canvas. On-device voice dictation, starting a new task from the phone, live preview from anywhere via Cloudflare Quick Tunnel, queue editing, and deployed encrypted push notifications / Live Activities (`push-service/`) have shipped; Android ongoing status and physical-device Android verification remain open.
+- **Not built yet:** Android home-screen widgets; Canvas. Voice dictation, starting a new task from the phone, live preview from anywhere via Cloudflare Quick Tunnel, queue editing, and deployed encrypted push notifications / Live Activities (`push-service/`) have shipped; Android ongoing status and physical-device Android verification remain open.
 - **iPad:** the first App Store version is iPhone only (`supportsTablet` is off in `app.json`). Turn it on in a later version once the layout has been checked on iPad; a version that supports iPad can't drop it later.
 - **Android:** not tried yet.
 - **App icons:** iOS uses the layered `assets/codeshi.icon`; Android has no adaptive icon yet.

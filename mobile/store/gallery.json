@@ -1,0 +1,58 @@
+[
+  {
+    "id": "chat",
+    "capture": "02-chat",
+    "title": ["Keep coding", "from your iPhone."],
+    "detail": ["Send prompts, edit the queue and switch", "between Claude Code, Codex and Gemini."],
+    "label": "CONVERSATION & QUEUE",
+    "theme": "paper"
+  },
+  {
+    "id": "tools",
+    "capture": "03-tools",
+    "title": ["Every tool", "in the workspace."],
+    "detail": ["Preview, Changes, Run, Terminal, Tasks,", "Files, Plan, GitHub, Timeline and Brief."],
+    "label": "ALL TOOLS",
+    "theme": "ink"
+  },
+  {
+    "id": "preview",
+    "capture": "05-preview",
+    "title": ["See what", "you’re building."],
+    "detail": ["Open your dev server or a simulator.", "Point at what should change."],
+    "label": "RUN & PREVIEW",
+    "theme": "paper"
+  },
+  {
+    "id": "terminal",
+    "capture": "06-terminal",
+    "title": ["Your terminal,", "away from your desk."],
+    "detail": ["Follow live output. Unlock with Face ID", "to type commands on your computer."],
+    "label": "TERMINAL",
+    "theme": "ink"
+  },
+  {
+    "id": "review",
+    "capture": "07-review",
+    "title": ["Review, test", "and merge."],
+    "detail": ["Read each file’s diff, test the combined", "result, then merge with Face ID."],
+    "label": "REVIEW & MERGE",
+    "theme": "paper"
+  },
+  {
+    "id": "approval",
+    "capture": "04-approval",
+    "title": ["Answer approvals", "as they come in."],
+    "detail": ["See the exact command, then allow it once,", "for this run or always in this workspace."],
+    "label": "APPROVALS",
+    "theme": "ink"
+  },
+  {
+    "id": "home",
+    "capture": "01-home",
+    "title": ["Know what", "needs you."],
+    "detail": ["Live runs, approvals and your computer’s", "status across every workspace."],
+    "label": "CONTROL ROOM",
+    "theme": "paper"
+  }
+]

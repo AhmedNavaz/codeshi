@@ -2,6 +2,19 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-03
+
+### Added
+- **Smart routing adapts to pooled weekly allowance and usage pace** ([#214](https://github.com/AhmedNavaz/codeshi/issues/214)). **Smart** routing (policy 9) now pools remaining weekly allowance across all connected subscriptions and enabled accounts (Claude, Codex and Gemini), weighs time remaining until each reset alongside your recent weekly coding cadence from local Activity history, and adjusts model tier and effort across balanced, generous, abundant and conserve postures—including top-tier models on deep tasks when weekly surplus is high, or pacing down when weekly headroom is tight.
+- **Live step checklist for Gemini runs** ([#213](https://github.com/AhmedNavaz/codeshi/issues/213)). Gemini and Antigravity sessions now receive an `update_plan` checklist tool so multi-step runs show live progress steps like Claude and Codex, allowed automatically without extra approval prompts and kept out of the activity log.
+
+### Changed
+- **Files tab in the left sidebar.** Workspace file browsing moved from a modal dialog into the left sidebar switcher alongside **Workspaces**, **Run** and **Git**, staying open while you preview multiple files.
+- **Updated Codeshi for iPhone documentation and App Store materials.** Refreshed the README, User Guide and `mobile/README.md` with current iPhone app capabilities, Same Wi-Fi pairing details and App Store screenshot tools.
+
+### Fixed
+- **Antigravity probe session cleanup and longer metadata/usage caching** ([#213](https://github.com/AhmedNavaz/codeshi/issues/213)). Throwaway Google metadata and quota check sessions are now removed after closing (with a background sweep for older probe sessions that leaves real conversations untouched), and Google metadata (10 minutes) and usage (5 minutes) readings are cached longer to reduce disk churn and background runtime starts.
+
 ## [1.2.2] - 2026-12-02
 
 ### Added

@@ -10,8 +10,10 @@
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const attachmentLabel = file => file.plan ? (file.plan.whole ? `Plan · ${plural(file.plan.cards, 'card')}` : `Card · ${file.name.replace(/^Card – /, '').replace(/\.md$/i, '')}`) : file.name + ' · ' + size(file.bytes);
   const drafts = new Map(), uploads = new Map(), thumbnails = new Map();
-  const browser = $('files-dialog'), opener = $('toggle-explorer');
-  let project = '', signature = '', treeVersion = 0, previewVersion = 0, selected = null, editorNodes = null, dragDepth = 0;
+  const explorer = $('explorer'), filesTab = $('sidebar-tab-files');
+  let project = '', signature = '', treeSignature = '', treeVersion = 0, previewVersion = 0, selected = null, editorNodes = null, dragDepth = 0;
+  const explorerOpen = () => Boolean(explorer && !explorer.hidden);
+  const sidebarCollapsed = () => Boolean($('app-shell')?.classList.contains('sidebar-collapsed'));
   const key = id => 'relay-attachments:' + id;
   function files(id = api.getState().projectId) {
     if (!id) return [];
@@ -111,6 +113,17 @@
     $('preview-count').hidden = !on;
   }
   function stepImage(by) { if (!nav) return; const next = nav.index + by; if (next < 0 || next >= nav.count) return; const target = nav; pendingNav = { ...target, index: next }; target.go(next); }
+  function syncTreeSelection() {
+    const tree = $('file-tree');
+    if (!tree) return;
+    const folderId = selected && !selected.saved ? selected.folder?.id || '' : '';
+    const relative = selected && !selected.saved ? selected.relative || '' : '';
+    for (const node of tree.querySelectorAll('.tree-file')) {
+      const match = Boolean(folderId && relative && node.dataset.folderId === folderId && node.dataset.path === relative);
+      node.classList.toggle('selected', match);
+      node.setAttribute('aria-selected', String(match));
+    }
+  }
   function forceClosePreview() {
     nav = pendingNav = null;
     paintNav();
@@ -121,6 +134,7 @@
     if ($('file-preview-dirty')) $('file-preview-dirty').hidden = true;
     $('file-preview').hidden = true;
     document.body.classList.remove('file-preview-open');
+    syncTreeSelection();
   }
   function requestClosePreview(onProceed = null) {
     if (!isDirty()) {
@@ -613,7 +627,9 @@
     renderReadOnlySource(file);
     renderBanner();
     renderEditorControls();
+    if (window.relayTabs && !window.relayTabs.isActive?.('chat')) window.relayTabs.select?.('chat', { focus: false });
     $('file-preview').hidden = false; document.body.classList.add('file-preview-open');
+    syncTreeSelection();
   }
   async function openSaved(file, id) {
     if (isDirty()) { requestClosePreview(() => openSaved(file, id)); return; }
@@ -621,10 +637,10 @@
     try { const data = await api.api('/api/attachments/preview?id=' + encodeURIComponent(file.id), {}, id); if (version === previewVersion && id === api.getState().projectId) showPreview(data, 'Saved attachment', id, true); }
     catch (error) { if (version === previewVersion) api.showNotice(error.message); }
   }
-  async function openFile(folder, entry, id) {
+  async function openFile(folder, entry, id, { focusPreview = false } = {}) {
     if (isDirty()) {
-      if (browser.open) browser.close();
-      requestClosePreview(() => openFile(folder, entry, id));
+      syncTreeSelection();
+      requestClosePreview(() => openFile(folder, entry, id, { focusPreview }));
       return false;
     }
     const version = ++previewVersion;
@@ -633,12 +649,12 @@
       const file = await api.api('/api/files/preview?folderId=' + encodeURIComponent(folder.id) + '&path=' + encodeURIComponent(entry.path), {}, id);
       if (version !== previewVersion || id !== api.getState().projectId) return;
       showPreview(file, (folder.displayName || folder.name) + ' / ' + entry.path, id, false, { folder, relative: entry.path });
-      browser.close();
-      $('close-file-preview').focus();
+      if (focusPreview) $('close-file-preview').focus();
       return true;
     } catch (error) {
       if (version === previewVersion) {
-        if (browser.open) { $('files-error').textContent = error.message; $('files-error').hidden = false; }
+        syncTreeSelection();
+        if (explorerOpen()) { $('files-error').textContent = error.message; $('files-error').hidden = false; }
         else api.showNotice(error.message);
       }
     }
@@ -662,8 +678,10 @@
         for (const entry of result.entries) {
           if (entry.kind === 'directory') directory(folder,entry.path,entry.name,children,id,version,false,level + 1);
           else {
-            const file = treeRow(button('', 'tree-row tree-file', () => { for (const node of $('file-tree').querySelectorAll('.tree-file')) { node.classList.remove('selected'); node.setAttribute('aria-selected','false'); } file.classList.add('selected'); file.setAttribute('aria-selected','true'); openFile(folder,entry,id); }), level + 1);
-            file.setAttribute('aria-selected','false');
+            const file = treeRow(button('', 'tree-row tree-file', () => { for (const node of $('file-tree').querySelectorAll('.tree-file')) { node.classList.remove('selected'); node.setAttribute('aria-selected','false'); } file.classList.add('selected'); file.setAttribute('aria-selected','true'); openFile(folder,entry,id,{ focusPreview: false }); }), level + 1);
+            file.dataset.folderId = folder.id; file.dataset.path = entry.path;
+            const active = Boolean(selected && !selected.saved && selected.folder?.id === folder.id && selected.relative === entry.path);
+            file.classList.toggle('selected', active); file.setAttribute('aria-selected', String(active));
             const ext = entry.name.split('.').at(-1).toLowerCase(), image = ['png','jpg','jpeg','gif','webp'].includes(ext);
             const glyph = el('span','file-glyph ' + (image ? 'image' : ['js','jsx','ts','tsx','json'].includes(ext) ? 'script' : 'code'), image ? '▧' : ['js','jsx','ts','tsx'].includes(ext) ? ext.slice(0,2).toUpperCase() : '≡'); glyph.setAttribute('aria-hidden','true');
             file.append(glyph, el('span','tree-label',entry.name)); file.title = entry.path; children.append(file);
@@ -680,6 +698,7 @@
   }
   function refreshTree() {
     const state = api.getState(), current = state.projects.find(p => p.id === state.projectId), tree = $('file-tree'), version = ++treeVersion;
+    treeSignature = signature;
     tree.replaceChildren();
     $('files-error').hidden = true;
     if (!current) { tree.append(el('p','tree-note','Add a workspace to browse its files.')); return; }
@@ -688,14 +707,49 @@
     $('files-location').textContent = current.name;
     for (const folder of (current.folders || []).filter(folder => !folderId || folder.id === folderId)) directory(folder,'',folder.displayName || folder.name,tree,state.projectId,version,true);
   }
+  function ensureTree() {
+    if (!explorerOpen()) return;
+    if (treeSignature !== signature || !$('file-tree').children.length) refreshTree();
+  }
+  function openExplorer({ focus = false } = {}) {
+    if (!api.getState().projectId) return false;
+    if (window.relaySidebar) {
+      window.relaySidebar.show('files');
+    } else {
+      if ($('sidebar-workspaces')) $('sidebar-workspaces').hidden = true;
+      if (explorer) explorer.hidden = false;
+      filesTab?.setAttribute('aria-selected', 'true');
+      $('sidebar-tab-workspaces')?.setAttribute('aria-selected', 'false');
+      ensureTree();
+      window.dispatchEvent(new Event('relay-files'));
+    }
+    if (focus) $('file-tree').querySelector('[role="treeitem"]')?.focus();
+    return true;
+  }
+  function closeExplorer() {
+    if (!explorerOpen()) return false;
+    if (window.relaySidebar) {
+      window.relaySidebar.hide();
+    } else {
+      if (explorer) explorer.hidden = true;
+      if ($('sidebar-workspaces')) $('sidebar-workspaces').hidden = false;
+      filesTab?.setAttribute('aria-selected', 'false');
+      $('sidebar-tab-workspaces')?.setAttribute('aria-selected', 'true');
+      window.dispatchEvent(new Event('relay-files'));
+    }
+    return true;
+  }
+  function toggleExplorer() {
+    return explorerOpen() && !sidebarCollapsed() ? closeExplorer() : openExplorer();
+  }
   function sync() {
     const state = api.getState(), current = state.projects.find(p => p.id === state.projectId), next = JSON.stringify([state.projectId,current?.folders,api.selectedFolderId?.(),api.sidebarLevel?.()]);
-    opener.disabled = !state.projectId;
+    if (filesTab && !window.relaySidebar) filesTab.disabled = !state.projectId;
     if (signature !== next) {
-      signature = next; forceClosePreview(); treeVersion++;
-      if (browser.open) refreshTree(); else $('file-tree').replaceChildren();
+      signature = next; forceClosePreview(); treeVersion++; treeSignature = '';
+      if (explorerOpen()) refreshTree(); else $('file-tree').replaceChildren();
     }
-    if (!state.projectId && browser.open) browser.close();
+    if (!state.projectId && explorerOpen() && !window.relaySidebar) closeExplorer();
     if (project !== state.projectId) { project = state.projectId; status(); }
     update();
   }
@@ -724,20 +778,15 @@
     if (selected === snapshot && added?.length) { forceClosePreview(); $('message-input').focus(); }
   });
   $('refresh-files').addEventListener('click',refreshTree);
-  // Browsing is an explicit action and never changes the workspace/folder task scope or the sidebar's geometry.
-  opener.addEventListener('click', () => {
-    if (browser.open) { browser.close(); return; }
-    if (!api.getState().projectId) return;
-    $('explorer').hidden = false; opener.setAttribute('aria-expanded', 'true'); browser.showModal(); refreshTree();
-    $('file-tree').querySelector('[role="treeitem"]')?.focus();
+  // Files lives in the left sidebar switch, so browsing stays open while previewing multiple files.
+  window.addEventListener('relay-sidebar', () => {
+    if (explorerOpen()) ensureTree();
     window.dispatchEvent(new Event('relay-files'));
   });
-  $('close-files').addEventListener('click', () => browser.close());
-  browser.addEventListener('close', () => {
-    $('explorer').hidden = true; opener.setAttribute('aria-expanded', 'false');
-    window.dispatchEvent(new Event('relay-files'));
-    ($('file-preview').hidden ? opener : $('close-file-preview')).focus();
-  });
+  if (!window.relaySidebar) {
+    filesTab?.addEventListener('click', () => openExplorer());
+    $('sidebar-tab-workspaces')?.addEventListener('click', () => closeExplorer());
+  }
   window.addEventListener('keydown', event => {
     if (event.isComposing || document.querySelector('dialog[open]') || $('file-preview').hidden) return;
     if (event.key === 'Escape') {
@@ -786,10 +835,14 @@
     rows[line - 1]?.scrollIntoView({ block: 'center' });
   }
   window.relayFiles = {
+    open: openExplorer,
+    close: closeExplorer,
+    toggle: toggleExplorer,
+    isOpen: explorerOpen,
     async openAt(folderId, relative, line, endLine = line) {
       const state = api.getState(), id = state.projectId, folder = state.projects.find(project => project.id === id)?.folders.find(folder => folder.id === folderId);
       if (!folder) return api.showNotice('That folder is no longer in this workspace.');
-      if (!await openFile(folder, { path: relative }, id)) return;
+      if (!await openFile(folder, { path: relative }, id, { focusPreview: true })) return;
       focusLine(line, endLine, id);
     },
     showPreviewAt(folder, relative, file, line, endLine = line) {
@@ -798,7 +851,6 @@
       previewVersion++;
       showPreview(file, (folder.displayName || folder.name) + (file.inCopy ? ' (copy)' : file.branch ? ` (${file.branch})` : '') + ' / ' + relative, id, false, { folder, relative });
       nav = pendingNav; pendingNav = null; paintNav();
-      if (browser.open) browser.close();
       $('close-file-preview').focus();
       focusLine(line, endLine, id);
     },

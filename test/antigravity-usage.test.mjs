@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { googleQuota, parseGoogleQuota } from '../src/antigravity-usage.mjs';
+import { antigravityConversationsDir, antigravityBrainDir } from '../src/antigravity.mjs';
 import { providerUsage } from '../src/providers.mjs';
 
 const report = `### Session Usage
@@ -86,7 +87,28 @@ if(m.method==='session/new')send({id:m.id,result:{sessionId:'quota',configOption
 if(m.method==='session/prompt'){if(JSON.stringify(m.params.prompt)!==JSON.stringify([{type:'text',text:'/usage'}]))throw Error('Only native usage is allowed');const remaining=process.env.GEMINI_HOME.includes('account-a')?25:80;send({method:'session/update',params:{sessionId:'quota',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'### Quota Limits\\n- **Gemini Flash**\\n  - **Weekly Limit Remaining:** '+remaining+'% remaining'}}}});send({id:m.id,result:{stopReason:'end_turn'}});}}
 `, { mode: 0o700 }); fs.symlinkSync(script, bin);
   const a = { bin, workspace: root, googleRoot: path.join(root, 'account-a') }, b = { ...a, googleRoot: path.join(root, 'account-b') };
-  assert.equal((await providerUsage('gemini', a)).windows[0].usedPercent, 75); assert.equal((await providerUsage('gemini', b)).windows[0].usedPercent, 20); await providerUsage('gemini', a);
+  assert.equal((await providerUsage('gemini', a)).windows[0].usedPercent, 75); assert.equal((await providerUsage('gemini', b)).windows[0].usedPercent, 20); await providerUsage('gemini', a); await providerUsage('gemini', { ...a, workspace: path.join(root, 'another-workspace') });
   let requests = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse); assert.equal(requests.filter(row => row.method === 'session/prompt').length, 2);
   await providerUsage('gemini', { ...a, refresh: true }); requests = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse); assert.equal(requests.filter(row => row.method === 'session/prompt').length, 3); assert(!requests.some(row => row.method === 'authenticate'));
+});
+
+test('Google quota removes its throwaway probe session files after closing', async t => {
+  const root = folder(t), profile = path.join(root, 'profile'), conv = antigravityConversationsDir(profile), brain = antigravityBrainDir(profile);
+  fs.mkdirSync(conv, { recursive: true }); fs.mkdirSync(brain, { recursive: true });
+  const client = new Client(), origRequest = client.request.bind(client);
+  client.request = async (method, params) => {
+    const res = await origRequest(method, params);
+    if (method === 'session/new') {
+      for (const suffix of ['.db', '.db-shm', '.db-wal']) fs.writeFileSync(path.join(conv, res.sessionId + suffix), 'x');
+      fs.writeFileSync(path.join(conv, res.sessionId + '.meta'), JSON.stringify({ cwd: params.cwd }));
+      fs.mkdirSync(path.join(brain, res.sessionId), { recursive: true });
+    }
+    return res;
+  };
+  const result = await googleQuota({ bin: path.join(root, 'agy_acp_server.par'), googleRoot: root, relay: null }, () => client);
+  assert.equal(result.available, true);
+  for (const suffix of ['.db', '.db-shm', '.db-wal', '.meta']) {
+    assert.equal(fs.existsSync(path.join(conv, 'usage-only' + suffix)), false, 'Usage probe file removed: ' + suffix);
+  }
+  assert.equal(fs.existsSync(path.join(brain, 'usage-only')), false);
 });

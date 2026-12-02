@@ -153,7 +153,7 @@ export class RunChecks {
     // The task's own mode and rating (#12). A reviewer is extra work on another agent, so like a handoff destination it
     // needs room under the mode's line for a usual run; an agent past it is never asked to review.
     const mode = globalThis.relayRouting.normalizeMode(run.routing?.mode) || 'ultra', assessment = run.routing?.assessment?.tier ? run.routing.assessment : null;
-    const choice = globalThis.relayRouting.route({ text: goal, assessment, mode, candidates });
+    const choice = globalThis.relayRouting.route({ text: goal, assessment, mode, candidates, habits: this.broker.usageHabits?.() || null });
     if (choice.error || choice.quota.state !== 'ok' || !choice.handoffLine?.fits) return false;
     const review = { snapshot, goal, builder: run.provider, provider: choice.provider, model: choice.model || null };
     try {

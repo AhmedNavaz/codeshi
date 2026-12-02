@@ -80,7 +80,7 @@ export class FlowSplits {
   preview(c, input, parts, candidates, routingMode) {
     const allowApi = c.routing?.allowApi === true || input.routing?.allowApi === true;
     return parts.map(part => {
-      const choice = globalThis.relayRouting.route({ text: part.instructions, assessment: { tier: part.tier, effort: { light: 'low', standard: 'medium', deep: 'high' }[part.tier], reason: 'a part of a split request' }, mode: routingMode, candidates, allowApi });
+      const choice = globalThis.relayRouting.route({ text: part.instructions, assessment: { tier: part.tier, effort: { light: 'low', standard: 'medium', deep: 'high' }[part.tier], reason: 'a part of a split request' }, mode: routingMode, candidates, allowApi, habits: this.broker.usageHabits?.() || null });
       if (choice.error) return { error: clip(choice.error, 300) };
       const row = candidates.find(item => item.provider === choice.provider);
       return { provider: choice.provider, model: choice.model || null, modelName: choice.modelName || null, effort: choice.effort || null, billing: row?.billingSource || 'unknown', quota: choice.quota?.state || 'unknown' };

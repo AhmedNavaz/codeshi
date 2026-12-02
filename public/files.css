@@ -7,26 +7,17 @@ select, #setup-content select, #workbench select, .git-toolbar select, .import-d
 /* Composer pickers are compact toolbar controls; a tighter chevron keeps the toolbar on one line. */
 .picker select { padding-right: 24px !important; background-position: right 7px center; }
 
-/* Files opens independently: the workspace/task stack never changes size when browsing closes. */
+/* Files lives in its own sidebar section so browsing stays open while previewing multiple files. */
 .sidebar .workspace-list { flex: 0 1 auto; max-height: 45%; min-height: 0; padding-bottom: 8px; }
-.sidebar-files-button { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 24px; margin-left: auto; padding: 0 5px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 11px; letter-spacing: 0; text-transform: none; }
-.sidebar-files-button .icon { width: 13px; height: 13px; }
-.sidebar-files-button:hover, .sidebar-files-button[aria-expanded="true"] { color: var(--text-strong); background: var(--hover); }
-.sidebar-heading .new-workspace { margin-left: 0; }
-.files-dialog { width: min(480px, calc(100vw - 32px)); height: min(600px, calc(100dvh - 64px)); max-width: none; max-height: none; padding: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--sidebar); color: var(--text); box-shadow: var(--shadow-lg); }
-.files-dialog[open] { display: flex; }
-.files-dialog::backdrop { background: var(--backdrop); }
 .explorer { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .explorer[hidden] { display: none !important; }
-.explorer-heading { display: flex; align-items: center; flex: none; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
-.explorer-heading > div { flex: 1; min-width: 0; }
-.explorer-heading h2 { margin: 0; font-size: var(--font-ui-lg); font-weight: 600; }
-.explorer-heading p { margin: 3px 0 0; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.explorer-heading .icon-button { width: 24px; height: 24px; }
-.explorer-heading .icon-button .icon { width: 14px; height: 14px; }
-.files-error { flex: none; margin: 10px 16px 0; color: var(--danger); font-size: 12px; }
+.sidebar-files-heading { justify-content: flex-start; flex: none; }
+.sidebar-files-location { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.sidebar-files-heading .icon-button { flex: none; margin-left: auto; width: 22px; height: 22px; }
+.sidebar-files-heading .icon-button .icon { width: 13px; height: 13px; }
+.files-error { flex: none; margin: 8px 12px 0; color: var(--danger); font-size: 12px; }
 .files-error[hidden] { display: none; }
-.file-tree { overflow: auto; flex: 1; padding: 10px 12px 16px; min-height: 0; }
+.file-tree { overflow: auto; flex: 1; padding: 6px 8px 14px; min-height: 0; }
 .tree-row { width: 100%; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 7px; border: 0; background: transparent; color: var(--text); border-radius: 4px; text-align: left; font: 12px var(--font); }
 .tree-row:hover { background: var(--hover); }
 .tree-row.selected { background: var(--list-active); color: var(--text-strong); }
@@ -41,7 +32,7 @@ select, #setup-content select, #workbench select, .git-toolbar select, .import-d
 .file-glyph { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; font: 8px var(--mono); font-weight: 600; }
 .file-glyph.folder { background: var(--warning); mask: var(--icon-folder) center / contain no-repeat; -webkit-mask: var(--icon-folder) center / contain no-repeat; }
 .file-glyph.script { color: var(--link); }.file-glyph.image { color: var(--claude); font-size: 17px; }.file-glyph.code { color: var(--codex); font-size: 16px; }
-.explorer-footnote { margin: 0; padding: 10px 15px; font-size: 10px; line-height: 1.5; color: var(--faint); border-top: 1px solid var(--border); }
+.explorer-footnote { margin: 0; padding: 8px 12px; font-size: 10px; line-height: 1.5; color: var(--faint); border-top: 1px solid var(--border); }
 .file-preview-open #messages-scroll { display: none; }
 .file-preview { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--bg); }
 .file-preview > header { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }

@@ -9,7 +9,6 @@ const OWN_LAYOUT = {
   'compact-confirmation': 'a question: an icon beside the title, and the two answers',
   'remove-workspace-dialog': 'a question: the title, what happens, and the two answers',
   'flow-detail': 'a full view inside Flow',
-  'files-dialog': 'the file explorer, with the heading the sidebar explorer uses',
   'setup-dialog': 'the setup guide',
   'updates-dialog': 'What’s New keeps its logo heading; its foot is shared',
   settings: 'a page title beside the navigation',

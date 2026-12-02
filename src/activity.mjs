@@ -81,6 +81,52 @@ function join(list, from, until) {
 }
 const overlaps = (a, b) => a[0] <= b[1] && b[0] <= a[1];
 
+// Recent weekly coding cadence from local activity history (#214), so Smart routing can tell whether someone works a
+// couple of days a week or heavily every day. Uses the last 28 complete days before today and stays neutral until at
+// least 7 days of history exist.
+export function weeklyHabits(days = {}, { now = Date.now() } = {}) {
+  if (!days || typeof days !== 'object') return { observedDays: 0, activeDaysPerWeek: null, runsPerWeek: null, activeHoursPerWeek: null, demandMultiplier: 1 };
+  const windowKeys = [];
+  for (let back = 1; back <= 28; back++) {
+    const d = new Date(now);
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - back);
+    windowKeys.push(dayKey(d.getTime()));
+  }
+  const yesterday = windowKeys[0], oldestWindow = windowKeys[windowKeys.length - 1];
+  const recorded = Object.keys(days).filter(key => /^\d{4}-\d{2}-\d{2}$/.test(key) && key <= yesterday).sort();
+  if (!recorded.length) return { observedDays: 0, activeDaysPerWeek: null, runsPerWeek: null, activeHoursPerWeek: null, demandMultiplier: 1 };
+  let observedDays = 0;
+  if (recorded[0] < oldestWindow) observedDays = 28;
+  else {
+    const startIdx = windowKeys.indexOf(recorded[0]);
+    observedDays = startIdx >= 0 ? startIdx + 1 : 0;
+  }
+  let activeDays = 0, totalRuns = 0, totalActiveMs = 0;
+  for (let i = 0; i < observedDays; i++) {
+    const entry = days[windowKeys[i]];
+    if (!entry || typeof entry !== 'object') continue;
+    const activeMs = length(entry.work || []);
+    const runs = Number.isFinite(entry.runs) && entry.runs > 0 ? entry.runs : 0;
+    const prompts = Number.isFinite(entry.prompts) && entry.prompts > 0 ? entry.prompts : 0;
+    if (runs >= 1 || prompts >= 1 || activeMs >= 5 * 60_000) activeDays++;
+    totalRuns += runs;
+    totalActiveMs += activeMs;
+  }
+  if (observedDays < 7) return { observedDays, activeDaysPerWeek: null, runsPerWeek: null, activeHoursPerWeek: null, demandMultiplier: 1 };
+  const weeks = observedDays / 7;
+  const activeDaysPerWeek = Math.round((activeDays / weeks) * 10) / 10;
+  const runsPerWeek = Math.round((totalRuns / weeks) * 10) / 10;
+  const activeHoursPerWeek = Math.round(((totalActiveMs / 3_600_000) / weeks) * 10) / 10;
+  const daysFactor = activeDaysPerWeek / 5;
+  const runsFactor = totalRuns > 0 ? runsPerWeek / 60 : daysFactor;
+  const raw = 0.4 * daysFactor + 0.6 * runsFactor;
+  const confidence = Math.min(1, observedDays / 21);
+  const blended = 1 + confidence * (raw - 1);
+  const demandMultiplier = Math.round(Math.min(2, Math.max(0.45, blended)) * 100) / 100;
+  return { observedDays, activeDaysPerWeek, runsPerWeek, activeHoursPerWeek, demandMultiplier };
+}
+
 // One day in numbers. Breaks, the longest stretch and lunch only look at stretches you worked in, so an hour with
 // Codeshi open behind other apps doesn't count as a stretch of work.
 export function summarizeDay(key, day = emptyDay()) {
@@ -379,6 +425,12 @@ export function createActivity({ file, now = Date.now, working = () => false, wo
     else if (!today && part && pending(t)) days.push({ ...summarizeWorkspaceDay(current.today), activeMs: Math.round(pending(t) * part) });
     return { ...current, workspace, workspacesSince: since, months: [monthSummary(month, days, { badges: false }), monthSummary(last, days, { badges: false })] };
   }
+  function habits() {
+    if (!prefs().track) return null;
+    const t = now();
+    prune(t);
+    return weeklyHabits(store.days, { now: t });
+  }
   function seen({ ids = [] } = {}) {
     const month = monthKey(now());
     for (const id of Array.isArray(ids) ? ids : []) if (BADGES.some(badge => badge.id === id) && !store.announced.includes(`${month}:${id}`)) store.announced.push(`${month}:${id}`);
@@ -389,5 +441,5 @@ export function createActivity({ file, now = Date.now, working = () => false, wo
   const listener = event => { try { note(event); } catch (error) { console.error('Codeshi could not count activity:', error.message); } };
   activityEvents.on('note', listener);
   function close() { activityEvents.off('note', listener); save(); }
-  return { beat, note, live, view, remind, seen, clear, flush: save, close };
+  return { beat, note, live, view, habits, remind, seen, clear, flush: save, close };
 }

@@ -1,12 +1,34 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { GeminiClient } from './acp-client.mjs';
 import { toolOutput } from './acp-tools.mjs';
 import { commandEnvironment, withBinaryPath } from './resolve-binary.mjs';
 import { googleRelay, relayEnvironment } from './google-relay.mjs';
 import { cleanQuestions } from './agent-questions.mjs';
 import { identityOf } from './account-registry.mjs';
+import { PLAN_MCP_SERVER, PLAN_MCP_TOOL, parsePlanArguments } from './plan-mcp-server.mjs';
+
+export { PLAN_MCP_SERVER, PLAN_MCP_TOOL };
+export const PLAN_MCP_SCRIPT = fileURLToPath(new URL('./plan-mcp-server.mjs', import.meta.url));
+export const antigravityPlanPrompt = [
+  'For any task with multiple steps, maintain a live checklist using the `update_plan` tool so the user can see your progress.',
+  'Create a short plan (3–7 concrete steps) near the start of the task with the current step marked `in_progress`, and call `update_plan` as you complete steps or revise the plan so the checklist stays accurate through completion.',
+  'Keep at most one step `in_progress` at a time, and mark finished steps `completed` before giving your final reply.',
+  'If the task brief includes an unfinished plan from an earlier turn, update it with `update_plan` to reflect current progress.',
+  'Skip `update_plan` for simple single-step questions.',
+].join(' ');
+export function antigravityPlanMcpServer({ execPath = process.execPath, script = PLAN_MCP_SCRIPT } = {}) {
+  return { name: PLAN_MCP_SERVER, command: execPath, args: [script], env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] };
+}
+export function isAntigravityPlanTool(tool) {
+  const mcp = tool?._meta?.mcp;
+  return Boolean(mcp && mcp.server === PLAN_MCP_SERVER && mcp.tool === PLAN_MCP_TOOL);
+}
+export function antigravityPlanUpdate(tool) {
+  return parsePlanArguments(tool?.rawInput);
+}
 
 export const isAntigravityACP = bin => /^(?:agy_acp_server(?:\.par|\.exe)?|antigravity-acp)$/i.test(path.basename(bin || ''));
 export const antigravityReadOnly = 'Antigravity does not expose a verified read-only mode through this connection. Choose Edit with approvals, or use Codex or Claude for read-only work.';
@@ -38,11 +60,17 @@ export function antigravityQuestion({ toolCall, options }) {
     },
   };
 }
-export function antigravitySessionParams(initialized, { workspace, workspaces = [] }) {
+export function antigravitySessionParams(initialized, { workspace, workspaces = [], reviewSnapshot = false, routingAssessment = false, planTool = true } = {}) {
   const cwd = path.resolve(workspace);
   const additionalDirectories = [...new Set(workspaces.map(folder => path.resolve(folder)))].filter(folder => folder !== cwd);
   if (additionalDirectories.length && !antigravityCapabilities(initialized).additionalDirectories) throw Object.assign(new Error(antigravityOneFolder), { details: { folderChoice: true } });
-  return { cwd, mcpServers: [], ...(additionalDirectories.length ? { additionalDirectories } : {}) };
+  const withPlan = !reviewSnapshot && !routingAssessment && planTool !== false;
+  return {
+    cwd,
+    mcpServers: withPlan ? [antigravityPlanMcpServer()] : [],
+    ...(additionalDirectories.length ? { additionalDirectories } : {}),
+    ...(withPlan ? { _meta: { antigravity: { eagerMcpServers: [PLAN_MCP_SERVER], systemPrompt: { append: antigravityPlanPrompt } } } } : {}),
+  };
 }
 export const defaultGoogleRoot = () => path.join(os.homedir(), '.local/share/throughline/google');
 // Gemini's own skill system (#86). Antigravity finds skills in its home's `config/skills` (and a project's `.agents/skills`
@@ -221,6 +249,101 @@ export function antigravityIdentity(session) {
   return identityOf('gemini', meta?.email || meta?.user?.email || meta?.account?.email);
 }
 
+// Each Antigravity metadata or quota check opens a throwaway session whose cwd is `<GEMINI_HOME>/metadata`.
+// The runtime persists every session as `.db`/`.db-shm`/`.db-wal`/`.meta` under `antigravity-acp/conversations/`
+// and exposes no delete RPC (#213). Remove each probe session once its client exits, and sweep older probe
+// sessions in the background without ever touching real conversations.
+const SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
+const PROBE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+const PROBE_SWEEP_MIN_AGE_MS = 60 * 1000;
+const activeProbeSessions = new Set();
+const sweptProbeHomes = new Map();
+export const antigravityConversationsDir = geminiHome => path.join(geminiHome, 'antigravity-acp', 'conversations');
+export const antigravityBrainDir = geminiHome => path.join(geminiHome, 'antigravity-acp', 'brain');
+function sameFilesystemPath(a, b, platform = process.platform) {
+  const norm = value => {
+    const resolved = path.resolve(value);
+    return platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  if (norm(a) === norm(b)) return true;
+  try { return norm(fs.realpathSync(a)) === norm(fs.realpathSync(b)); } catch { return false; }
+}
+export function trackProbeSession(sessionId) {
+  if (typeof sessionId === 'string' && SESSION_ID_PATTERN.test(sessionId)) activeProbeSessions.add(sessionId);
+}
+export function removeAntigravitySession(geminiHome, sessionId) {
+  if (!geminiHome || typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId)) return;
+  const conversations = antigravityConversationsDir(geminiHome);
+  for (const suffix of ['.db', '.db-shm', '.db-wal', '.meta']) {
+    try { fs.rmSync(path.join(conversations, `${sessionId}${suffix}`), { force: true }); } catch {}
+  }
+  try { fs.rmSync(path.join(antigravityBrainDir(geminiHome), sessionId), { recursive: true, force: true }); } catch {}
+}
+export async function sweepAntigravityProbeSessions(geminiHome, { minAgeMs = PROBE_SWEEP_MIN_AGE_MS, activeIds = activeProbeSessions, now = Date.now } = {}) {
+  if (!geminiHome) return { removed: 0 };
+  const conversations = antigravityConversationsDir(geminiHome);
+  const metadataDir = path.join(geminiHome, 'metadata');
+  let dir;
+  try { dir = await fs.promises.opendir(conversations); }
+  catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { removed: 0 }; throw error; }
+  let removed = 0, seen = 0;
+  try {
+    for await (const entry of dir) {
+      if (++seen % 50 === 0) await new Promise(resolve => setImmediate(resolve));
+      if (!entry.name.endsWith('.meta')) continue;
+      const sessionId = entry.name.slice(0, -5);
+      if (!SESSION_ID_PATTERN.test(sessionId) || activeIds?.has(sessionId)) continue;
+      const metaPath = path.join(conversations, entry.name);
+      try {
+        const stat = await fs.promises.stat(metaPath);
+        if (!stat.isFile() || now() - stat.mtimeMs < minAgeMs) continue;
+        const meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8'));
+        if (typeof meta?.cwd !== 'string' || !sameFilesystemPath(meta.cwd, metadataDir)) continue;
+      } catch { continue; }
+      for (const suffix of ['.db', '.db-shm', '.db-wal', '.meta']) {
+        try { await fs.promises.rm(path.join(conversations, `${sessionId}${suffix}`), { force: true }); } catch {}
+      }
+      try { await fs.promises.rm(path.join(antigravityBrainDir(geminiHome), sessionId), { recursive: true, force: true }); } catch {}
+      removed++;
+    }
+  } finally {
+    try { await dir.close(); } catch {}
+  }
+  return { removed };
+}
+export function scheduleProbeSessionSweep(geminiHome, { force = false } = {}) {
+  if (!geminiHome) return null;
+  const key = path.resolve(geminiHome);
+  if (!fs.existsSync(antigravityConversationsDir(key))) return null;
+  const state = sweptProbeHomes.get(key) || { running: false, lastAt: 0 };
+  if (state.running || !force && Date.now() - state.lastAt < PROBE_SWEEP_INTERVAL_MS) return null;
+  state.running = true;
+  sweptProbeHomes.set(key, state);
+  return sweepAntigravityProbeSessions(key)
+    .catch(() => ({ removed: 0 }))
+    .finally(() => { state.running = false; state.lastAt = Date.now(); });
+}
+function waitForChildClose(child, timeoutMs = 2000) {
+  if (!child || typeof child.once !== 'function' || child.exitCode != null || child.signalCode != null) return Promise.resolve();
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => { if (settled) return; settled = true; clearTimeout(timer); child.off?.('close', finish); resolve(); };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    child.once('close', finish);
+  });
+}
+export async function closeProbeClient(client, geminiHome, sessionId, { sweep = true } = {}) {
+  activeClients.delete(client);
+  client.close();
+  await waitForChildClose(client.child);
+  if (sessionId) {
+    activeProbeSessions.delete(sessionId);
+    removeAntigravitySession(geminiHome, sessionId);
+  }
+  if (sweep && geminiHome) scheduleProbeSessionSweep(geminiHome);
+}
+
 const connections = new Map(), activeClients = new Set();
 export function closeGoogleConnections() {
   for (const entry of connections.values()) entry.client.close();
@@ -230,23 +353,27 @@ export function closeGoogleConnections() {
 }
 export function createGoogleMetadataClient({ bin, googleRoot, googleProfile, relay }, clientFactory) {
   const options = antigravityInvocation({ bin, googleRoot, googleProfile, mode: 'edit', relay });
-  const cwd = path.join(options.env.GEMINI_HOME, 'metadata'); fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const geminiHome = options.env.GEMINI_HOME;
+  const cwd = path.join(geminiHome, 'metadata'); fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const client = clientFactory({ bin, cwd, ...options });
   activeClients.add(client);
   client.child?.once?.('close', () => activeClients.delete(client));
   // Metadata and login never grant tool, workspace-trust or question requests.
   client.on('message', message => { if (message.id !== undefined) client.send({ id: message.id, error: { code: -32601, message: 'No tools are permitted during connection setup.' } }); });
   let log = ''; client.on('diagnostic', text => { log = String(text); });
-  return { client, cwd, log: () => log };
+  return { client, cwd, geminiHome, log: () => log };
 }
 export async function googleMetadata(options, clientFactory = options => new GeminiClient(options)) {
-  const { client, cwd, log } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
+  const { client, cwd, geminiHome, log } = createGoogleMetadataClient({ ...options, relay: await antigravityRelay(options) }, clientFactory);
+  let sessionId = null;
   try {
     const initialized = await initializeAntigravity(client);
     verifyAntigravity(initialized);
     const capabilities = antigravityCapabilities(initialized);
     try {
       const session = await client.request('session/new', { cwd, mcpServers: [] }, 15000);
+      sessionId = typeof session?.sessionId === 'string' ? session.sessionId : null;
+      trackProbeSession(sessionId);
       const model = session.configOptions?.find(option => option.id === 'model');
       const efforts = option => leaves(option?.options).filter(row => typeof row.value === 'string').map(row => ({ reasoningEffort: row.value, description: row.name || row.value }));
       const rows = leaves(model?.options).filter(row => typeof row.value === 'string'), byModel = new Map();
@@ -271,7 +398,7 @@ export async function googleMetadata(options, clientFactory = options => new Gem
       return { installed: true, available: true, version: initialized.agentInfo.version, authenticated: false, authMode: 'google-oauth', billingSource: 'unknown', models: [], capabilities, source: 'antigravity-acp', manualSelection: false, message: 'Sign in with Google to see the models available to your Antigravity account.' };
     }
   } catch (error) { throw googleConnectionError(error, log()); }
-  finally { activeClients.delete(client); client.close(); }
+  finally { await closeProbeClient(client, geminiHome, sessionId); }
 }
 export async function connectGoogle(options, clientFactory = options => new GeminiClient(options)) {
   const key = options.googleProfile || options.googleRoot || defaultGoogleRoot();

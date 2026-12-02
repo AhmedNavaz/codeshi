@@ -937,12 +937,14 @@ test('selecting a folder does not open Files; its explicit browser keeps the wor
   const ui=await browser({filesUI:true,insights:true});const picks=ui.document.querySelectorAll('.workspace-folder-pick');
   assert.deepEqual([...picks.map(pick=>pick.textContent)],['Frontend','Backend']);assert.equal(picks[0].getAttribute('aria-pressed'),'false','At the workspace level no one folder is selected.');
   assert.equal(ui.requests.some(request=>request.path==='/api/files'),false,'No directories are loaded just by selecting a workspace.');
-  ui.$('toggle-explorer').click();await flush();
+  assert.equal(ui.$('toggle-explorer'),null,'Files button is removed from Workspaces heading.');
+  assert.equal(ui.$('files-dialog'),null,'Files no longer uses a modal dialog.');
+  ui.$('sidebar-tab-files').click();await flush();
   assert.deepEqual([...ui.document.querySelectorAll('.tree-root').map(root=>root.textContent)],['Frontend','Backend'],'Workspace browsing shows all roots.');
-  ui.$('close-files').click();
+  ui.$('sidebar-tab-workspaces').click();
   picks[1].click();await flush();
-  assert.equal(ui.$('files-dialog').open,false,'Selecting a folder leaves navigation in place.');
-  ui.$('toggle-explorer').click();await flush();assert.deepEqual([...ui.document.querySelectorAll('.tree-root').map(root=>root.textContent)],['Backend']);
+  assert.equal(ui.$('explorer').hidden,true,'Selecting a folder leaves navigation in place.');
+  ui.$('sidebar-tab-files').click();await flush();assert.deepEqual([...ui.document.querySelectorAll('.tree-root').map(root=>root.textContent)],['Backend']);
   assert.equal(ui.storage.get('ai-relay:folder:project-one'),'backend');assert.equal(ui.document.querySelectorAll('.workspace-folder-pick')[1].getAttribute('aria-pressed'),'true');
   assert.equal(ui.document.querySelectorAll('.workspace-folder-disclosure').length,0,'Folder management lives in Workspace settings.');assert(ui.$('workspace-folder-settings').textContent.includes('Add folder'));
 });
@@ -1483,7 +1485,7 @@ test('menu items that stand in for a button do what the button does, and wait wh
   ui.menu('add-folder');assert.equal(ui.$('folder-panel').hidden,false);ui.$('close-folder').click();
   ui.menu('previous-chats');await flush();assert.equal(opened('import-dialog'),true);ui.$('import-dialog').close();
   ui.menu('export');await flush();assert.equal(opened('export-dialog'),false,'Export waits for a conversation to export, as its button does.');assert.equal(ui.window.relayUI.commands.export(),false,'A command reports that it did not act.');
-  ui.menu('files');assert.equal(opened('files-dialog'),true);ui.menu('files');assert.equal(opened('files-dialog'),false);
+  ui.menu('files');assert.equal(ui.$('explorer').hidden,false);ui.menu('files');assert.equal(ui.$('explorer').hidden,true);
   ui.menu('agent','claude');await flush();assert.equal(ui.$('select-claude').getAttribute('aria-pressed'),'true');ui.menu('agent','gemini');await flush();assert.equal(ui.state().provider,'claude');
   ui.menu('continue');await flush();assert.equal(continues(),0,'Continue waits until the page offers it.');
   ui.menu('keep-awake');await flush();assert.deepEqual(ui.awakeChanges,[true]);
@@ -1515,8 +1517,8 @@ test('the menu bar follows the page: the workspace, a run, the agent, Continue, 
   assert.deepEqual(shown(),{workspace:true,running:false,agent:'codex',codex:true,claude:true,gemini:false,continue:null,files:false,git:false,terminal:false,imports:true,export:false,workspaces});
   const reported=ui.menuStates.length;ui.window.dispatchEvent(new UIEvent('relay-state'));await flush();assert.equal(ui.menuStates.length,reported,'An unchanged state is not sent again.');
   ui.$('select-claude').click();await flush();assert.equal(shown().agent,'claude');
-  ui.$('toggle-explorer').click();await flush();assert.equal(shown().files,true);
-  ui.$('close-files').click();await flush();assert.equal(shown().files,false);
+  ui.$('sidebar-tab-files').click();await flush();assert.equal(shown().files,true);
+  ui.$('sidebar-tab-workspaces').click();await flush();assert.equal(shown().files,false);
   ui.$('open-git').click();await flush();assert.equal(shown().git,true);ui.$('open-git').click();await flush();assert.equal(shown().git,false);
   ui.$('workspace-search').value='other';ui.fire('workspace-search','input');await flush();assert.deepEqual(shown().workspaces,workspaces,'Searching does not filter the workspace list.');
   const chat=ui.canonical.get('project-one');chat.status='running';await ui.window.relayUI.refresh();await flush();
@@ -2526,11 +2528,11 @@ test('the sidebar keeps workspace chat and scoped tasks independent from opening
   group().querySelector('.workspace-item').click(); await flush();
   assert.equal(ui.window.relayUI.sidebarLevel(), 'workspace', 'Clicking the open workspace goes back to it.'); assert.equal(ui.$('explorer').hidden, true); assert.deepEqual(titles(), ['Workspace chat', 'In the second']);
   // The Files menu command doesn't do nothing while Files is hidden.
-  ui.$('toggle-explorer').click(); await flush();
+  ui.$('sidebar-tab-files').click(); await flush();
   assert.equal(ui.$('explorer').hidden, false); assert.equal(ui.window.relayUI.sidebarLevel(), 'workspace');
   assert.deepEqual(titles(), ['Workspace chat', 'In the second']);
-  ui.$('close-files').click(); await flush();
-  assert.deepEqual(titles(), ['Workspace chat', 'In the second'], 'Closing Files leaves the task scope and rows alone.');
+  ui.$('sidebar-tab-workspaces').click(); await flush();
+  assert.deepEqual(titles(), ['Workspace chat', 'In the second'], 'Returning from Files leaves the task scope and rows alone.');
   assert.equal(ui.$('file-tree').hidden, false, 'And it shows Files rather than collapsing them.');
   // One folder: nothing to choose between, so files and the main conversation are both there.
   const project = state().projects.find(item => item.id === 'project-one');
@@ -2817,13 +2819,18 @@ test('resize overlays always release after lost capture, outside release, blur, 
   handle.dispatchEvent(new UIEvent('pointerdown', { pointerId: 9, button: 2 })); clear();
 });
 
-test('Files opens explicitly, previews the selected file and reports failures inside its browser', async () => {
-  const ui = await browser({ filesUI: true, agentsUI: true, layoutUI: true }), chat = ui.canonical.get('project-one');
+test('Files opens in the left sidebar, stays open to preview multiple files and reports failures inline', async () => {
+  const ui = await browser({ filesUI: true, tabsUI: true, agentsUI: true, layoutUI: true }), chat = ui.canonical.get('project-one');
   chat.status = 'running'; chat.activeRun = { id: 'working', provider: 'codex' };
   let fail = true;
   ui.setIntercept((request, next) => {
-    if (request.path === '/api/files') return response({ entries: [{ kind: 'file', name: 'app.js', path: 'app.js' }], nextOffset: null });
-    if (request.path === '/api/files/preview') return fail ? response({ error: 'The file could not be read.' }, 400) : response({ name: 'app.js', kind: 'text', mime: 'text/plain', bytes: 12, text: 'const x = 1;' });
+    if (request.path === '/api/files') return response({ entries: [{ kind: 'file', name: 'app.js', path: 'app.js' }, { kind: 'file', name: 'utils.js', path: 'utils.js' }], nextOffset: null });
+    if (request.path === '/api/files/preview') {
+      if (fail) return response({ error: 'The file could not be read.' }, 400);
+      return request.params.path === 'utils.js'
+        ? response({ name: 'utils.js', kind: 'text', mime: 'text/plain', bytes: 18, text: 'export const y = 2;' })
+        : response({ name: 'app.js', kind: 'text', mime: 'text/plain', bytes: 12, text: 'const x = 1;' });
+    }
     return next();
   });
   await ui.window.relayUI.refresh(); await flush();
@@ -2831,17 +2838,29 @@ test('Files opens explicitly, previews the selected file and reports failures in
   assert.equal(main().querySelector('.task-row-title').textContent, 'Workspace chat');
   assert.equal(main().dataset.status, 'running');
   assert(main().querySelector('.task-row-main-icon'));
-  ui.$('toggle-explorer').click(); await flush();
-  assert.equal(ui.$('files-dialog').open, true);
+  ui.$('sidebar-tab-files').click(); await flush();
+  assert.equal(ui.$('explorer').hidden, false);
+  assert.equal(ui.$('sidebar-workspaces').hidden, true);
+  assert.equal(ui.window.relaySidebar.active(), 'files');
   ui.document.querySelectorAll('.tree-file')[0].click(); await flush();
-  assert.equal(ui.$('files-dialog').open, true); assert.equal(ui.$('files-error').hidden, false);
+  assert.equal(ui.$('explorer').hidden, false); assert.equal(ui.$('files-error').hidden, false);
   assert.equal(ui.$('files-error').textContent, 'The file could not be read.');
   fail = false; ui.document.querySelectorAll('.tree-file')[0].click(); await flush();
-  assert.equal(ui.$('files-dialog').open, false); assert.equal(ui.$('file-preview').hidden, false);
+  assert.equal(ui.$('explorer').hidden, false, 'Files sidebar stays open while previewing.');
+  assert.equal(ui.$('file-preview').hidden, false);
   assert.match(ui.$('file-preview-content').textContent, /const x = 1/);
-  assert.equal(main().dataset.status, 'running');
+  // Selecting a second file immediately updates the preview without closing or reopening Files.
+  ui.document.querySelectorAll('.tree-file')[1].click(); await flush();
+  assert.equal(ui.$('explorer').hidden, false);
+  assert.equal(ui.$('file-preview').hidden, false);
+  assert.match(ui.$('file-preview-content').textContent, /export const y = 2/);
+  assert.equal(ui.document.querySelectorAll('.tree-file')[1].getAttribute('aria-selected'), 'true');
+  assert.equal(ui.document.querySelectorAll('.tree-file')[0].getAttribute('aria-selected'), 'false');
   ui.$('close-file-preview').click(); assert.equal(ui.$('file-preview').hidden, true);
-  assert.equal(ui.$('toggle-explorer').getAttribute('aria-expanded'), 'false');
+  assert.equal(ui.$('explorer').hidden, false, 'Closing preview keeps the Files section open.');
+  ui.$('sidebar-tab-workspaces').click(); await flush();
+  assert.equal(ui.$('explorer').hidden, true);
+  assert.equal(main().dataset.status, 'running');
   assert.equal(ui.document.querySelectorAll('.resize-shield').length, 0);
 });
 

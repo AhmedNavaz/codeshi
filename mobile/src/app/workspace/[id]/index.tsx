@@ -47,7 +47,7 @@ const modelId = (row: ModelRow) => row.id || row.model || row.value || '';
 const modelLabel = (row: ModelRow) => row.displayName || row.name || modelId(row) || 'Default';
 
 export default function WorkspaceScreen() {
-  const { id, task } = useLocalSearchParams<{ id: string; task?: string }>();
+  const { id, task, sheet } = useLocalSearchParams<{ id: string; task?: string; sheet?: string }>();
   const thread = task || null;
   const router = useRouter();
   const colors = useColors();
@@ -86,7 +86,15 @@ export default function WorkspaceScreen() {
     const kept = shownBefore.get(shownKey);
     view.current++; cursor.current = kept?.cursor ?? null; latest.current = { c: kept?.c ?? null, messages: kept?.messages ?? [] };
     setMessages(latest.current.messages); setC(latest.current.c); setLoaded(Boolean(kept)); setLimit(40); setError('');
+    setToolsOpen(false); setQueueSheetOpen(false); setRunSheetOpen(false);
   }, [shownKey]);
+  // Apply screenshot sheets after the conversation reset, including a direct first visit to ?sheet=tools.
+  useEffect(() => {
+    if (!__DEV__ || !process.env.EXPO_PUBLIC_CODESHI_DRIVER || !sheet) return;
+    setToolsOpen(sheet === 'tools');
+    setQueueSheetOpen(sheet === 'queue');
+    setRunSheetOpen(sheet === 'run');
+  }, [sheet, shownKey]);
   const refresh = useCallback(async () => {
     if (refreshing.current) { again.current = true; return; }
     refreshing.current = true;
@@ -117,7 +125,16 @@ export default function WorkspaceScreen() {
   // Only while this conversation is in front: a page opened over it (Plan, Changes, a file) has the mailbox to itself,
   // and coming back asks once for what changed meanwhile.
   const focused = useRef(false);
-  useFocusEffect(useCallback(() => { focused.current = true; refresh(); return () => { focused.current = false; }; }, [refresh]));
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    refresh();
+    return () => {
+      focused.current = false;
+      setToolsOpen(false);
+      setQueueSheetOpen(false);
+      setRunSheetOpen(false);
+    };
+  }, [refresh]));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = relay.onEvent(type => { if ((type === 'update' || type === 'ready') && focused.current) { if (!timer) timer = setTimeout(() => { timer = null; refresh(); }, 150); } });

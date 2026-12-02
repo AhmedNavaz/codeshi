@@ -17,15 +17,6 @@ if (__DEV__ && process.env.EXPO_PUBLIC_CODESHI_SHOTS === '1') LogBox.ignoreAllLo
 // window can't be tapped, so a script on the computer names the screen to open, for screenshots (see mobile/README.md).
 // It takes a route, never code. Release builds drop it, since __DEV__ is false there.
 const driver = __DEV__ ? process.env.EXPO_PUBLIC_CODESHI_DRIVER : undefined;
-if (driver) {
-  let last = '';
-  setInterval(() => {
-    fetch(driver).then(response => (response.ok ? response.text() : '')).then(text => {
-      const route = text.trim();
-      if (route.startsWith('/') && route !== last) { last = route; router.navigate(route as never); }
-    }).catch(() => { /* The script isn't running. */ });
-  }, 1000);
-}
 
 // A workspace's screens, each with the title it opens with.
 const WORKSPACE_SCREENS: [string, string][] = [
@@ -52,6 +43,30 @@ function Navigation() {
   useEffect(() => { if (relay.phase !== 'loading') SplashScreen.hideAsync().catch(() => {}); }, [relay.phase]);
   // A paired app stays open while it reconnects, as when the computer sleeps. Pairing shows only until it's approved.
   const paired = relay.phase === 'active' || (relay.known && relay.phase === 'connecting');
+  // Wait for navigation and the demo workspaces before accepting screenshot routes. Polling at module load could
+  // consume a route before the protected stack existed, leaving the first captures on the splash or mid-transition.
+  const driverReady = paired && Boolean(projects?.length);
+  useEffect(() => {
+    if (!driver || !driverReady) return;
+    const client = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    let last = '', stopped = false, busy = false;
+    const poll = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const response = await fetch(driver, { headers: { 'x-codeshi-driver-client': client, 'x-codeshi-driver-route': encodeURIComponent(last) } });
+        const route = response.ok ? (await response.text()).trim() : '';
+        if (!stopped && route.startsWith('/') && route !== last) {
+          router.navigate(route as never);
+          last = route;
+        }
+      } catch { /* The screenshot script isn't running yet. */ }
+      finally { busy = false; }
+    };
+    const timer = setInterval(poll, 1000);
+    poll();
+    return () => { stopped = true; clearInterval(timer); };
+  }, [driverReady]);
   // Open the workspace named by a tapped notification once projects are loaded; handle stale/removed workspaces safely.
   useEffect(() => {
     if (!paired || !pendingWorkspaceId || !projects) return;
@@ -74,7 +89,7 @@ function Navigation() {
   return (
     <NavigationTheme value={theme}>
       <StatusBar style={colors.dark ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerTintColor: colors.accent, headerTitleStyle: { color: colors.textStrong }, contentStyle: { backgroundColor: colors.bg } }}>
+      <Stack screenOptions={{ headerTintColor: colors.accent, headerTitleStyle: { color: colors.textStrong }, contentStyle: { backgroundColor: colors.bg }, statusBarStyle: colors.dark ? 'light' : 'dark' }}>
         <Stack.Protected guard={paired}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           {/* A conversation is a flipped list, newest at the bottom, which iOS's see-through header and its edge blur

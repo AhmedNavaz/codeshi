@@ -2,7 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id), api = window.relayUI, shell = $('app-shell');
   if (!$('sidebar-switch') || !api) return;
-  const views = ['workspaces', 'run', 'git'], panels = { workspaces: $('sidebar-workspaces'), run: $('sidebar-run'), git: $('git-panel') };
+  const views = ['workspaces', 'files', 'run', 'git'], panels = { workspaces: $('sidebar-workspaces'), files: $('explorer'), run: $('sidebar-run'), git: $('git-panel') };
   let active = 'workspaces';
   try { const value = localStorage.getItem('throughline:sidebar-tool'); if (views.includes(value)) active = value; } catch { /* Optional layout. */ }
   const normal = () => window.relayFlow?.view?.() !== 'plan';

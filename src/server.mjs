@@ -161,6 +161,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const busyWorkspaces = () => [...registry.brokers.entries()].filter(([, { broker }]) => { const now = broker.workspaceActivity(); return now.running + now.reviewing + now.checking > 0; }).map(([id]) => id);
   const activity = createActivity({ file: path.join(registry.dataRoot, 'activity.json'), preferences: () => config.activity,
     working: () => busyWorkspaces().length > 0, busyWorkspaces, workspaces: () => registry.list().map(project => project.id) });
+  registry.usageHabits = () => activity.habits();
   const listeners = new Set();
   let closing = false;
   registry.on('update', update => {

@@ -462,12 +462,14 @@ export const accountsView = registry => Object.fromEntries(Object.entries(regist
 export function cancelSignIn(provider, accountId = 'existing') { const login = logins.get(`${provider}:${accountId}`); if (!login) return { cancelled: false }; login.close(); logins.delete(`${provider}:${accountId}`); return { cancelled: true }; }
 // Each Google check starts the Antigravity runtime and a session, which takes seconds. The app asks for the account
 // and its models together, so both share one check, and a signed-in result is reused briefly. Each account has its own.
+export const GOOGLE_METADATA_TTL_MS = 10 * 60 * 1000;
+export const GOOGLE_USAGE_TTL_MS = 5 * 60 * 1000;
 const googleChecks = new Map();
 export function clearGoogleMetadata() { googleChecks.clear(); }
 function sharedGoogleMetadata({ bin, googleRoot, googleProfile, refresh = false, clientFactory }) {
   if (clientFactory) return googleMetadata({ bin, googleRoot, googleProfile }, clientFactory);
   const key = JSON.stringify([bin, googleRoot || null, googleProfile || null]), current = googleChecks.get(key);
-  if (current && (current.pending || !refresh && Date.now() - current.at < 60000)) return current.promise;
+  if (current && (current.pending || !refresh && Date.now() - current.at < GOOGLE_METADATA_TTL_MS)) return current.promise;
   const entry = { pending: true, at: 0 };
   entry.promise = googleMetadata({ bin, googleRoot, googleProfile }).then(result => {
     entry.pending = false; entry.at = Date.now();
@@ -549,9 +551,11 @@ const usageCache = new Map();
 // sign-in or sign-out isn't used after it. accountId: one account's readings, else all of the agent's.
 export function clearUsage(provider, accountId = null) { for (const key of usageCache.keys()) { const [agent, account] = JSON.parse(key); if (agent === provider && (!accountId || account === accountId)) usageCache.delete(key); } }
 export function providerUsage(provider, { bin = resolveBinary(provider), workspace = os.homedir(), googleRoot, refresh = false, account = null } = {}) {
-  const key = JSON.stringify([provider, account?.accountId || 'existing', account?.revision || 0, bin, workspace, googleRoot || null]);
+  const antigravity = provider === 'gemini' && isAntigravityACP(bin);
+  const key = JSON.stringify([provider, account?.accountId || 'existing', account?.revision || 0, bin, antigravity ? null : workspace, googleRoot || null]);
   const cached = usageCache.get(key);
-  if (!refresh && cached && Date.now() - cached.at < 60000) return cached.promise;
+  const ttl = antigravity ? GOOGLE_USAGE_TTL_MS : 60000;
+  if (!refresh && cached && Date.now() - cached.at < ttl) return cached.promise;
   const promise = readUsage(provider, bin, workspace, googleRoot, account).catch(error => ({ available: false, reason: error.message || 'Usage could not be read.' })).then(result => ({ provider, ...(account ? { account: account.accountId, accountRevision: account.revision } : {}), checkedAt: new Date().toISOString(), ...result }));
   usageCache.set(key, { at: Date.now(), promise });
   return promise;

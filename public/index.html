@@ -128,11 +128,12 @@
         </div>
         <div id="sidebar-switch" class="sidebar-switch" role="tablist" aria-label="Workspace tools">
           <button id="sidebar-tab-workspaces" type="button" role="tab" aria-selected="true" aria-controls="sidebar-workspaces" title="Workspaces"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>Workspaces</span></button>
+          <button id="sidebar-tab-files" type="button" role="tab" aria-selected="false" aria-controls="explorer" tabindex="-1" title="Files"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Files</span></button>
           <button id="sidebar-tab-run" type="button" role="tab" aria-selected="false" aria-controls="sidebar-run" tabindex="-1" title="Run"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><span>Run</span><span id="run-tab-count" class="count-badge" hidden></span></button>
           <button id="sidebar-tab-git" type="button" role="tab" aria-selected="false" aria-controls="git-panel" tabindex="-1" title="Git"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9v2a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 4"/></svg><span>Git</span></button>
         </div>
         <div id="sidebar-workspaces" class="sidebar-workspaces" role="tabpanel" aria-labelledby="sidebar-tab-workspaces">
-        <div class="sidebar-heading"><span>Workspaces</span><span id="workspace-count" class="count-badge">0</span><button id="toggle-explorer" class="sidebar-files-button" type="button" aria-expanded="false" aria-controls="files-dialog" title="Browse workspace files"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6l2 2h8v14H4zM8 10h8M8 14h5"/></svg>Files</button><button id="create-workspace" class="icon-button new-workspace" type="button" title="New workspace" aria-label="New workspace"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+        <div class="sidebar-heading"><span>Workspaces</span><span id="workspace-count" class="count-badge">0</span><button id="create-workspace" class="icon-button new-workspace" type="button" title="New workspace" aria-label="New workspace"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
         <button id="open-setup" class="setup-launch" type="button" hidden><span>Getting started</span><span id="setup-progress">Setup</span></button>
         <nav id="workspace-list" class="workspace-list" aria-label="Saved workspaces and folders"></nav>
         <section id="task-section" class="task-section" aria-label="Tasks" hidden>
@@ -141,6 +142,12 @@
         </section>
         <span id="workspace-name" class="sr-only">No workspace selected</span>
         </div>
+        <section id="explorer" class="explorer sidebar-files" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden>
+          <header class="sidebar-heading sidebar-files-heading"><span id="files-title">Files</span><span id="files-location" class="sidebar-files-location"></span><button id="refresh-files" class="icon-button" type="button" aria-label="Refresh files" title="Refresh files"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></header>
+          <p id="files-error" class="files-error" role="alert" hidden></p>
+          <div id="file-tree" class="file-tree" role="tree" aria-label="Folders and files"></div>
+          <p class="explorer-footnote">Choose a file to preview or attach to your message.</p>
+        </section>
         <section id="sidebar-run" class="sidebar-run" role="tabpanel" aria-labelledby="sidebar-tab-run" hidden>
           <header class="sidebar-heading"><span>Run</span><div id="run-tools" class="bottom-tools" data-tool="run"><button id="command-add" class="toolbar-button command-add" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add command</button></div></header>
           <div id="project-commands" class="project-commands" role="tabpanel" aria-label="Saved commands" hidden>
@@ -525,14 +532,6 @@
     <dialog id="flow-detail" class="flow-detail" aria-labelledby="flow-detail-title" aria-describedby="flow-detail-description">
       <header class="flow-detail-head"><div><span class="flow-detail-eyebrow">Plan / Details</span><h2 id="flow-detail-title">Details</h2><p id="flow-detail-description"></p></div><button id="flow-detail-close" class="secondary-button" type="button">Back to Plan <span aria-hidden="true">×</span></button></header>
       <div id="flow-detail-body" class="flow-detail-body"></div>
-    </dialog>
-    <dialog id="files-dialog" class="files-dialog" aria-labelledby="files-title">
-      <section class="explorer" id="explorer" aria-label="Workspace files" hidden>
-        <header class="explorer-heading"><div><h2 id="files-title">Files</h2><p id="files-location"></p></div><button id="refresh-files" class="icon-button" type="button" aria-label="Refresh files" title="Refresh files"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button><button id="close-files" class="icon-button" type="button" aria-label="Close files" title="Close files (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6l-12 12"/></svg></button></header>
-        <p id="files-error" class="files-error" role="alert" hidden></p>
-        <div id="file-tree" class="file-tree" role="tree" aria-label="Folders and files"></div>
-        <p class="explorer-footnote">Choose a file to preview or attach to your message.</p>
-      </section>
     </dialog>
     <dialog id="workspace-options-dialog" class="compact-dialog" aria-labelledby="workspace-options-title">
       <header class="panel-dialog-head"><h2 id="workspace-options-title">Workspace settings</h2><button id="close-workspace-options" class="icon-button" type="button" aria-label="Close workspace settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>

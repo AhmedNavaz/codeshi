@@ -27,12 +27,14 @@
 .tab-divider { position: absolute; z-index: 6; width: 7px; left: -4px; top: 0; bottom: 0; cursor: col-resize; touch-action: none; }
 .tab-divider:hover, .tab-divider:focus-visible { background: var(--accent); opacity: .65; }
 .tab-drop-beside::after { content: 'Open beside chat'; position: absolute; inset: 0 0 0 65%; display: grid; place-items: center; z-index: 8; background: var(--bg); border: 2px dashed var(--accent); color: var(--text); pointer-events: none; }
-.sidebar-switch { display: flex; gap: 3px; padding: 7px 10px; border-bottom: 1px solid var(--border); flex: none; }
-.sidebar-switch button { display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; min-width: 0; padding: 6px 4px; border: 0; border-radius: 5px; color: var(--muted); background: none; font-size: 11px; }
-.sidebar-switch .icon { width: 15px; height: 15px; }
+.sidebar-switch { display: flex; gap: 2px; padding: 7px 8px; border-bottom: 1px solid var(--border); flex: none; }
+.sidebar-switch button { display: flex; align-items: center; justify-content: center; gap: 4px; flex: 1 1 auto; min-width: 0; padding: 6px 5px; border: 0; border-radius: 5px; color: var(--muted); background: none; font-size: 11px; white-space: nowrap; }
+.sidebar-switch button > span:not(.count-badge) { overflow: hidden; text-overflow: ellipsis; }
+.sidebar-switch .icon { width: 14px; height: 14px; flex: none; }
 .sidebar-switch button:hover { background: var(--hover); color: var(--text); }
 .sidebar-switch button[aria-selected="true"] { background: var(--hover); color: var(--text-strong); }
 .sidebar-workspaces { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.sidebar-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .sidebar-run { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .sidebar-run .sidebar-heading { justify-content: space-between; }
 .sidebar-run #run-tools { margin-left: auto; }

@@ -337,7 +337,7 @@ export class Schedules {
         if (state.limited === true) return { limit: { limited: true, provider: job.agent.provider, resetsAt: state.resetsAt }, picks: null };
         continue;
       }
-      const choice = routing().route({ text: job.text, ...(job.tier ? { assessment: { tier: job.tier, effort: EFFORT[job.tier], reason: 'a scheduled card' } } : {}), mode: job.mode, candidates: rows, allowApi: false });
+      const choice = routing().route({ text: job.text, ...(job.tier ? { assessment: { tier: job.tier, effort: EFFORT[job.tier], reason: 'a scheduled card' } } : {}), mode: job.mode, candidates: rows, allowApi: false, habits: this.main.usageHabits?.() || null });
       if (choice.error) return { limit: { limited: true, provider: null, resetsAt: null, reason: choice.error }, picks: null };
       if (choice.quota?.state === 'exhausted') {
         const times = (choice.quota.windows || []).filter(row => row.state === 'exhausted').map(row => Date.parse(row.resetsAt)).filter(Number.isFinite);

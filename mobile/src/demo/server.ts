@@ -48,6 +48,7 @@ export function createDemo(changed: () => void) {
       id: 'chat-storefront', projectId: 'demo-storefront', provider: 'claude', model: 'opus',
       activeRun: { id: 'run-promo', provider: 'claude', startedAt: at(6) }, status: 'running', step: { runId: 'run-promo', text: 'Writing tests for expired codes' },
       steps: ['Writing tests for expired codes', 'File changes:[{"path":"src/checkout/PromoCode.test.tsx"}]', '$ npm test -- PromoCode', 'File changes:[{"path":"src/checkout/OrderSummary.tsx"}]'],
+      queue: [{ id: 'q-e2e', text: 'Run checkout E2E tests and verify the expired code banner', provider: 'claude', model: 'opus', mode: 'edit', approvalPolicy: 'ask', createdAt: at(1) }],
       messages: [
         message('user', 'Product images load slowly on the category pages. Can you lazy-load the ones below the fold?', 1560),
         message('assistant', 'Done. Images below the fold now load as you scroll:\n\n- `src/pages/Category.tsx` sets `loading="lazy"` on every image after the first row\n- The first four stay eager, so the top of the page doesn’t jump\n\nLighthouse on `/category/kitchen` went from **61** to **89**, and `npm test` passes.', 1556, { provider: 'claude' }),
@@ -321,7 +322,7 @@ export function createDemo(changed: () => void) {
     }
     if (path === '/api/computer') {
       const running = chats.some(item => item.activeRun);
-      return { name: 'MacBook Pro', platform: 'darwin', version: '1.1.0', uptime: Math.round(273_600 + (Date.now() - start) / 1000), codeshiSince: at(300), battery: { percent: 86, charging: false, charged: false, plugged: true }, keepAwake: { supported: true, enabled: keepAwake, active: keepAwake && running } };
+      return { name: 'MacBook Pro', platform: 'darwin', version: '1.3.0', uptime: Math.round(273_600 + (Date.now() - start) / 1000), codeshiSince: at(300), battery: { percent: 86, charging: false, charged: false, plugged: true }, keepAwake: { supported: true, enabled: keepAwake, active: keepAwake && running } };
     }
     if (path === '/api/keep-awake') return { supported: true, enabled: keepAwake, active: keepAwake };
     if (path === '/api/activity') return activity(q.get('workspace'));

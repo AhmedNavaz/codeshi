@@ -336,7 +336,7 @@ export class HandoffMonitor {
       ...(contextTokens >= 4000 ? { contextTokens } : {}),
       ...(neededSkills.length ? { skills: neededSkills } : {}),
     });
-    const choice = routing.route({ text: request?.text || '', attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ account, room, ...row }) => row), quotaThreshold: threshold });
+    const choice = routing.route({ text: request?.text || '', attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ account, room, ...row }) => row), quotaThreshold: threshold, habits: this.broker.usageHabits?.() || null });
     if (choice.error || choice.quota.state !== 'ok' || !atLimit && !choice.handoffLine?.fits) return null;
     const { quota, bindingWindow, handoffLine, alternatives, assessment: _choiceAssessment, ...chosen } = choice;
     if (savedAssessment?.id && savedAssessment?.source) chosen.assessment = savedAssessment;

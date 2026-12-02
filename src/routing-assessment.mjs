@@ -196,7 +196,8 @@ export class RoutingDispatcher {
     const usable = (provider, account, bin) => account?.installed !== false && account?.authenticated !== false && account?.isolation !== 'failed' && account?.isolation !== 'unsupported' && (provider !== 'gemini' || ((input.mode !== 'read' && input.orchestrate !== true) || !isAntigravityACP(bin)) && (!multiple || (isAntigravityACP(bin) ? account?.capabilities?.additionalDirectories === true : broker.workspaces.length <= 6)));
     return providers.flatMap(provider => {
       // One row per agent, bound to one of its accounts (#186): the conversation's while it has confirmed room, else the
-      // one with the most room, so an account at its limit never hides another with room.
+      // one with the most room, so an account at its limit never hides another with room. All enabled accounts' readings
+      // are also attached so weeklyPacing (#214) pools total weekly capacity across secondary accounts too.
       const bin = broker.usageOptions(provider).bin;
       const readings = this.accountsFor(c, provider).map(id => this.readings.get(quotaKey(provider, id))).filter(item => item && item.bin === bin && item.revision === (broker.accounts.get(provider, item.accountId)?.revision ?? 1));
       if (!readings.length) return [];
@@ -205,11 +206,12 @@ export class RoutingDispatcher {
       const { account, usage, models, at } = reading, accountId = reading.accountId || 'existing';
       broker.observeQuota(c, provider, usage, accountId);
       const eligible = usable(provider, account, bin);
+      const accounts = readings.length > 1 ? readings.map(item => ({ accountId: item.accountId || 'existing', usage: item.usage, billingSource: item.account?.billingSource || 'unknown', eligible: usable(provider, item.account, item.bin) })) : null;
       const usualSpend = usualWindowSpend(c, provider, accountId);
       const activeTasks = broker.handoff?.activeTasksOn?.(provider) || 0;
       const nativeSkills = broker.nativeSkillsFor?.(c, provider) ?? false;
       const unsupportedSkills = broker.skills ? broker.skills.unsupportedFor(c, provider, { native: nativeSkills }) : [];
-      return [{ provider, accountId, models, usage, eligible: eligible && (!policy.allowedProviders || policy.allowedProviders.includes(provider)), account, bin, readAt: at, billingSource: account?.billingSource || 'unknown', images: broker.imageConnection?.(c, provider, account), allowedModels: policy.allowedModels?.[provider], ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) }];
+      return [{ provider, accountId, models, usage, eligible: eligible && (!policy.allowedProviders || policy.allowedProviders.includes(provider)), account, bin, readAt: at, billingSource: account?.billingSource || 'unknown', images: broker.imageConnection?.(c, provider, account), allowedModels: policy.allowedModels?.[provider], ...(accounts ? { accounts } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}) }];
     });
   }
 
@@ -224,7 +226,8 @@ export class RoutingDispatcher {
     let rows = this.rows(c, input, providers), current = c.lastRun?.provider, allowApi = c.routing?.allowApi === true || input.routing.allowApi === true;
     const allowNear = input.proceedWithNearQuota === true;
     const needs = this.needs(input, c);
-    let routed = globalThis.relayRouting.route({ text: input.text, attachments: input.attachments?.length || 0, needs, mode: input.routing.mode, candidates: rows, allowApi, allowNear });
+    const habits = this.broker.usageHabits?.() || null;
+    let routed = globalThis.relayRouting.route({ text: input.text, attachments: input.attachments?.length || 0, needs, mode: input.routing.mode, candidates: rows, allowApi, allowNear, habits });
     const keepsSession = () => !current || !providers.includes(current) || rows.some(row => row.provider === current && Date.now() - row.readAt < READING_LIFETIME_MS);
     if (!routed.error && routed.quota.state === 'ok' && keepsSession()) return rows;
 
@@ -241,7 +244,7 @@ export class RoutingDispatcher {
       ]);
       clearTimeout(timer);
       rows = this.rows(c, input, providers);
-      routed = globalThis.relayRouting.route({ text: input.text, attachments: input.attachments?.length || 0, needs, mode: input.routing.mode, candidates: rows, allowApi, allowNear });
+      routed = globalThis.relayRouting.route({ text: input.text, attachments: input.attachments?.length || 0, needs, mode: input.routing.mode, candidates: rows, allowApi, allowNear, habits });
       if (!routed.error && routed.quota.state === 'ok' && keepsSession()) return rows;
     }
     return this.rows(c, input, providers);
@@ -418,7 +421,8 @@ export class RoutingDispatcher {
       // assessing effort, rather than silently invalidating the review consent by switching to another builder.
       if (input.automaticReview) candidates = candidates.filter(row => row.provider === input.provider).map(row => ({ ...row, models: input.model ? row.models.filter(model => (model.id || model.model || model.value) === input.model) : [], ...(input.model ? { allowedModels: [input.model] } : {}) }));
       const taskNeeds = this.needs(input, c);
-      const evaluate = list => override && list.length ? { provider: override.provider, model: override.model, effort: override.effort, mode: routingMode, tier: assessment.tier, reason: 'Your explicit task selection', selectedBy: 'you', quota: globalThis.relayRouting.assessQuota(list[0].usage, override.model, { threshold: 95 }) } : globalThis.relayRouting.route({ text: input.text, attachments, needs: taskNeeds, assessment, mode: routingMode, candidates: list, current: c.lastRun?.provider || c.provider, allowApi, allowNear });
+      const habits = broker.usageHabits?.() || null;
+      const evaluate = list => override && list.length ? { provider: override.provider, model: override.model, effort: override.effort, mode: routingMode, tier: assessment.tier, reason: 'Your explicit task selection', selectedBy: 'you', quota: globalThis.relayRouting.assessQuota(list[0].usage, override.model, { threshold: 95 }) } : globalThis.relayRouting.route({ text: input.text, attachments, needs: taskNeeds, assessment, mode: routingMode, candidates: list, current: c.lastRun?.provider || c.provider, allowApi, allowNear, habits });
       // A Plan review card (#89) first tries the agents that didn't build what it checks; when none of them can take it,
       // it runs on the best agent anyway, and the card says it wasn't independent.
       const avoid = Array.isArray(input.routing.avoid) ? input.routing.avoid.filter(provider => typeof provider === 'string') : [];
@@ -467,7 +471,7 @@ export class RoutingDispatcher {
       // A new message from the composer puts away a split suggestion still waiting for an answer.
       if (!input.splitOf && c.splitProposal) broker.record(c, { type: 'split_proposal_end', id: c.splitProposal.id, outcome: 'superseded' });
       // Assessment usage belongs to the task it rated. Without one, the run takes its task the usual way.
-      const submission = broker.start(c, { ...input, provider: choice.provider, account: row?.accountId || null, model: choice.model, effort: choice.effort, routing: { mode: choice.mode, reason: choice.reason, tier: choice.tier, ...(choice.selectedBy ? { selectedBy: choice.selectedBy } : {}), ...(choice.plannedHandoff ? { plannedHandoff: true } : {}), ...(choice.remainder ? { remainder: choice.remainder } : {}), assessment: { id, ...assessment }, escalation: planning ? null : choice.escalation } }, { ...options, execution, assessedTask: { id: taskId, parentRunId: run.assessorStarted ? id : null, relation: run.assessorStarted ? 'assessed' : null }, routingEvidence: { provider: row.provider, account: row.account, usage: row.usage, at: row.readAt } });
+      const submission = broker.start(c, { ...input, provider: choice.provider, account: row?.accountId || null, model: choice.model, effort: choice.effort, routing: { mode: choice.mode, reason: choice.reason, tier: choice.tier, ...(choice.selectedBy ? { selectedBy: choice.selectedBy } : {}), ...(choice.plannedHandoff ? { plannedHandoff: true } : {}), ...(choice.remainder ? { remainder: choice.remainder } : {}), ...(choice.pacing ? { pacing: { posture: choice.pacing.posture, ratio: choice.pacing.ratio, accounts: choice.pacing.accounts } } : {}), assessment: { id, ...assessment }, escalation: planning ? null : choice.escalation } }, { ...options, execution, assessedTask: { id: taskId, parentRunId: run.assessorStarted ? id : null, relation: run.assessorStarted ? 'assessed' : null }, routingEvidence: { provider: row.provider, account: row.account, usage: row.usage, at: row.readAt } });
       const accepted = { ...submission, provider: choice.provider, model: choice.model, effort: choice.effort };
       broker.record(c, { type: 'routing_submission', requestId: input.requestId, submission: accepted });
       return accepted;

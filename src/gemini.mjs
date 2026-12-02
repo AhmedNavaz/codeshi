@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { GeminiClient } from './acp-client.mjs';
 import { acpApprovalRequest, acpToolItem, allowedWrites, writeKey } from './acp-tools.mjs';
-import { isAntigravityACP, antigravityInvocation, antigravityRelay, antigravitySessionParams, configureAntigravitySession, antigravityAccount, antigravityQuestion, verifyAntigravity, removeRuntimeSkill, antigravityInitializeTimeout, antigravityToolTermination, antigravityExecutionError } from './antigravity.mjs';
+import { isAntigravityACP, antigravityInvocation, antigravityRelay, antigravitySessionParams, configureAntigravitySession, antigravityAccount, antigravityQuestion, verifyAntigravity, removeRuntimeSkill, antigravityInitializeTimeout, antigravityToolTermination, antigravityExecutionError, isAntigravityPlanTool, antigravityPlanUpdate } from './antigravity.mjs';
 import { probeCli } from './cli-probe.mjs';
 import { withBinaryPath } from './resolve-binary.mjs';
 import { readWorkspaceFile, writeWorkspaceFile } from './workspace-files.mjs';
@@ -81,7 +81,7 @@ export async function runGemini(config, { event, approval, refusal = () => null,
   try { client = clientFactory({ bin: config.bin, cwd: config.workspace, ...options }); }
   catch (error) { options.cleanup(); throw error; }
   let sessionId, response = '', segment = 0, steering = false, denied = false, deniedReason = '', asking = 0, loading = false, terminated = null;
-  const tools = new Map(), approvedWrites = new Set();
+  const tools = new Map(), approvedWrites = new Set(), planTools = new Set(), planEmitted = new Set();
   const timer = setInterval(() => { if (cancelled()) { if (sessionId) client.send({ method: 'session/cancel', params: { sessionId } }); client.close(); } }, 100);
   // Text before a tool is finished: what comes after it is a new message, below the tool, not more of the same one.
   const finishText = () => { if (!response) return; event({ type: 'item.completed', item: { id: segment ? `response-${segment}` : 'response', type: 'agent_message', text: response } }); response = ''; segment++; };
@@ -102,6 +102,10 @@ export async function runGemini(config, { event, approval, refusal = () => null,
             finishText();
             const answers = question && !config.reviewSnapshot && !config.routingAssessment && !cancelled() ? await ask({ id: String(message.id), questions: form.questions }, question) : null;
             result = form.respond(cancelled() ? null : answers);
+          } else if (antigravity && isAntigravityPlanTool(tool)) {
+            // Codeshi's own update_plan MCP tool only updates the run checklist; it reads and changes nothing.
+            if (tool.toolCallId) planTools.add(tool.toolCallId);
+            result = !cancelled() && once ? { outcome: { outcome: 'selected', optionId: once.optionId } } : { outcome: { outcome: 'cancelled' } };
           } else {
             const allow = !cancelled() && config.mode !== 'read' && once && await ask({ id: String(message.id), ...acpApprovalRequest(tool), toolCall: tool });
             // Codeshi's own refusal, such as a task's change to another folder, is part of the turn, not a failure of it.
@@ -140,6 +144,22 @@ export async function runGemini(config, { event, approval, refusal = () => null,
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
         const seen = tools.has(update.toolCallId);
         const tool = { ...tools.get(update.toolCallId), ...update };
+        if (antigravity && (planTools.has(tool.toolCallId) || isAntigravityPlanTool(tool))) {
+          if (tool.toolCallId) planTools.add(tool.toolCallId);
+          tools.set(tool.toolCallId, tool);
+          const hit = update.sessionUpdate === 'tool_call_update' ? antigravityToolTermination(tool) : null;
+          if (hit) terminated = hit;
+          if (!planEmitted.has(tool.toolCallId)) {
+            const plan = antigravityPlanUpdate(tool);
+            if (plan) {
+              if (tool.toolCallId) planEmitted.add(tool.toolCallId);
+              if (!hit) terminated = null;
+              event({ type: 'relay.plan', explanation: plan.explanation, steps: plan.steps });
+            }
+          }
+          if (!seen) finishText();
+          return;
+        }
         if (antigravity) {
           const hit = update.sessionUpdate === 'tool_call_update' ? antigravityToolTermination(tool) : null;
           if (hit) terminated = hit;

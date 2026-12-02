@@ -1,7 +1,7 @@
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/icon-dark.svg"><img src="assets/icon.svg" width="96" align="top" alt=""></picture><br>Codeshi</h1>
 
 <p align="center"><b>Claude Code, Codex, Gemini and local Ollama models in one conversation per project.</b><br>
-Switch agents mid-task, hand off at usage limits, run tasks side by side in Git worktrees, and approve from your phone — on the plans you already pay for.</p>
+Switch agents mid-task, hand off at usage limits, run tasks side by side in Git worktrees, and keep working from your iPhone — on the plans you already pay for.</p>
 
 <p align="center"><a href="#install-pre-built-app"><b>Install</b></a> &nbsp;·&nbsp; <a href="https://apps.apple.com/us/app/codeshi/id6840995268"><b>iPhone App</b></a> &nbsp;·&nbsp; <a href="#run-from-source"><b>Run from source</b></a> &nbsp;·&nbsp; <a href="#questions"><b>FAQ</b></a> &nbsp;·&nbsp; <a href="https://codeshi.dev"><b>Website &amp; Demos</b></a> &nbsp;·&nbsp; <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide.md"><b>User Guide</b></a> &nbsp;·&nbsp; <a href="docs/cli.md"><b>CLI</b></a> &nbsp;·&nbsp; <a href="#contributing"><b>Contribute</b></a></p>
 
@@ -18,6 +18,7 @@ Switch agents mid-task, hand off at usage limits, run tasks side by side in Git 
 - **No API markup**: Runs against your existing personal or subscription logins (Claude Code, ChatGPT/Codex, Google/Gemini). API-billed or unconfirmed accounts require explicit confirmation and are never chosen automatically.
 - **Local first**: Runs on your computer, reads your local workspace folders, and keeps conversations, memory, board cards, activity, and file checkpoints locally.
 - **Multi-agent continuity**: Switch agents mid-task with a lossless brief, hand off automatically near 5-hour, daily, or weekly limits, run tasks side by side in Git worktrees, and have another agent review finished changes read-only.
+- **Your workspace on iPhone**: Continue the conversation, run commands, use the terminal, browse files, preview your app, and review and merge changes from the same projects on your computer.
 
 ### What Codeshi doesn't do
 
@@ -42,7 +43,7 @@ Current Homebrew loads a cask from a third-party tap only after you trust it onc
 
 **Windows** (64-bit): download `Codeshi-<version>-windows-x64.zip` from the [latest release](https://github.com/AhmedNavaz/codeshi/releases/latest), unzip it and open **Codeshi.exe**.
 
-**iPhone**: download **Codeshi** on the [App Store](https://apps.apple.com/us/app/codeshi/id6840995268), then pair with Codeshi on your Mac or Windows PC by scanning the QR code under **Remote access → Away from home**.
+**iPhone**: download **Codeshi** on the [App Store](https://apps.apple.com/us/app/codeshi/id6840995268), then scan the QR code in the app from **Remote access → Away from home** on your computer. For local-only access without the internet relay, choose **Same Wi-Fi** instead. Your computer runs the agents and must stay awake with Codeshi open.
 
 macOS builds are signed with a Developer ID certificate and notarized by Apple ([#1](https://github.com/AhmedNavaz/codeshi/issues/1)), so the app opens without a security prompt.
 
@@ -109,11 +110,20 @@ Codeshi gives every workspace a full **Normal** view (with **Auto** routing for 
 - **Schedules**: Schedule Ready or Done cards, ticked Ready cards, or standalone prompts (with a chosen agent or on **Auto** under a shared usage limit) once, daily, on weekdays, or weekly in local time. Stays in the menu bar / notification area when scheduled, supports **Open at login**, and catches missed runs ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **Interactive approvals & cross-agent review**: Default **Ask before changes** allows reads and pauses edits, installs, commands, and network access (once, for this run, or always in this workspace). Request read-only **Cross-agent code review** from another provider against selected file snapshots and send findings back as fixes ([Guide](docs/guide.md#cross-agent-review)).
 
-### Phone, Tracking, Terminal & Sharing
+### Codeshi for iPhone
 
-<p align="center"><a href="docs/features/remote.webp"><img src="docs/features/remote.webp" width="640" alt="Remote phone browser view paired via QR code showing live agent conversation and approvals"></a></p>
+<p align="center"><a href="docs/features/mobile.webp"><img src="docs/features/mobile.webp" width="900" alt="Codeshi for iPhone: a live coding conversation with a queued prompt, All tools, an app preview and a terminal"></a></p>
 
-- **Remote access & Codeshi for iPhone** *(Experimental)*: Download the [iPhone app on the App Store](https://apps.apple.com/us/app/codeshi/id6840995268) and scan a QR code to follow live runs, approve commands, answer questions, review diffs, merge/commit with Face ID, open terminals, and preview your running app — direct over the same Wi-Fi or end-to-end encrypted away from home ([Guide](docs/guide.md#remote-access-away-from-home)).
+The same workspaces, conversations and tools, from your phone. [Get Codeshi on the App Store](https://apps.apple.com/us/app/codeshi/id6840995268) and pair with your computer by QR code under **Remote access** *(Experimental)*.
+
+- **Keep the work moving**: Send prompts, choose an agent and model, start tasks, attach photos or dictate. Tap **Up next** to read, edit and reorder queued prompts. Approvals and questions appear in the conversation.
+- **Build and inspect**: Open **All tools** for live terminals, project files, Run commands and their output, and your running app's Preview. Preview works directly on Wi-Fi or through a temporary live tunnel when away; pictures support **Point and tell** feedback.
+- **Review and organize**: Inspect diffs, test and merge task work, stage and commit changes, and open pull requests. Check GitHub issues and CI, manage Plan cards, and read workspace memory and skills in **Brief**.
+
+Agent work stays on your computer. The app's messages are end-to-end encrypted on Wi-Fi and away from home; Face ID confirms merges, commits, pushes and terminal typing. Home shows running tasks and what needs you, with optional notifications and Live Activities when the app is closed. [Setup and usage guide](docs/guide.md#codeshi-for-iphone) · [Mobile source and development](mobile/README.md).
+
+### Tracking, Terminal & Sharing
+
 - **Activity & Work time**: Live work timer in the status bar with automatic break, lunch, wrap-up, and sleep reminders. Click it for **Activity**, for all workspaces or one: today's timeline, weekly bars, monthly calendar, token breakdown by agent, and eight local monthly badges ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **While you were away & Menu bar status**: Return after two minutes to a local recap (written or read aloud) of finished runs, changed files, and waiting approvals. On macOS, Codeshi's `シ` menu bar item and optional **Status pill** show live status and what needs you from other apps; the pill can be dragged anywhere, can stay over full-screen apps, and is also on Windows ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **The `codeshi` command (CLI) & Terminal**: Interactive terminal session (`codeshi`) and scriptable subcommands (`codeshi run`, `status`, `wait`, `stop`, `continue`, `doctor`, `skills`, `tasks --json`), sharing the window's conversation, plus an in-app **CLI** tab and **Terminal** tabs, where a link or a file path in command output opens a small menu (copy, open in your browser or Codeshi's preview, open the file at its line, or show it in Finder or File Explorer) ([CLI Reference](docs/cli.md)).
@@ -156,8 +166,8 @@ Yes. Each workspace keeps one permanent conversation shared across the Claude Co
 ### Can I use local models (Ollama) with a coding agent, and is it free?
 Yes. Codeshi runs downloaded, tool-capable Ollama models through the Codex CLI tool harness, with no cloud subscription or plan usage. See [Supported Agents & Requirements](#supported-agents--requirements), the [guide](docs/guide.md#local-models) and [Run from Source](#run-from-source) for setup.
 
-### Can I approve what a coding agent does from my phone?
-Yes. Download [Codeshi for iPhone on the App Store](https://apps.apple.com/us/app/codeshi/id6840995268) and scan a QR code to follow live runs, approve commands, answer questions, and review work. It's end-to-end encrypted away from home, or direct over the same Wi-Fi. See [Phone, Tracking, Terminal & Sharing](#phone-tracking-terminal--sharing) and the [guide](docs/guide.md#remote-access-away-from-home).
+### Can I use Claude Code, Codex or Gemini from my iPhone?
+Yes. [Codeshi for iPhone](https://apps.apple.com/us/app/codeshi/id6840995268) continues the same conversations as your computer: send prompts, edit the queue, answer approvals, run commands, use terminals, browse files, preview your app, and review and merge changes. **All tools** also opens Plan, GitHub, Timeline and Brief. The agents keep running on your computer, which must stay awake with Codeshi open, and the app's connection to it is end-to-end encrypted. See [Codeshi for iPhone](#codeshi-for-iphone) and the [guide](docs/guide.md#codeshi-for-iphone).
 
 ### Does it work with my existing Claude or ChatGPT subscription, with no API keys?
 Yes. Codeshi runs against your existing personal or subscription logins and supplies no API keys of its own. API-billed or unconfirmed accounts need explicit confirmation and are never chosen automatically. See [What is Codeshi?](#what-is-codeshi).

@@ -740,3 +740,188 @@ test('a message rejecting the last result is never light or low effort', () => {
   assert.equal(dissatisfiedFloor({ tier: 'deep', effort: 'medium', reason: 'x' }, 'this is wrong').tier, 'deep');
   for (const text of ['rename the helper to loadFiles', 'what does this function do?', 'Add a stupid-simple retry']) assert.equal(dissatisfiedFloor(light, text), light, text);
 });
+
+test('Smart weekly pacing pools all connected subscriptions and accounts, adapts to usage habits, protects short windows, and promotes Ultra models only when abundant and scoped-healthy (#214)', () => {
+  const { weeklyPacing, dissatisfiedFloor } = globalThis.relayRouting;
+  const now = Date.parse('2026-12-03T12:00:00Z');
+  const inHours = h => new Date(now + h * 3600000).toISOString();
+  const makeUsage = ({ weekly, weeklyHours, short = 15, shortHours = 3, extra = [] }) => ({
+    available: true,
+    checkedAt: new Date(now).toISOString(),
+    windows: [
+      { id: 'five_hour', label: '5-hour', usedPercent: short, resetsAt: inHours(shortHours) },
+      { id: 'weekly', label: 'Weekly', usedPercent: weekly, resetsAt: inHours(weeklyHours) },
+      ...extra,
+    ],
+  });
+
+  // 1. No weekly reset data stays neutral (balanced, pacing null).
+  const noWeekly = route({
+    text: 'Add a retry button',
+    assessment: { tier: 'standard', effort: 'medium', reason: 'a focused feature' },
+    mode: 'smart',
+    candidates: agents({ codex: { usedPercent: 20 }, claude: { usedPercent: 20 } }),
+  });
+  assert.equal(noWeekly.pacing, undefined);
+  assert.equal(noWeekly.effort, 'medium');
+
+  // 2. Tight single subscription early in the week enters conserve posture and tapers effort.
+  const tightSingle = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({ weekly: 75, weeklyHours: 120 }),
+  }];
+  const tightPace = weeklyPacing(tightSingle, { now });
+  assert.equal(tightPace.posture, 'conserve');
+  const conserveStd = route({
+    text: 'Add a loading spinner',
+    assessment: { tier: 'standard', effort: 'medium', reason: 'a focused UI change' },
+    mode: 'smart', candidates: tightSingle, now,
+  });
+  assert.equal(conserveStd.pacing.posture, 'conserve');
+  assert.equal(conserveStd.effort, 'low');
+  assert.match(conserveStd.reason, /Pacing weekly allowance/);
+
+  const conserveDeep = route({
+    text: 'Refactor the worker queue',
+    assessment: { tier: 'deep', effort: 'high', reason: 'a complex refactor' },
+    mode: 'smart', candidates: tightSingle, now,
+  });
+  assert.equal(conserveDeep.model, 'opus');
+  assert.equal(conserveDeep.effort, 'medium');
+
+  // Dissatisfied follow-up floor is never tapered down by conserve.
+  const rejected = dissatisfiedFloor({ tier: 'light', effort: 'low', reason: 'a quick reply', source: 'agent' }, 'That is wrong, still broken');
+  const conserveFloor = route({ text: 'That is wrong, still broken', assessment: rejected, mode: 'smart', candidates: tightSingle, now });
+  assert.equal(conserveFloor.effort, 'high');
+
+  // 3. Multi-subscription pooling: adding a fresh second subscription lifts conserve into generous/balanced.
+  const pooledTwo = [
+    ...tightSingle,
+    { provider: 'codex', eligible: true, billingSource: 'subscription', models: catalogs.codex, usage: makeUsage({ weekly: 5, weeklyHours: 120 }) },
+  ];
+  const pooledPace = weeklyPacing(pooledTwo, { now });
+  assert.equal(pooledPace.accounts, 2);
+  assert.notEqual(pooledPace.posture, 'conserve');
+
+  // 4. Multi-account pooling on one provider via candidate.accounts.
+  const multiAccount = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({ weekly: 75, weeklyHours: 120 }),
+    accounts: [
+      { accountId: 'acct-1', billingSource: 'subscription', usage: makeUsage({ weekly: 75, weeklyHours: 120 }), models: catalogs.claude },
+      { accountId: 'acct-2', billingSource: 'subscription', usage: makeUsage({ weekly: 5, weeklyHours: 120 }), models: catalogs.claude },
+    ],
+  }];
+  const multiPace = weeklyPacing(multiAccount, { now });
+  assert.equal(multiPace.accounts, 2);
+  assert(multiPace.ratio > tightPace.ratio);
+
+  // 5. Generous posture raises effort on standard (high) and deep (highest).
+  const generousPool = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({ weekly: 35, weeklyHours: 84 }),
+  }];
+  const genPace = weeklyPacing(generousPool, { now });
+  assert.equal(genPace.posture, 'generous', String(genPace.ratio));
+  const genStd = route({
+    text: 'Add endpoint validation',
+    assessment: { tier: 'standard', effort: 'medium', reason: 'a focused change' },
+    mode: 'smart', candidates: generousPool, now,
+  });
+  assert.equal(genStd.model, 'sonnet');
+  assert.equal(genStd.effort, 'high');
+  assert.match(genStd.reason, /Weekly allowance has extra room/);
+
+  const genDeep = route({
+    text: 'Redesign the sync engine',
+    assessment: { tier: 'deep', effort: 'high', reason: 'a complex redesign' },
+    mode: 'smart', candidates: generousPool, now,
+  });
+  assert.equal(genDeep.model, 'opus', 'Generous does not yet unlock Ultra-only models.');
+  assert.equal(genDeep.effort, 'max');
+
+  // 6. Abundant posture steps up light -> medium, standard -> deep/medium (or standard/high on Codex), and deep -> Ultra models.
+  const abundantPool = [
+    { provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude, usage: makeUsage({ weekly: 15, weeklyHours: 36 }) },
+    { provider: 'codex', eligible: true, billingSource: 'subscription', models: catalogs.codex, usage: makeUsage({ weekly: 10, weeklyHours: 40 }) },
+  ];
+  assert.equal(weeklyPacing(abundantPool, { now }).posture, 'abundant');
+
+  const abLight = route({
+    text: 'Fix typo in README',
+    assessment: { tier: 'light', effort: 'low', reason: 'a small edit' },
+    mode: 'smart', candidates: abundantPool, now,
+  });
+  assert.equal(abLight.effort, 'medium');
+
+  const abStdClaude = route({
+    text: 'Add validation middleware',
+    assessment: { tier: 'standard', effort: 'medium', reason: 'a focused change' },
+    mode: 'smart', candidates: [abundantPool[0]], now,
+  });
+  assert.equal(abStdClaude.model, 'opus');
+  assert.equal(abStdClaude.effort, 'medium');
+  assert.match(abStdClaude.reason, /Plenty of weekly allowance left/);
+
+  const abStdCodex = route({
+    text: 'Add validation middleware',
+    assessment: { tier: 'standard', effort: 'medium', reason: 'a focused change' },
+    mode: 'smart', candidates: [abundantPool[1]], now,
+  });
+  assert.equal(abStdCodex.model, 'gpt-6.1-sol');
+  assert.equal(abStdCodex.effort, 'high', 'Codex standard-tier workhorse gets high effort when abundant.');
+
+  const abDeep = route({
+    text: 'Redesign the distributed lock manager',
+    assessment: { tier: 'deep', effort: 'high', reason: 'a complex redesign' },
+    mode: 'smart', candidates: [abundantPool[0]], now,
+  });
+  assert.equal(abDeep.model, 'claude-fable-5-2');
+  assert.equal(abDeep.effort, 'max');
+  assert.match(abDeep.reason, /Plenty of weekly allowance left/);
+
+  // Abundant refuses Ultra promotion when that model's own scoped weekly window is tight mid-week.
+  const tightFablePool = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({
+      weekly: 15, weeklyHours: 36,
+      extra: [{ id: 'weekly_fable', label: 'Weekly · Fable', scope: 'fable', usedPercent: 70, resetsAt: inHours(96) }],
+    }),
+  }];
+  const abDeepScopedTight = route({
+    text: 'Redesign the distributed lock manager',
+    assessment: { tier: 'deep', effort: 'high', reason: 'a complex redesign' },
+    mode: 'smart', candidates: tightFablePool, now,
+  });
+  assert.equal(abDeepScopedTight.model, 'opus', 'Tight Fable weekly window keeps Smart on Opus.');
+
+  // 7. Short-window burst guard caps upgrade postures back to balanced when every remaining account has >=70% 5-hour use.
+  const shortBurstPool = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({ weekly: 15, weeklyHours: 36, short: 78, shortHours: 4 }),
+  }];
+  const burstPace = weeklyPacing(shortBurstPool, { now });
+  assert.equal(burstPace.posture, 'balanced');
+  assert.equal(burstPace.cappedByShortWindow, true);
+
+  // 8. Usage habits shift posture for the exact same mid-week quota snapshot.
+  const earlyWeek = [{
+    provider: 'claude', eligible: true, billingSource: 'subscription', models: catalogs.claude,
+    usage: makeUsage({ weekly: 20, weeklyHours: 134 }),
+  }];
+  const lightUserPace = weeklyPacing(earlyWeek, { now, habits: { observedDays: 21, demandMultiplier: 0.45 } });
+  const heavyUserPace = weeklyPacing(earlyWeek, { now, habits: { observedDays: 21, demandMultiplier: 1.9 } });
+  assert(lightUserPace.ratio > heavyUserPace.ratio);
+  assert.equal(lightUserPace.posture, 'generous', String(lightUserPace.ratio));
+  assert.equal(heavyUserPace.posture, 'conserve', String(heavyUserPace.ratio));
+
+  // 9. replay forwards habits and adapts Smart as weekly quota drains across steps.
+  const report = replay([
+    { text: 'Add validation middleware', assessment: { tier: 'standard', effort: 'medium', reason: 'a focused change' }, spend: { weekly: 72, short: 10 } },
+    { text: 'Add another endpoint', assessment: { tier: 'standard', effort: 'medium', reason: 'another focused change' } },
+  ], { candidates: [abundantPool[0]], now, habits: { observedDays: 21, demandMultiplier: 1.4 } });
+  assert.equal(report.smart.choices[0].pacing.posture, 'abundant');
+  assert.equal(report.smart.choices[0].model, 'opus');
+  assert.equal(report.smart.choices[1].pacing.posture, 'conserve');
+  assert.equal(report.smart.choices[1].effort, 'low');
+});

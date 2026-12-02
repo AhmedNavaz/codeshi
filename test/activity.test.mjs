@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import test from 'node:test';
-import { activityPatch, activityPreferences, badgesFor, createActivity, IDLE_MS, noteActivity, summarizeDay } from '../src/activity.mjs';
+import { activityPatch, activityPreferences, badgesFor, createActivity, IDLE_MS, noteActivity, summarizeDay, weeklyHabits } from '../src/activity.mjs';
 import { applyBudgetRecord, finishingRun } from '../src/task-budget.mjs';
 import { createRelayServer } from '../src/server.mjs';
 
@@ -368,4 +368,46 @@ test('the activity routes report, count games, change settings and clear, and on
   assert.equal(scoped.workspace, project);
   assert.deepEqual(scoped.months[0].badges, []);
   assert.equal((await fetch(`${url}?workspace=..%2Fx`)).status, 400);
+});
+
+test('weeklyHabits summarizes recent coding cadence for Smart routing, stays neutral with under a week of history, and returns null when tracking is off (#214)', t => {
+  const now = at(28, 12);
+  const keyFor = daysAgo => {
+    const d = new Date(now);
+    d.setDate(d.getDate() - daysAgo);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const span = hours => [[now - 10 * HOUR, now - (10 - hours) * HOUR]];
+
+  // Under 7 observed days stays neutral (demandMultiplier === 1).
+  const sparse = {};
+  for (let i = 1; i <= 5; i++) sparse[keyFor(i)] = { work: span(2), runs: 6, prompts: 5 };
+  const sparseHabits = weeklyHabits(sparse, { now });
+  assert.equal(sparseHabits.observedDays, 5);
+  assert.equal(sparseHabits.demandMultiplier, 1);
+
+  // Light 2-day/week user over 3 weeks has low demandMultiplier (< 0.7).
+  const light = {};
+  for (let week = 0; week < 3; week++) {
+    light[keyFor(21 - week * 7)] = { work: span(2), runs: 5, prompts: 4 };
+    light[keyFor(18 - week * 7)] = { work: span(1.5), runs: 4, prompts: 3 };
+  }
+  const lightHabits = weeklyHabits(light, { now });
+  assert(lightHabits.observedDays >= 21);
+  assert(lightHabits.activeDaysPerWeek <= 2.5, String(lightHabits.activeDaysPerWeek));
+  assert(lightHabits.demandMultiplier < 0.7, String(lightHabits.demandMultiplier));
+
+  // Heavy 7-day/week user with long days and many runs has high demandMultiplier (> 1.3).
+  const heavy = {};
+  for (let i = 1; i <= 21; i++) heavy[keyFor(i)] = { work: span(7), runs: 35, prompts: 25 };
+  const heavyHabits = weeklyHabits(heavy, { now });
+  assert(heavyHabits.activeDaysPerWeek >= 6.5, String(heavyHabits.activeDaysPerWeek));
+  assert(heavyHabits.demandMultiplier > 1.3, String(heavyHabits.demandMultiplier));
+
+  // Tracking disabled returns null from store.habits().
+  const preferences = { track: true };
+  const { store } = setup(t, { start: now, preferences });
+  assert.equal(store.habits().demandMultiplier, 1);
+  preferences.track = false;
+  assert.equal(store.habits(), null);
 });

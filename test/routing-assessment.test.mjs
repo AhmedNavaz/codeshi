@@ -6,6 +6,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { Broker } from '../src/broker.mjs';
+import { AccountRegistry } from '../src/account-registry.mjs';
 import { assessmentPrompt, parseAssessment, runAssessmentWorker } from '../src/routing-assessment.mjs';
 import { antigravityProbeTimeout } from '../src/antigravity.mjs';
 import { CodexClient, runClaude, runCodex } from '../src/providers.mjs';
@@ -515,4 +516,49 @@ test('Antigravity probes get a longer timeout and transient model-list errors re
   broker.handoff.models = async () => ({ models: [], source: 'unavailable' });
   await broker.router.probe('gemini');
   assert.deepEqual(broker.router.readings.get('gemini').models, [], 'Signed-out account clears cached models.');
+});
+
+test('Smart dispatch uses broker.usageHabits and pooled multi-account weekly quota, and saves routing.pacing (#214)', { skip: scriptCLIs }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-pacing-test-')), workspace = path.join(root, 'project');
+  fs.mkdirSync(workspace); fs.writeFileSync(path.join(workspace, '.mock-scenarios.json'), '{}');
+  const bin = path.join(root, 'codex.mjs'); fs.writeFileSync(bin, `#!${process.execPath}\nimport ${JSON.stringify(new URL('./mock-cli.mjs', import.meta.url).href)};\n`, { mode: 0o700 });
+  const accounts = new AccountRegistry({ dataRoot: path.join(root, 'accounts') });
+  const broker = new Broker({ workspace, dataDir: path.join(root, 'data'), accounts, bins: { codex: bin, claude: path.join(root, 'missing'), gemini: path.join(root, 'missing') } });
+  broker.availableProviders = () => ['codex'];
+  broker.handoff.account = async () => ({ installed: true, authenticated: true, billingSource: 'subscription' });
+  broker.handoff.models = async () => ({ data: models });
+  const c = broker.get(broker.create().id);
+  broker.setRouting(c, { mode: 'smart' });
+  const input = { text: 'Yes, do it', provider: 'codex', model: 'gpt-6-luna', effort: 'low', mode: 'edit', approvalPolicy: 'ask', requestId: 'send-one', routing: { mode: 'smart', tier: 'light', reason: 'Draft estimate' } };
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const now = Date.now();
+  const weeklyUsage = (weekly, hoursLeft) => ({
+    available: true,
+    checkedAt: new Date(now).toISOString(),
+    windows: [
+      { id: 'five_hour', label: '5-hour', usedPercent: 10, resetsAt: new Date(now + 3 * 3600000).toISOString() },
+      { id: 'weekly', label: 'Weekly', usedPercent: weekly, resetsAt: new Date(now + hoursLeft * 3600000).toISOString() },
+    ],
+  });
+  // Tight single account + heavy usage habits -> Smart conserves on deep task (medium instead of high).
+  broker.usageHabits = () => ({ observedDays: 21, activeDaysPerWeek: 7, runsPerWeek: 150, activeHoursPerWeek: 45, demandMultiplier: 1.7 });
+  broker.checks.usage = async () => weeklyUsage(75, 120);
+  broker.router.worker = async () => JSON.stringify(assessment);
+  const conserved = await broker.dispatch(c, { ...input, requestId: 'pace-conserve', text: 'Refactor the worker queue' });
+  await broker.running.done;
+  assert.equal(conserved.effort, 'medium');
+  assert.equal(c.lastRun.routing.pacing.posture, 'conserve');
+  assert.equal(c.lastRun.routing.pacing.accounts, 1);
+  const savedMsg = c.messages.findLast(message => message.role === 'user');
+  assert.equal(savedMsg.routing.pacing.posture, 'conserve');
+
+  // Adding a second enabled Codex account with fresh weekly headroom lifts the pool out of conserve.
+  const extra = broker.accounts.add('codex', { label: 'Work' });
+  broker.checks.usage = async (_provider, options) => options?.account?.accountId === extra.id ? weeklyUsage(5, 120) : weeklyUsage(75, 120);
+  broker.usageHabits = () => ({ observedDays: 21, activeDaysPerWeek: 2, runsPerWeek: 10, activeHoursPerWeek: 4, demandMultiplier: 0.5 });
+  const pooled = await broker.dispatch(c, { ...input, requestId: 'pace-pooled', text: 'Refactor the scheduler' });
+  await broker.running.done;
+  assert.equal(pooled.effort, 'high');
+  assert.equal(c.lastRun.routing.pacing.accounts, 2);
+  assert.notEqual(c.lastRun.routing.pacing.posture, 'conserve');
 });
