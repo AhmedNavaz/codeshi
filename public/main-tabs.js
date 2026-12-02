@@ -6,7 +6,7 @@
   const KEY = 'throughline:work-tabs:v1', workspaces = new Map();
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { /* Optional layout. */ }
   const project = () => api.getState().projectId;
-  const normal = () => !['flow', 'plan'].includes(window.relayFlow?.view?.());
+  const normal = () => window.relayFlow?.view?.() !== 'plan';
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
   let serial = 0, dragged = null, dragging = null, rendering = false, renaming = null;
   function workspace(id = project()) {

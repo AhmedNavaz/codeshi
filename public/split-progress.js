@@ -114,13 +114,13 @@
 
   function draw() {
     if (!section) return;
-    const state = api.getState(), on = !window.relayFlow || window.relayFlow.isOn();
+    const state = api.getState(), on = !window.relayFlow?.isPlan?.();
     const model = on && !state.taskId && !state.taskDraft && state.conversation ? describe(state.conversation) : null;
     section.hidden = !model;
     if (!model) { shownRun = null; return; }
     if (shownRun !== model.run.id) { shownRun = model.run.id; open = false; }
     if (model.asking) open = true;
-    $('split-progress-title').textContent = model.title.replace(/^Working/, 'Flow is working on this');
+    $('split-progress-title').textContent = model.title.replace(/^Working/, 'Codeshi is working on this');
     $('split-progress-summary').textContent = [model.where, model.summary].filter(Boolean).join(' · ');
     section.dataset.attention = String(Boolean(model.asking));
     bar(model, '', $('split-progress-bar'));
@@ -134,7 +134,7 @@
 
   async function stop() {
     const model = describe(api.getState().conversation);
-    if (!model || stopping || !window.confirm('Stop every part? What Flow already merged stays in your folder.')) return;
+    if (!model || stopping || !window.confirm('Stop every part? What was already merged stays in your folder.')) return;
     stopping = true; draw(); window.dispatchEvent(new CustomEvent('relay-state'));
     try { await api.post('/api/board/stop', { ids: [...model.run.cards, ...(model.run.reviewCardId ? [model.run.reviewCardId] : [])] }); api.announce?.('Stopped the parts.'); }
     catch (error) { api.showNotice?.(error.message); }

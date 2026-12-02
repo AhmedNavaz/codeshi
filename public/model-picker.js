@@ -41,16 +41,16 @@
   const routing = () => { const state = api.getState(); return state.localSelections?.[state.projectId] ? null : state.conversation?.routing || null; };
   function label() {
     const state = api.getState(), local = state.localSelections?.[state.projectId], actual = local ? 'local' : state.provider, auto = routing();
-    // While routing is on, the button shows the mode instead of a model and opens Routing in the Agents panel.
+    // While routing is on, the button shows Auto and its mode instead of a model.
     // With several accounts for the agent, the button names the one the next message uses (#186).
     const accounts = window.relayAccounts, account = !auto && actual !== 'local' && accounts?.multiple(actual) ? accounts.name(actual, accounts.effective(actual)) : null;
-    $('picked-agent').textContent = auto ? 'Routing' : account || names[actual];
+    $('picked-agent').textContent = auto ? t('Auto') : account || names[actual];
     $('picked-model').textContent = auto ? window.relayRouting?.modeNames[auto.mode] || t('Auto') : local?.model || (state.model ? modelName(selectedRow(state.provider) || { id: state.model }) : t('Default'));
     $('picked-agent-icon').className = 'agent-icon ' + (auto ? 'auto ' + (window.relayRouting?.normalizeMode?.(auto.mode) || 'smart') : actual === 'local' ? 'codex' : actual);
     trigger.classList.toggle('routing', Boolean(auto));
     trigger.disabled = !state.ready || !state.projectId || Boolean(state.pending || state.settingsPending);
-    trigger.setAttribute('aria-label', auto ? t('Routing: {model}. Change it in the Agents panel.', { model: $('picked-model').textContent }) : t('Choose agent and model. Current: {agent}, {model}', { agent: names[actual], model: $('picked-model').textContent }));
-    trigger.title = auto ? t('Routing picks the agent, model and effort for each message. Click to change it.') : '';
+    trigger.setAttribute('aria-label', auto ? t('Choose agent and model. Current: Auto, {model}', { model: $('picked-model').textContent }) : t('Choose agent and model. Current: {agent}, {model}', { agent: names[actual], model: $('picked-model').textContent }));
+    trigger.title = auto ? t('Auto picks the agent, model and effort for each message. Click to change it.') : '';
     if (local) {
       $('model-description').textContent = t('Local · {model} · Downloaded model · No cloud model charges', { model: local.model });
       $('effort-select').disabled = true;
@@ -82,7 +82,8 @@
   }
   function isSelected(provider, row) {
     const state = api.getState(), local = state.localSelections?.[scope];
-    return provider === 'local' ? local?.model === modelId(row) && local.digest === row.digest : !local && state.provider === provider && (state.model || '') === modelId(row);
+    // While Auto is on, it is the choice, so no model is marked.
+    return provider === 'local' ? local?.model === modelId(row) && local.digest === row.digest : !local && !routing() && state.provider === provider && (state.model || '') === modelId(row);
   }
   const matches = (provider, row) => !query || [modelName(row), modelId(row), row.description, names[provider]].some(text => String(text || '').toLowerCase().includes(query));
 
@@ -107,6 +108,8 @@
     host.replaceChildren();
     if ($('picker-status')) $('picker-status').textContent = failure;
     let shown = 0;
+    const auto = autoRows();
+    if (auto.length) { host.append(...auto); shown += auto.length - 1; }
     for (const provider of agentOrder()) {
       const header = node('div', undefined, 'picker-section'), icon = node('i', undefined, 'agent-icon ' + (provider === 'local' ? 'codex' : provider));
       icon.setAttribute('aria-hidden', 'true');
@@ -148,6 +151,48 @@
     if (!shown) host.append(node('p', query ? t('No models match your search.') : t('No agents are connected yet.'), 'picker-empty'));
     navRows().forEach((row, index) => { row.dataset.index = String(index); row.id = 'picker-row-' + index; row.addEventListener('mouseenter', () => highlight(index, false)); });
     highlight(Math.min(Math.max(active, 0), navRows().length - 1), false);
+  }
+
+  // Auto (#12, #128): Codeshi chooses the agent, model and effort for each message, in Saver, Smart or Ultra. It heads
+  // the menu in every view; choosing a model below turns it off. Another control's own use of the menu leaves it out.
+  const AUTO_MODES = [
+    { mode: 'smart', hint: t('Matches the model and effort to each message') },
+    { mode: 'saver', hint: t('Lighter models at low effort, to save allowance') },
+    { mode: 'ultra', hint: t('Strongest models and deepest effort first') },
+  ];
+  function autoRows() {
+    if (purpose) return [];
+    const current = routing(), currentMode = window.relayRouting?.normalizeMode?.(current?.mode) || null;
+    const rows = AUTO_MODES.filter(option => !query || [t('Auto'), window.relayRouting?.modeNames?.[option.mode] || option.mode, option.hint].some(text => String(text).toLowerCase().includes(query)));
+    if (!rows.length) return [];
+    const header = node('div', undefined, 'picker-section'), icon = node('i', undefined, 'agent-icon auto ' + (currentMode || 'smart'));
+    icon.setAttribute('aria-hidden', 'true'); header.setAttribute('role', 'presentation');
+    header.append(icon, node('span', t('Auto'), 'picker-section-name'), node('span', t('Codeshi chooses'), 'picker-section-note'));
+    return [header, ...rows.map(option => {
+      const selected = currentMode === option.mode, row = node('button', undefined, 'picker-row model-choice auto-choice');
+      row.type = 'button'; row.dataset.nav = 'true'; row.dataset.mode = option.mode;
+      row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(selected)); row.setAttribute('aria-pressed', String(selected));
+      row.title = option.hint;
+      // Routing can't change while a run works.
+      row.disabled = Boolean(saving || api.isRunning()); if (api.isRunning()) row.title = t('Stop the current run before changing how agents are chosen.');
+      const check = node('span', undefined, 'picker-row-check'); check.setAttribute('aria-hidden', 'true');
+      row.append(node('span', window.relayRouting?.modeNames?.[option.mode] || option.mode, 'picker-row-name'), node('span', '', 'picker-row-tag'), check);
+      row.addEventListener('click', () => chooseAuto(option.mode));
+      return row;
+    })];
+  }
+  async function chooseAuto(mode) {
+    if (saving || scope !== api.getState().projectId) return;
+    const current = routing();
+    if (window.relayRouting?.normalizeMode?.(current?.mode) === mode) { close(); $('message-input')?.focus(); return; }
+    saving = true; failure = ''; render();
+    try {
+      // A downloaded local model gives way to Auto, which chooses among the connected agents.
+      if (api.getState().localSelections?.[scope]) api.selectLocalModel(null);
+      await api.setRouting({ mode, allowApi: current?.allowApi === true, check: current?.check === true });
+      close(); $('message-input')?.focus();
+    } catch (error) { failure = error.message; }
+    finally { saving = false; label(); if (open()) render(); }
   }
 
   // The agent's accounts, under its models, for the agent in use when it has more than one that is on (#186). Choosing one
@@ -299,6 +344,8 @@
     const projectId = scope;
     saving = true; failure = ''; render();
     try {
+      // Choosing a model yourself turns Auto off first, so the choice is the one the next message uses.
+      if (!purpose && routing()) await api.setRouting({ mode: null });
       if (provider === 'local') api.selectLocalModel({ model: modelId(row), digest: row.digest });
       else await api.selectAgentModel(provider, modelId(row) || null);
       if (projectId === api.getState().projectId) {
@@ -329,7 +376,7 @@
     $('picker-search')?.focus();
     refreshStale();
   }
-  trigger.addEventListener('click', () => { if (routing()) { close(); window.relayAgents?.open('routing'); } else show(trigger); });
+  trigger.addEventListener('click', () => show(trigger));
 
   $('picker-search')?.addEventListener('input', () => { query = $('picker-search').value.trim().toLowerCase(); active = 0; render(); });
   $('picker-search')?.addEventListener('keydown', event => {

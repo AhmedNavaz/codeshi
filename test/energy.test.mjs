@@ -64,7 +64,7 @@ function lounge({ reducedMotion = false, ledge = false, painted = true, height =
   document.createElement = tag => new Element(tag, document);
   document.querySelectorAll = selector => document.body.querySelectorAll(selector);
   document.getElementById = id => [...document.body.walk()].find(node => node.id === id) || null;
-  for (const id of ['app-shell', 'toggle-flow-lounge', 'flow-left', 'flow-right', 'flow-lounge-left', 'flow-lounge-right']) {
+  for (const id of ['app-shell', 'toggle-flow-lounge', 'flow-lounge-left', 'flow-lounge-right']) {
     const element = new Element(id === 'toggle-flow-lounge' ? 'button' : 'div', document); element.id = id; document.body.append(element);
   }
   // A ledge for rain to splash on and snow to settle on, as the composer is in the app.
@@ -81,12 +81,12 @@ function lounge({ reducedMotion = false, ledge = false, painted = true, height =
     document.body.append(composer);
   }
   const window = new Events();
-  let flowOn = true;
+  let view = 'normal';
   Object.assign(window, {
     innerWidth: 1200, innerHeight: height,
     matchMedia: query => { onMatchMedia(query); return { matches: reducedMotion && query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} }; },
-    relayUI: { getState: () => ({ conversation: null }), isRunning: () => false },
-    relayFlow: { isOn: () => flowOn },
+    relayUI: { getState: () => ({ projectId: 'project-one', conversation: null }), isRunning: () => false },
+    relayFlow: { view: () => view, isPlan: () => view === 'plan' },
   });
   let nextFrame = 0;
   const frames = new Map();
@@ -111,7 +111,7 @@ function lounge({ reducedMotion = false, ledge = false, painted = true, height =
     loops() { const counts = {}; for (const fn of frames.values()) counts[fn.name] = (counts[fn.name] || 0) + 1; return counts; },
     weather() { return document.getElementById('flow-lounge-weather-canvas')?.getContext().calls || []; },
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent({ type: 'visibilitychange' }); },
-    setFlow(on) { flowOn = on; window.dispatchEvent({ type: 'relay-flow', detail: { on } }); },
+    setView(next) { view = next; window.dispatchEvent({ type: 'relay-flow', detail: { view: next, plan: next === 'plan' } }); },
   };
 }
 // Runs seconds of frames at a display's refresh rate.
@@ -293,7 +293,7 @@ test('Lounge weather still falls when the system asks for reduced motion, becaus
   assert.ok(ui.weather().some(([name]) => ['stroke', 'fill'].includes(name)), 'the snow was drawn');
 });
 
-test('weather keeps one loop at most through hide, approvals, Flow on and off, weather changes and Lounge visits', () => {
+test('weather keeps one loop at most through hide, approvals, Plan on and off, weather changes and Lounge visits', () => {
   const ui = lounge();
   ui.api.enter(); ui.api.setWeatherMode('rain'); ui.frame(0);
   assert.deepEqual(ui.loops(), { drawWeather: 1 }, 'games draw once and wait for Start; only the weather runs');
@@ -310,12 +310,12 @@ test('weather keeps one loop at most through hide, approvals, Flow on and off, w
   ui.api.resume(); second(ui, 60, 4000);
   assert.deepEqual(ui.loops(), { drawWeather: 1 });
   ui.api.exit(); second(ui, 60, 5000);
-  assert.deepEqual(ui.loops(), { drawWeather: 1 }, 'the weather falls anywhere in Flow, not only in the Lounge');
+  assert.deepEqual(ui.loops(), { drawWeather: 1 }, 'the weather falls across Normal view, not only in the Lounge');
   assert.equal(ui.api.getWeatherMode(), 'rain', 'with the same weather as before');
-  ui.setFlow(false); second(ui, 60, 6000);
-  assert.deepEqual(ui.loops(), {}, 'leaving Flow stops the weather');
-  ui.setFlow(true); second(ui, 60, 8000);
-  assert.deepEqual(ui.loops(), { drawWeather: 1 }, 'coming back to Flow brings the chosen weather back');
+  ui.setView('plan'); second(ui, 60, 6000);
+  assert.deepEqual(ui.loops(), {}, 'entering Plan stops the weather');
+  ui.setView('normal'); second(ui, 60, 8000);
+  assert.deepEqual(ui.loops(), { drawWeather: 1 }, 'returning to Normal brings the chosen weather back');
   ui.api.setWeatherMode('clear'); second(ui, 60, 10000);
   assert.deepEqual(ui.loops(), {}, 'Clear draws nothing');
   ui.api.setWeatherMode('rain');
@@ -329,12 +329,12 @@ test('Clear keeps no full-window canvas, and leaving the Lounge keeps the weathe
   ui.api.enter(); ui.api.setWeatherMode('snow'); second(ui, 60, 0, 2);
   assert.ok(ui.document.getElementById('flow-lounge-weather-canvas'), 'snow falls in the Lounge');
   ui.api.exit(); second(ui, 60, 3000, 2);
-  assert.ok(ui.document.getElementById('flow-lounge-weather-canvas'), 'and keeps falling in Flow');
+  assert.ok(ui.document.getElementById('flow-lounge-weather-canvas'), 'and keeps falling in Normal view');
   assert.deepEqual(ui.loops(), { drawWeather: 1 });
   ui.api.setWeatherMode('clear'); second(ui, 60, 6000);
   assert.deepEqual(ui.loops(), {}, 'nothing waits for a frame with Clear');
   assert.equal(ui.document.getElementById('flow-lounge-weather-canvas'), null, 'Clear keeps no canvas');
-  ui.setFlow(false); ui.setFlow(true); ui.api.setWeatherMode('snow'); second(ui, 60, 9000);
+  ui.setView('plan'); ui.setView('normal'); ui.api.setWeatherMode('snow'); second(ui, 60, 9000);
   assert.equal(ui.api.getWeatherMode(), 'snow');
   assert.deepEqual(ui.loops(), { drawWeather: 1 });
 });

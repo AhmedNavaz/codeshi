@@ -342,7 +342,7 @@
 
   function newUnified() {
     const id = projectId();
-    if (!id || busy || ['flow', 'plan'].includes(window.relayFlow?.view?.())) return;
+    if (!id || busy || window.relayFlow?.view?.() === 'plan') return;
     if (sessions(id).length >= MAX_SESSIONS) { message('A workspace keeps up to 8 terminals.'); return; }
     const folders = project(id)?.folders || [];
     if (folders.length === 1) { start(folders[0].id); return; }
@@ -357,7 +357,7 @@
   }
 
   async function openUnified() {
-    if (!projectId() || ['flow', 'plan'].includes(window.relayFlow?.view?.())) return;
+    if (!projectId() || window.relayFlow?.view?.() === 'plan') return;
     const id = projectId(); await load(); if (id !== projectId()) return;
     const tab = activeTab();
     if (tab) { window.relayTabs.select(tabKey(tab.id)); focusPane(); return; }
@@ -543,7 +543,7 @@
   document.addEventListener('keydown', event => {
     if (!event.ctrlKey || event.metaKey || event.altKey || !(event.key === '`' || event.key === '~' || event.code === 'Backquote') || !api.getState().projectId) return;
     event.preventDefault();
-    if (['flow', 'plan'].includes(window.relayFlow?.view?.())) return;
+    if (window.relayFlow?.view?.() === 'plan') return;
     if (!event.shiftKey) { toggle(); return; }
     if (window.relayTabs) { newUnified(); return; }
     const folderId = focusedPane(activeTab())?.folderId || project()?.folders?.[0]?.id;

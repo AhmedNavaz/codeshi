@@ -102,8 +102,8 @@ test('opening Git chooses its sidebar independently of right-hand panels', async
   assert.deepEqual(ui.sidebar, ['git']); assert.equal(ui.calls[0].path, '/api/git');
 });
 
-test('Flow opens file changes directly, refreshes the selected diff and keeps navigation in one window', async () => {
-  const ui = fixture(); ui.window.relayFlow = { view: () => 'flow' }; ui.choose('one');
+test('Plan opens file changes directly, refreshes the selected diff and keeps navigation in one window', async () => {
+  const ui = fixture(); ui.window.relayFlow = { view: () => 'plan' }; ui.choose('one');
   const repo = { folderId: 'frontend', name: 'Frontend', available: true, totalChanges: 2, commits: [], changes: [{ path: 'first.js', code: ' M', added: 1 }, { path: 'second.js', code: ' M', added: 1 }] };
   let version = 'original';
   ui.respond(async request => request === '/api/git' ? { repositories: [repo] } : diff(request.includes('first.js') ? 'first.js' : 'second.js', version));
@@ -118,8 +118,8 @@ test('Flow opens file changes directly, refreshes the selected diff and keeps na
   ui.choose('two'); assert.equal(ui.nodes.get('diff-dialog').open, false);
 });
 
-test('Flow ignores late diff reads after changing files or closing the changes window', async () => {
-  const ui = fixture(); ui.window.relayFlow = { view: () => 'flow' }; ui.choose('one');
+test('Plan ignores late diff reads after changing files or closing the changes window', async () => {
+  const ui = fixture(); ui.window.relayFlow = { view: () => 'plan' }; ui.choose('one');
   const first = deferred(), second = deferred(), repo = { folderId: 'frontend', name: 'Frontend', available: true, totalChanges: 2, commits: [], changes: [{ path: 'first.js', code: ' M' }, { path: 'second.js', code: ' M' }] };
   ui.respond(request => request === '/api/git' ? Promise.resolve({ repositories: [repo] }) : request.includes('first.js') ? first.promise : second.promise);
   await ui.window.relayGit.review(); await flush();
@@ -131,8 +131,8 @@ test('Flow ignores late diff reads after changing files or closing the changes w
   assert.equal(ui.nodes.get('diff-dialog').open, false); assert.doesNotMatch(ui.nodes.get('diff-content').textContent, /after closing/);
 });
 
-test('Flow changes window separates tracked files from collapsed untracked folders and previews folder contents on click', async () => {
-  const ui = fixture(); ui.window.relayFlow = { view: () => 'flow' }; ui.choose('one');
+test('changes window separates tracked files from collapsed untracked folders and previews folder contents on click', async () => {
+  const ui = fixture(); ui.window.relayFlow = { view: () => 'plan' }; ui.choose('one');
   const firstRepo = { folderId: 'frontend', name: 'throughline', available: true, totalChanges: 2, commits: [], changes: [{ path: 'app.js', code: ' M', added: 5 }, { path: '.codeshi/', code: '??', fileCount: 2, files: [{ path: '.codeshi/a.json', added: 1 }, { path: '.codeshi/b.json', added: 2 }] }] };
   const secondRepo = { folderId: 'backend', name: 'codeshi-web', available: true, totalChanges: 1, commits: [], changes: [{ path: 'launch-video/', code: '??', fileCount: 68 }] };
   ui.respond(async request => request === '/api/git' ? { repositories: [firstRepo, secondRepo] } : diff(decodeURIComponent(request.split('path=')[1]), 'ok'));

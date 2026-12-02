@@ -2,6 +2,20 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-02
+
+### Added
+- **Same Wi-Fi QR pairing for the Codeshi app for iPhone** ([#207](https://github.com/AhmedNavaz/codeshi/issues/207)). Scanning the **Same Wi-Fi** QR code in **Remote access** now pairs the Codeshi iPhone app directly with your computer on the local network using end-to-end encryption, with no internet required. Remote access settings and the iPhone pairing screen now focus on the Codeshi app instead of phone browsers.
+- **View and edit queued prompts in the Codeshi app for iPhone.** Tapping **Up next** above the message box opens a queue sheet showing each queued prompt’s full text, agent, model, effort and attachments, with controls to edit, reorder, pause or resume, and remove prompts.
+
+### Changed
+- **Simpler workspace layout: Normal view and a single Plan / Exit Plan button.** Removed the separate Flow view and the startup view switcher in **Settings › General**. Automatic routing (**Saver**, **Smart**, **Ultra**) stays available via **Auto** in the model picker; the top-right **Plan** button toggles directly into the Plan and switches to **Exit Plan** while inside it; the **Lounge** and its **Weather** control now live in Normal view; and hands-free **Voice Conversation** works in Normal view too.
+
+### Fixed
+- **Changing routing or acting from the phone on long conversations.** Mutation replies to phone clients now return the compact phone conversation instead of the full history, preventing "the remote session is too large" errors on long chats.
+- **Gemini connection status and model picker in the Codeshi app for iPhone.** Multi-workspace setups now supply a workspace ID when probing `/api/status`, multi-folder workspaces no longer hide Gemini in the mobile model picker, account and model checks load alongside usage without sticking after transient errors, and scoped Gemini quota windows are read accurately. Also fixed a desktop model picker crash when a search matched no models.
+- **Duplicate Live Activity cards on the iPhone lock screen.** Cleaned up Live Activity updates so Codeshi no longer stacks duplicate cards on the lock screen.
+
 ## [1.2.1] - 2026-12-02
 
 ### Added

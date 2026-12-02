@@ -73,12 +73,12 @@ export default function SettingsPage() {
           headerRight: () => (changed ? <Button title="Save" kind="plain" compact icon="faceid" busy={saving} onPress={save} /> : undefined),
         }}
       />
-      <Page loading={isAlerts && loading && !data} error={isAlerts && !data ? error : ''} refresh={async () => { setEdit(null); await refresh(); }}>
+      <Page tab loading={isAlerts && loading && !data} error={isAlerts && !data ? error : ''} refresh={async () => { setEdit(null); await refresh(); }}>
         {isAlerts && edit ? (
           <>
             {!relay.faceId ? (
               <Text style={[styles.note, { color: colors.warning }]}>
-                This app paired without Face ID, so it can only show these. Change them on the computer, or pair again with Face ID on.
+                Codeshi on your computer has no Face ID key for this app, so it can only show these. Change them on the computer, or disconnect and pair again.
               </Text>
             ) : null}
             <Group

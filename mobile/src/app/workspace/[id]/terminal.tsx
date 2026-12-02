@@ -146,7 +146,7 @@ export default function TerminalScreen() {
     <>
       <Stack.Screen options={{ title: 'Terminal' }} />
       <Page loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
-        {!relay.faceId ? <Text style={[styles.note, { color: colors.warning }]}>This app paired without Face ID, so it can watch terminals but not type in them.</Text> : null}
+        {!relay.faceId ? <Text style={[styles.note, { color: colors.warning }]}>Codeshi on your computer has no Face ID key for this app, so it can watch terminals but not type in them. Disconnect and pair again in Settings to type here.</Text> : null}
         {data?.cliAvailable || cli ? (
           <Group title="Agent CLI" footer="The codeshi command, as in the computer’s CLI tab: talk to your agents from a terminal.">
             {cli ? <Row title="Agent CLI" icon="sparkles.rectangle.stack" tint="accent" detail={cli.status === 'running' ? 'Running' : 'Ended'} side={<Pill text={cli.status === 'running' ? 'Live' : 'Ended'} tint={cli.status === 'running' ? 'success' : 'muted'} />} last onPress={() => router.setParams({ session: cli.id })} />

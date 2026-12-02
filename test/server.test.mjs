@@ -537,11 +537,13 @@ test('System, Light, Dark and Graphite are saved through both appearance request
   assert.equal(await savedAppearance(next.url),'light');assert.equal(next.app.getAppearancePreference(),'light');
 });
 
-test('setup saves the working style it starts in, Normal or Flow, and nothing else',async t=>{
+test('preferences save Normal or Plan view and reject removed flow or unknown views',async t=>{
   const f=await fixture(t);
-  const flow=await post(`${f.url}/api/preferences`,{defaults:{view:'flow'}});assert.equal(flow.status,200);assert.equal((await flow.json()).defaults.view,'flow');
+  const plan=await post(`${f.url}/api/preferences`,{defaults:{view:'plan'}});assert.equal(plan.status,200);assert.equal((await plan.json()).defaults.view,'plan');
+  const normal=await post(`${f.url}/api/preferences`,{defaults:{view:'normal'}});assert.equal(normal.status,200);assert.equal((await normal.json()).defaults.view,'normal');
+  assert.equal((await post(`${f.url}/api/preferences`,{defaults:{view:'flow'}})).status,400);
   assert.equal((await post(`${f.url}/api/preferences`,{defaults:{view:'grid'}})).status,400);
-  const kept=await (await fetch(`${f.url}/api/preferences`,{headers:{'X-AI-Relay':'1'}})).json();assert.equal(kept.defaults.view,'flow');assert.equal(kept.defaults.provider,'codex','Other defaults are unchanged.');
+  const kept=await (await fetch(`${f.url}/api/preferences`,{headers:{'X-AI-Relay':'1'}})).json();assert.equal(kept.defaults.view,'normal');assert.equal(kept.defaults.provider,'codex','Other defaults are unchanged.');
 });
 
 test('the desktop app hears about each saved appearance, whichever request saved it',async t=>{

@@ -40,7 +40,7 @@ import { readOnlyRequest, approvalScope, requestSummary, blockedBySandbox, guard
 import { cleanQuestions, checkAnswers, answerSummary, codexAsyncQuestions } from './agent-questions.mjs';
 import { PermissionRules } from './permission-rules.mjs';
 import { PromptQueue } from './prompt-queue.mjs';
-import { HandoffMonitor, resetWords } from './handoff.mjs';
+import { HandoffMonitor, resetWords, sameModel } from './handoff.mjs';
 import { RunChecks } from './run-checks.mjs';
 import { RoutingDispatcher } from './routing-assessment.mjs';
 import { ExecutionPolicies, executionConfig } from './execution-policy.mjs';
@@ -1567,24 +1567,29 @@ export class Broker extends EventEmitter {
         });
         run.child.on('close', (code, signal) => {
           if (buffer?.trim()) consume(buffer);
-          const missed = run.unofferedModel;
+          const missed = run.unofferedModel || (run.creditsRequired ? { model: run.creditsRequired.model, offered: null, credits: true } : null);
           if (!run.stopped && !run.terminalSuccess && missed && routing && routing.selectedBy !== 'you' && !review && !local && !orchestrate && !automaticReview && !run.modelFallbackTried && !c.messages.some(m => m.runId === runId && m.role === 'assistant')) {
             run.modelFallbackTried = true;
             run.unofferedModel = null;
+            const credits = run.creditsRequired; run.creditsRequired = null;
+            // No other model can take the turn: the stop is explained as it would have been.
+            const stop = () => { if (credits) this.agentError(run, credits.notice); return complete(code, signal, run.spawnError); };
             (async () => {
               try {
                 const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: missed.model, failedAccount: account, offeredModels: missed.offered, tryOtherAccount: false });
-                if (run.stopped || !fallback) return complete(code, signal, run.spawnError);
-                run.failed = false; run.errorCategory = null; run.stderr = ''; run.child = null; run.spawnError = null; run.nativeSkills = null;
+                if (run.stopped || !fallback) return stop();
+                run.failed = false; run.errorCategory = null; run.stderr = ''; run.child = null; run.spawnError = null; run.nativeSkills = null; run.limitResetsAt = null; run.terminalSuccess = false;
                 const label = p => p === 'claude' ? 'Claude' : p === 'gemini' ? 'Gemini' : 'Codex';
-                await applyRoutingFallback(fallback, `${provider} did not offer ${model || 'the requested model'}`, ({ previousProvider, previousModel }) =>
-                  `${label(previousProvider)}${previousModel ? ` (${previousModel})` : ''} is temporarily unavailable. Smart routing switched to ${label(provider)}${model ? ` (${model})` : ''}.`);
+                await applyRoutingFallback(fallback, credits ? `${provider} needs usage credits for ${missed.model}` : `${provider} did not offer ${model || 'the requested model'}`, ({ previousProvider, previousModel }) => credits
+                  ? `${label(previousProvider)} ${String(missed.model || previousModel || '').replace(/^claude[- ]/i, '')} isn’t covered by your plan right now. Routing switched to ${label(provider)}${model ? ` (${model})` : ''} and skips it until it resets.`
+                  : `${label(previousProvider)}${previousModel ? ` (${previousModel})` : ''} is temporarily unavailable. Smart routing switched to ${label(provider)}${model ? ` (${model})` : ''}.`);
                 if (run.stopped) return complete(null, null, new Error('Run stopped.'));
                 spawnWorker();
               } catch (error) { run.errorCategory = error.category || classifyError(error); complete(null, null, error); }
             })();
             return;
           }
+          if (run.creditsRequired) { this.agentError(run, run.creditsRequired.notice); run.creditsRequired = null; }
           complete(code, signal, run.spawnError);
         });
         const pidStart = processStart(run.child.pid);
@@ -1703,9 +1708,22 @@ export class Broker extends EventEmitter {
         // credits_required: the plan doesn't cover this model now (Fable after its own allowance), while Claude's other
         // models may still run. Name the model rather than calling it Claude's whole limit.
         const model = String(c.activeRun?.effectiveModel || run.model || c.model || '').trim(), modelName = /^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model;
-        this.agentError(run, info.errorCode === 'credits_required'
+        const notice = info.errorCode === 'credits_required'
           ? `${modelName ? `Claude ${modelName.replace(/^claude[- ]/i, '')}` : 'This Claude model'} needs usage credits${resets ? ` until it resets ${resets}` : ''}. Pick another Claude model or another agent, or add credits at claude.ai/settings/usage.`
-          : `Claude usage limit reached${period ? ` for the ${period} window` : ''}.${resets ? ` It resets ${resets}.` : ''} Switch to another agent or continue after the reset.`);
+          : `Claude usage limit reached${period ? ` for the ${period} window` : ''}.${resets ? ` It resets ${resets}.` : ''} Switch to another agent or continue after the reset.`;
+        if (info.errorCode === 'credits_required' && model) {
+          // Routing, handoffs and resumes leave this model out on this account until it resets.
+          this.handoff.needsCredits(run.provider, run.account, model, run.limitResetsAt ?? null);
+          if (run.model && !sameModel(run.model, model)) this.handoff.needsCredits(run.provider, run.account, run.model, run.limitResetsAt ?? null);
+          const reading = this.router?.readings?.get(quotaKey(run.provider, run.account));
+          if (reading && Array.isArray(reading.models)) reading.models = reading.models.filter(row => !this.handoff.creditBlocked(run.provider, run.account, row.id || row.model || row.value));
+          // A model routing chose: the turn moves to another model when the run closes, and this notice is shown only if none can take it.
+          if (run.routing && run.routing.selectedBy !== 'you' && !run.review && !run.local && !run.orchestrate && !run.automaticReview && !run.modelFallbackTried && !c.messages.some(m => m.runId === run.id && m.role === 'assistant')) {
+            run.creditsRequired = { model, notice };
+            return;
+          }
+        }
+        this.agentError(run, notice);
       }
     }
     if (event.type === 'assistant' && event.error) { run.failed = true; run.errorCategory = classifyError(event.error + ' ' + JSON.stringify(event.message?.content || [])); }

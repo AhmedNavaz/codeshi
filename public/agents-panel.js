@@ -1,15 +1,15 @@
 (() => {
   'use strict';
-  // The Agents panel holds two settings: Routing (Auto, #12, #128), which chooses the agent, model and effort for each
-  // message and belongs to Flow (#107), so its section shows there and the normal view says so instead; and Handoff
-  // (#17), which moves a running task to another agent before a usage limit. While routing is on, the model button in
-  // the message box shows the mode and opens Routing here. One side panel shows at a time; the last one chosen is
-  // remembered, and Agents opens on first launch.
+  // The Agents panel leads with Activity (drawn by flow.js), then holds two settings: Routing (Auto, #12, #128), which
+  // chooses the agent, model and effort for each message, in any view; and Handoff (#17), which moves a running task to
+  // another agent before a usage limit. Routing is also chosen as Auto in the message box's model picker. One side panel
+  // shows at a time; the last one chosen is remembered, and Agents opens on first launch.
   const $ = id => document.getElementById(id), api = window.relayUI, panel = $('agents-panel'), button = $('open-agents');
   if (!panel || !api) return;
   const PANEL_KEY = 'throughline:side-panel';
-  // Three modes: Flow always routes, so there is no manual one; leaving Flow is how you choose by hand again.
+  // Off is choosing the agent and model yourself.
   const options = [
+    { mode: null, name: 'Off', hint: 'You choose the agent, model and effort in the message box.' },
     { mode: 'saver', name: 'Saver', hint: 'Local rules only; uses light and standard models at low effort and spends allowance where it resets soonest.' },
     { mode: 'smart', name: 'Smart', hint: 'Matches the model and effort to each message, and spends allowance where it resets soonest.' },
     { mode: 'ultra', name: 'Ultra', hint: 'Strongest models and deepest effort first; steps down one tier only when needed.' },
@@ -35,11 +35,11 @@
       row.type = 'button'; row.disabled = locked;
       row.setAttribute('role', 'radio'); row.setAttribute('aria-checked', String(selected));
       row.setAttribute('aria-label', option.name); row.setAttribute('aria-description', option.hint);
-      row.dataset.mode = option.mode;
+      row.dataset.mode = option.mode || 'off';
       const text = node('span', 'routing-option-text');
       text.append(node('strong', '', option.name), node('small', '', option.hint));
       row.append(node('span', 'routing-option-mark'), text);
-      row.addEventListener('click', () => { if (!selected) choose({ mode: option.mode, allowApi: current?.allowApi === true, check: current?.check === true }); });
+      row.addEventListener('click', () => { if (!selected) choose(option.mode ? { mode: option.mode, allowApi: current?.allowApi === true, check: current?.check === true } : { mode: null }); });
       return row;
     }));
   }
@@ -74,9 +74,9 @@
   }
 
   function render() {
-    const state = api.getState(), current = routing(), flow = window.relayFlow?.isRouted?.() === true;
-    // With Flow's routing on, in Flow or in a Plan opened from it, handoff follows the routing mode, so its settings step aside.
-    $('agents-routing').hidden = !flow; $('agents-routing-note').hidden = flow; $('agents-handoff').hidden = flow;
+    const current = routing();
+    // With routing on, handoff follows the routing mode, so its settings step aside.
+    $('agents-handoff').hidden = Boolean(current);
     if (panel.hidden) return;
     renderOptions($('routing-options'));
     $('routing-api-row').hidden = !current;
@@ -98,7 +98,7 @@
 
   const remember = value => { try { localStorage.setItem(PANEL_KEY, value); } catch { /* The panel choice is a convenience. */ } };
   const preferred = () => { try { const value = localStorage.getItem(PANEL_KEY) || 'agents'; return value === 'tasks' ? 'agents' : value; } catch { return 'agents'; } };
-  const flowing = () => ['flow', 'plan'].includes(window.relayFlow?.view?.()) || Boolean($('app-shell')?.classList.contains('flow'));
+  const flowing = () => window.relayFlow?.view?.() === 'plan' || Boolean($('app-shell')?.classList.contains('plan'));
   // Plan usage lists Ollama when it has models downloaded (#99). This only reads what's installed: nothing is downloaded and
   // no model runs. With no Ollama there's simply no row.
   let localRequest = 0;
@@ -124,7 +124,7 @@
       render();
       if (section) {
         const target = $(`agents-${section}`);
-        // In Flow and the Plan the panel opens inside the overlay dialog, so scroll cleanly without flashing a section box.
+        // In Plan view the panel opens inside the overlay dialog, so scroll cleanly without flashing a section box.
         if (flowing()) Promise.resolve().then(() => { if (!panel.hidden && target && !target.hidden) target.scrollIntoView?.({ block: 'nearest' }); });
         else { target?.scrollIntoView?.({ block: 'start' }); target?.classList.add('flash'); setTimeout(() => target?.classList.remove('flash'), 1200); }
       }
@@ -140,12 +140,11 @@
   $('handoff-automatic').addEventListener('change', () => savePreferences({ automatic: $('handoff-automatic').checked }));
   // Turned on from the offer at a usage limit.
   window.addEventListener('relay-handoff-preferences', () => { if (!panel.hidden) loadPreferences(); });
-  // Routing shows in Flow and steps aside in the normal view.
   window.addEventListener('relay-flow', render);
   // The overview in a new conversation links to the matching part of the panel.
   document.querySelectorAll('[data-agents]').forEach(link => link.addEventListener('click', () => setOpen(true, link.dataset.agents)));
-  // On a docked layout, a workspace opens with the side panel last chosen, Agents at first. Flow and the Plan have no side
-  // panel, and an open one shows there as a sheet, so switching or creating a workspace in either opens nothing.
+  // On a docked layout, a workspace opens with the side panel last chosen, Agents at first. Plan view has no side
+  // panel, and an open one shows there as a sheet, so switching or creating a workspace in Plan opens nothing.
   let lastProject = null;
   window.addEventListener('relay-state', () => {
     const projectId = api.getState().projectId;

@@ -123,12 +123,12 @@ export class Schedules {
   access(c) { return { mode: c.mode, approvalPolicy: c.approvalPolicy || 'ask' }; }
   // Whether the workspace is in Flow now: only then is a Flow schedule made, changed, resumed or run by you.
   inFlow(c) { return Boolean(c.routing) && this.main.execution.defaults(c).automation?.routing === true; }
-  needFlow(c, what) { if (!this.inFlow(c)) throw fail(`Turn Flow on to ${what} a Flow schedule. Leaving Flow paused it.`); }
+  needFlow(c, what) { if (!this.inFlow(c)) throw fail(`Turn Flow on to ${what} a Flow schedule, or choose Auto in the model picker. Turning routing off paused it.`); }
   // What a Flow schedule binds besides its scope: Flow's mode now and the limit each run shares. Null for a Normal one.
   flowOf(c, input, previous = null) {
     if (previous && 'flow' in input && Boolean(input.flow) !== Boolean(previous.flow)) throw fail('A schedule stays Normal or Flow. Remove it and schedule it again to change that.', 400);
     if (!('flow' in input ? input.flow : previous?.flow)) return null;
-    if (!this.inFlow(c)) throw fail(previous ? 'Turn Flow on to change a Flow schedule.' : 'Flow schedules are made in Flow. Turn Flow on first.');
+    if (!this.inFlow(c)) throw fail(previous ? 'Turn Flow on to change a Flow schedule, or choose Auto in the model picker.' : 'Flow schedules are made in Flow. Turn Flow on first, or choose Auto in the model picker.');
     const shared = sharedLimits(input.flow?.shared ?? previous?.flow.shared);
     if (Object.values(shared).every(value => value === null)) throw fail('Give a Flow schedule a limit for each run, in working minutes, new tokens or API spend. No one may be watching it.', 400);
     return { routingMode: modeOf(this.main.execution.defaults(c).routingMode), shared };
@@ -151,7 +151,7 @@ export class Schedules {
     // In Flow, one card is scheduled the way several are.
     if (type === 'card' && flow) return { type: 'cards', cards: this.cards(c, [input.target?.cardId ?? previous?.target.cardId]) };
     if (type === 'cards') {
-      if (!flow) throw fail('Several cards are scheduled together in Flow. Turn Flow on, or schedule each card.', 400);
+      if (!flow) throw fail('Several cards are scheduled together in Flow. Turn Flow on or choose Auto in the model picker, or schedule each card.', 400);
       return { type: 'cards', cards: this.cards(c, input.target?.cardIds ?? previous?.target.cards?.map(item => item.cardId)) };
     }
     if (type === 'card') {

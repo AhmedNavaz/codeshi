@@ -71,12 +71,17 @@ export function PageSkeleton({ rows = 4 }: { rows?: number }) {
   );
 }
 
+// Room under a tab's last row, so it scrolls clear of the floating tab bar and the screen's rounded corners rather than
+// stopping behind them.
+export const TAB_BAR_CLEARANCE = 120;
+
 // A scrolling page with pull to refresh, the connection line, and what it says while loading or when loading failed.
-export function Page({ loading, error, refresh, children, footer }: { loading?: boolean; error?: string; refresh?: () => Promise<unknown>; children?: ReactNode; footer?: ReactNode }) {
+// tab: the page is under the tab bar.
+export function Page({ loading, error, refresh, children, footer, tab }: { loading?: boolean; error?: string; refresh?: () => Promise<unknown>; children?: ReactNode; footer?: ReactNode; tab?: boolean }) {
   const colors = useColors();
   const [pulling, setPulling] = useState(false);
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled"
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={[styles.page, tab && { paddingBottom: TAB_BAR_CLEARANCE }]} keyboardShouldPersistTaps="handled"
       refreshControl={refresh ? <RefreshControl refreshing={pulling} onRefresh={async () => { setPulling(true); await refresh(); setPulling(false); }} tintColor={colors.muted} /> : undefined}>
       <ConnectionBanner />
       {loading ? <PageSkeleton />

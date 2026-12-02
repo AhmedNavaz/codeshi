@@ -3,7 +3,7 @@ import { Stack, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, View } from 'react-native';
 
-import { ConnectionBanner } from '@/components/screen';
+import { ConnectionBanner, TAB_BAR_CLEARANCE } from '@/components/screen';
 import { Empty, Group, Pill, Row } from '@/components/ui';
 import { useCodeshi } from '@/state/codeshi';
 import { useColors } from '@/theme';
@@ -18,7 +18,7 @@ export default function Workspaces() {
   return (
     <>
       <Stack.Screen options={{ headerSearchBarOptions: { placeholder: 'Search workspaces', onChangeText: event => setQuery(event.nativeEvent.text), hideWhenScrolling: true } }} />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={{ paddingTop: 8, paddingBottom: 32 }}
+      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={{ paddingTop: 8, paddingBottom: TAB_BAR_CLEARANCE }}
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={async () => { setPulling(true); await refreshProjects(); setPulling(false); }} tintColor={colors.muted} />}>
         <ConnectionBanner />
         {projects === null ? <View style={{ paddingVertical: 60 }}><ActivityIndicator color={colors.muted} /></View>

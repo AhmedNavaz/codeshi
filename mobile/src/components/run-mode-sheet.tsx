@@ -32,7 +32,7 @@ export function RunModeSheet({
   routingMode,
   settings,
   running,
-  multiFolder,
+  geminiFolderBlocked,
   available,
   signedOut,
   charged,
@@ -45,7 +45,7 @@ export function RunModeSheet({
   routingMode: RoutingChoice;
   settings: RunSettings;
   running: boolean;
-  multiFolder: boolean;
+  geminiFolderBlocked: boolean;
   available: (provider: string) => boolean;
   signedOut: (provider: string) => boolean;
   charged: (provider: string) => boolean;
@@ -59,7 +59,7 @@ export function RunModeSheet({
   const providerRows = modelsFor(settings.provider);
   const currentRow = providerRows.find(row => modelId(row) === settings.model);
   const efforts = effortsOf(currentRow);
-  const eligibleAgents = AGENTS.filter(provider => available(provider) && !(provider === 'gemini' && multiFolder));
+  const eligibleAgents = AGENTS.filter(provider => available(provider) && !(provider === 'gemini' && geminiFolderBlocked));
 
   const chooseAuto = () => {
     Alert.alert(

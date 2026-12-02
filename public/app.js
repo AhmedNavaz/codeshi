@@ -2201,7 +2201,7 @@
       : isRunning() || isOtherRunning() ? 'Your current run keeps its context. Manual refresh is available when agents finish.'
       : state.conversation?.resume || state.conversation?.limitSwitching ? 'Finish or cancel the reset wait before scheduling a manual refresh.'
       : 'Scheduling a refresh makes no model call. It takes effect on your next send to this agent.';
-    $('compact-confirm-note').textContent = note + (autoRouting() ? ` Flow may choose another agent; this refresh applies only to ${label(provider)}.` : '')
+    $('compact-confirm-note').textContent = note + (autoRouting() ? ` Auto may choose another agent; this refresh applies only to ${label(provider)}.` : '')
       + (context?.cacheWarm && context?.adaptive && !['ready', 'due', 'native'].includes(kind) ? ' Recent activity allows a higher refresh target to keep useful context longer.' : '')
       + (!window.relayFlow?.isRouted?.() ? ' Change the refresh limit in Settings → General → Context limit.' : '');
     $('compact-confirm').hidden = ['ready', 'due', 'preparing', 'native'].includes(kind);
@@ -2236,14 +2236,14 @@
     const action = notice.action === 'compact' && watch.provider === state.provider ? 'compact' : ['saver', 'saving'].includes(notice.action) && autoRouting() ? 'saver' : null, button = $('usage-notice-action');
     button.hidden = !action; button.dataset.action = action || '';
     button.textContent = action === 'compact' ? 'Compact' : 'Use Saver';
-    button.title = action === 'compact' ? 'Review what compacting does. It makes no model call.' : 'From your next message, Flow favors lighter models and agents with allowance left.';
+    button.title = action === 'compact' ? 'Review what compacting does. It makes no model call.' : 'From your next message, Auto favors lighter models and agents with allowance left.';
     button.disabled = !state.ready || Boolean(state.pending) || state.loading;
   }
   async function usageNoticeAction() {
     if ($('usage-notice-action').dataset.action === 'compact') { compactCurrentContext(); return; }
     const routing = autoRouting();
     if (!routing) return;
-    try { await setRouting({ mode: 'saver', allowApi: routing.allowApi === true, check: routing.check === true }); announce('Flow now uses Saver.'); }
+    try { await setRouting({ mode: 'saver', allowApi: routing.allowApi === true, check: routing.check === true }); announce('Auto now uses Saver.'); }
     catch (error) { showNotice(error.message); }
   }
 
@@ -2786,7 +2786,7 @@
         await refresh();
         render(true);
         const parts = state.conversation?.splitHistory?.findLast?.(item => item.id === accepted.split.id)?.cards?.length || state.conversation?.splitProposal?.parts?.length || 0;
-        announce(accepted.split.automatic ? `Flow split this into ${parts} parts. It answers here when they’re done.` : `Flow suggests splitting this into ${parts} tasks. Choose above the message box.`);
+        announce(accepted.split.automatic ? `Codeshi split this into ${parts} parts. It answers here when they’re done.` : `Codeshi suggests splitting this into ${parts} tasks. Choose above the message box.`);
         return true;
       }
       // Every task slot was taken, so the message joined the queue and starts when one frees.
@@ -3144,15 +3144,16 @@
 
   // The search bar at the top (⌘K) finds workspaces, files in every workspace and actions; ">" first shows actions
   // only. It never filters the sidebar. Enter runs the highlighted result, the first match at first, and Escape clears it.
-  // Flow and the Plan set the terminal, Run and the CLI tab aside until Normal.
-  const workbenchAway = () => ["flow", "plan"].includes(window.relayFlow?.view?.());
+  // Plan view sets the terminal, Run and the CLI tab aside until Normal.
+  const workbenchAway = () => window.relayFlow?.view?.() === "plan";
   const commandActions = [
     { label: "Review changes…", id: "open-review" }, { label: "Ask a friend…", id: "ask-friend" },
     { label: "Share live with a teammate…", id: "share-live" }, { label: "Watch a teammate’s conversation…", id: "watch-teammate" },
     { label: "Previous chats…", id: "open-import" }, { label: "Export conversation…", id: "open-export" }, { label: 'Compact context', id: 'compact-context' },
-    { label: "Flow mode: just the chat, with plain-language cards", run: () => window.relayFlow?.toggle() },
-    { label: "Plan: plan, run and review this workspace’s cards", run: () => window.relayFlow?.plan() },
-    { label: "Normal view: every panel, and you choose the agent", run: () => window.relayFlow?.leave() },
+    { label: "Plan: plan, run and review this workspace’s cards", noPlan: true, run: () => window.relayFlow?.plan() },
+    { label: "Exit Plan: return to chat and panels", planOnly: true, run: () => window.relayFlow?.leave() },
+    { label: "Auto: Codeshi chooses the agent and model for each message", run: () => window.relayModelPicker?.open() },
+    { label: "Lounge: games and a break while agents work", noPlan: true, run: () => window.relayFlowLounge?.toggle() },
     { label: "Agents: plan usage and handoff", run: () => window.relayAgents?.open() },
     { label: "Brief: memory and skills every agent gets", run: () => window.relayBrief?.open() },
     { label: "Task limits…", run: () => window.relayLimits?.open?.() },
@@ -3164,12 +3165,12 @@
     { label: "Terminal", workbench: true, run: () => window.relayTerminal?.open() },
     { label: "Run: your dev servers, tests and scripts", workbench: true, run: () => window.relayPanel?.show("run") },
     ...(window.relayExperimental?.enabled("review") === false ? [] : [{ label: "Review your app: launch map and live services", run: () => window.relayProjectReview?.open() }]),
-    ...(window.relayDesktop?.openPreview && window.relayExperimental?.enabled("review") !== false ? [{ label: "Preview your app and point at what to change", run: () => { if (window.relayFlow?.isOn()) { window.relayProjectReview?.open(); return; } const url = window.relayCommands?.localURL?.(); if (url) window.relayPreview?.open(url); else { window.relayPanel?.show("run"); showNotice("Start your dev server in Run first; its local address opens in the preview."); } } }] : []),
+    ...(window.relayDesktop?.openPreview && window.relayExperimental?.enabled("review") !== false ? [{ label: "Preview your app and point at what to change", run: () => { const url = window.relayCommands?.localURL?.(); if (url) window.relayPreview?.open(url); else { window.relayPanel?.show("run"); showNotice("Start your dev server in Run first; its local address opens in the preview."); } } }] : []),
     { label: "Sketch a page: lay out a page that doesn’t exist yet, with a note on each part", run: () => window.relaySketch?.open() },
     { label: "While you were away", run: () => window.relayRecap?.open() },
     { label: "Activity: working time, breaks and badges", run: () => window.relayActivity?.open() },
     { label: "New workspace…", id: "create-workspace" }, { label: "Settings", id: "relay-settings" },
-    { label: "General settings: view and keep awake", run: () => window.relaySettings?.open("general") },
+    { label: "General settings: keep awake and language", run: () => window.relaySettings?.open("general") },
     { label: "Appearance settings: theme and text size", run: () => window.relaySettings?.open("appearance") },
     { label: "Routing and handoff settings", run: () => window.relaySettings?.open("routing") },
     { label: "Testing settings", run: () => window.relaySettings?.open("testing") },
@@ -3198,7 +3199,7 @@
     const { actionsOnly, text } = commandQuery();
     const workspaces = actionsOnly ? [] : state.projects.filter(project => project.name.toLowerCase().includes(text)).slice(0, 6).map(project => ({ group: "Workspaces", label: project.name, detail: project.id === state.projectId ? "Open" : "", run: () => { selectProject(project.id); ui.input.focus(); } }));
     const files = actionsOnly || commandFiles.query !== text ? [] : commandFiles.files.slice(0, 10).map(file => ({ group: "Files", label: file.path.split("/").pop(), detail: [state.projects.length > 1 ? file.projectName : "", file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : file.folderName].filter(Boolean).join(" · "), run: () => openFound(file) }));
-    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.noPlan || !window.relayFlow?.isPlan?.()).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
+    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.noPlan || !window.relayFlow?.isPlan?.()).filter(action => !action.planOnly || window.relayFlow?.isPlan?.()).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
       .map(action => ({ group: "Actions", label: action.label, detail: "", run: action.run || (() => $(action.id).click()) }));
     // Companion lanes (#203): another workspace pinned beside this one, or unpinned. Listed once something is typed.
     const lanes = window.relayLanes, laneActions = !lanes || !text ? [] : state.projects.filter(project => project.id !== state.projectId && (lanes.has(project.id) || lanes.canPin(project.id)))
@@ -3335,7 +3336,6 @@
   $("workspace-search").placeholder = `${t("Search workspaces and actions")}   ${shortcut("K")}`;
   $("open-git").title = `Git activity (${shortcut("G", true)})`;
   $("toggle-sidebar").title = `Toggle sidebar (${shortcut("B")})`;
-  $("toggle-flow").title = `Flow mode: just the chat, with plain-language cards (${shortcut("F", true)})`;
   ui.input.title = `Focus with ${shortcut("L")}`;
   // Shortcuts and the desktop menu bar run these commands. Each returns whether the page handled it, and a shortcut
   // is only claimed when it did, so a key the page leaves alone goes on to the menu, whose item makes the same check.
@@ -3380,7 +3380,6 @@
     appearance: value => { if (!["system", "light", "dark", "graphite"].includes(value)) return false; window.relayTheme?.choose(value); return true; },
     "workspace-settings": () => { if (covered() || !state.projectId) return false; openWorkspaceOptions(state.projectId); return true; },
     "toggle-sidebar": () => !covered() && Boolean(window.relayLayout?.toggleSidebar()),
-    flow: () => !covered() && Boolean(window.relayFlow?.toggle()),
     "remove-workspace": () => { if (covered() || !state.projectId) return false; confirmRemoveWorkspace(state.projectId); return true; },
   };
   document.addEventListener("keydown", (event) => {
@@ -3392,7 +3391,6 @@
     else if (key === "l" && !event.shiftKey) run("focus-message");
     else if (key === "g" && event.shiftKey) run("git");
     else if (key === "b" && !event.shiftKey) run("toggle-sidebar");
-    else if (key === "f" && event.shiftKey) run("flow");
     else if (key === ".") run("stop");
     else if (/^[1-9]$/.test(event.key) && !event.shiftKey) run("workspace", Number(event.key));
   });
@@ -3496,9 +3494,8 @@
     if (selected === "local") { ui.agent.value = state.provider; window.relayLocal?.open(); }
     else if (["codex", "claude", "gemini"].includes(selected) && available(selected)) changeSettings(selected, state.mode, state.approvalPolicy);
   });
-  // Choosing an agent yourself, here or from the Agent menu, turns Auto off. In Flow the choice is routing's (#107).
+  // Choosing an agent yourself, here or from the Agent menu, turns Auto off.
   const chooseAgent = provider => {
-    if (window.relayFlow?.isRouted?.()) { showNotice(window.relayFlow.isOn?.() ? "Flow chooses the agent and model for each message. Leave Flow to pick one yourself." : "Routing from Flow chooses the agent and model for each message. Switch to Normal to pick one yourself."); return; }
     delete state.localSelections[state.projectId]; if (autoRouting()) setRouting({ mode: null }).catch(error => showNotice(error.message)); changeSettings(provider, state.mode, state.approvalPolicy);
   };
   ui.codex.addEventListener("click", () => chooseAgent("codex"));

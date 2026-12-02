@@ -2,6 +2,7 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Page } from '@/components/screen';
 import { Button } from '@/components/ui';
@@ -13,6 +14,7 @@ import { mono, useColors } from '@/theme';
 export default function Output() {
   const { id, command, name } = useLocalSearchParams<{ id: string; command: string; name?: string }>();
   const colors = useColors();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [busy, setBusy] = useState('');
   const { data, error, loading, refresh } = useLoad(() => api(`/api/commands?${new URLSearchParams({ output: command })}`, { project: id }), `output:${id}:${command}`);
@@ -27,7 +29,7 @@ export default function Output() {
     <>
       <Stack.Screen options={{ title: name || 'Output' }} />
       {loading && !data ? <Page loading /> : !data && error ? <Page error={error} refresh={refresh} /> : (
-        <View style={[styles.page, { backgroundColor: colors.bg }]}>
+        <View style={[styles.page, { backgroundColor: colors.bg, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
           <View style={styles.bar}>
             <Text style={[styles.status, { color: colors.muted }]}>{running ? 'Running' : session ? (session.exitCode === 0 ? 'Finished' : session.exitCode != null ? `Stopped · exit ${session.exitCode}` : 'Stopped') : 'Not run yet'}</Text>
             {running ? <Button title="Restart" compact busy={busy === 'restart'} onPress={() => action('restart')} /> : null}

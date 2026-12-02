@@ -31,7 +31,7 @@ type Props = {
 
 export function NewTaskSheet({ visible, onClose, projects, initialProjectId, lockProject = false, onCreated }: Props) {
   const colors = useColors();
-  const { providers, loadAgents } = useCodeshi();
+  const { providers, accounts, loadAgents } = useCodeshi();
   const [projectId, setProjectId] = useState<string>(initialProjectId || projects[0]?.id || '');
   const [prompt, setPrompt] = useState('');
   const [title, setTitle] = useState('');
@@ -42,10 +42,10 @@ export function NewTaskSheet({ visible, onClose, projects, initialProjectId, loc
   useEffect(() => {
     if (!visible) return;
     setProjectId(current => initialProjectId || (projects.some(p => p.id === current) ? current : projects[0]?.id || ''));
-    loadAgents(null);
+    loadAgents(initialProjectId || projects[0]?.id || null);
   }, [visible, initialProjectId, projects, loadAgents]);
 
-  const availableAgents = AGENTS.filter(name => providers[name]?.available);
+  const availableAgents = AGENTS.filter(name => providers[name]?.available || accounts[name]?.available || accounts[name]?.installed);
   const chosenProvider = provider === 'auto' ? (availableAgents[0] || 'claude') : provider;
   const selectedProject = projects.find(item => item.id === projectId) || projects[0] || null;
 

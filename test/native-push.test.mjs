@@ -196,8 +196,13 @@ test('end-to-end native push & Live Activity flow from paired computer through C
   assert.equal(laReg.status, 200);
   assert.deepEqual(laReg.body.liveActivity, { enabled: true, remote: true });
 
-  // Computer starts Live Activity remotely via push-to-start
+  // While the app is open, or just left, it shows its own card: none is started by push, so there's never two.
   clock += 2000;
+  assert.equal(await access.syncLiveActivity({ working: 2, needs: 0 }), 0);
+  assert.equal(apnsCalls.length, 1);
+
+  // Computer starts Live Activity remotely via push-to-start once the app has been away a while
+  clock += 61_000;
   assert.equal(await access.syncLiveActivity({ working: 2, needs: 0 }), 1);
   assert.equal(apnsCalls.length, 2);
   assert.equal(apnsCalls[1].headers['apns-push-type'], 'liveactivity');
@@ -208,6 +213,14 @@ test('end-to-end native push & Live Activity flow from paired computer through C
   clock += 2000;
   assert.equal(await access.syncLiveActivity({ working: 2, needs: 0 }), 0);
   assert.equal(apnsCalls.length, 2);
+
+  // The pushed card never sent back its update key, so it can't be ended from here. When work stops and starts again it
+  // isn't joined by a second card.
+  clock += 2000;
+  assert.equal(await access.syncLiveActivity({ working: 0, needs: 0 }), 0);
+  clock += 2000;
+  assert.equal(await access.syncLiveActivity({ working: 1, needs: 0 }), 0);
+  assert.equal(apnsCalls.length, 2, 'One card on the lock screen, not two.');
 
   // Phone reports activity update token -> computer sends update, then ends when idle
   const bindUpdate = await (await workerFetch('https://push.codeshi.dev/v1/bind', {

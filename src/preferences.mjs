@@ -6,7 +6,7 @@ const fail = message => { throw Object.assign(new Error(message), { status: 400 
 // meaning; Dark is the near-black palette. System follows the OS between Light and Dark until a choice is saved.
 export const appearances = ['system', 'light', 'dark', 'graphite'];
 export const appearance = config => appearances.includes(config.appearance) ? config.appearance : 'system';
-// view is the layout setup chose for new workspaces: Normal (every panel, manual choices) or Flow (routed, cards).
+// view is the layout setup chose for new workspaces: Normal (every panel) or Plan (cards with chat beside them).
 export const defaultPreferences = { provider: 'codex', model: null, effort: null, mode: 'edit', billing: 'subscription', view: 'normal' };
 // Experimental features (#176): newer parts of Codeshi that can each be turned on or off. Smart results (#190) starts
 // off by default; the others start on, so a missing or partial saved value keeps those defaults.
@@ -43,9 +43,10 @@ export function preferencePatch(input, previous = {}, { languages = ['en'] } = {
     const value = input.defaults;
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Choose valid assistant defaults.');
     const next = { ...defaultPreferences, ...previous.defaults };
+    if (next.view === 'flow') next.view = 'normal';
     for (const key of Object.keys(defaultPreferences)) if (value[key] !== undefined) next[key] = value[key];
     if (!['codex', 'claude', 'gemini'].includes(next.provider) || !['read', 'edit'].includes(next.mode) || !['subscription', 'api'].includes(next.billing)) fail('Choose a supported assistant, access level and billing preference.');
-    if (!['normal', 'flow'].includes(next.view)) fail('Choose Normal or Flow.');
+    if (!['normal', 'plan'].includes(next.view)) fail('Choose Normal or Plan.');
     if (next.model !== null && (typeof next.model !== 'string' || !next.model.trim() || next.model.length > 200)) fail('Choose a model or Provider default.');
     if (next.effort !== null && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(next.effort)) fail('Choose a supported effort or Provider default.');
     patch.defaults = next;
@@ -59,5 +60,7 @@ export function preferencePatch(input, previous = {}, { languages = ['en'] } = {
   return patch;
 }
 export function publicPreferences(config, hasProjects, { languages = [], language = 'en' } = {}) {
-  return { defaults: { ...defaultPreferences, ...config.defaults }, theme: appearance(config), language: config.language || 'system', activeLanguage: language, languages, verificationCadence: verificationCadence(config), contextLimit: contextLimit(config), suggestions: config.suggestions !== false, experimental: experimental(config), onboarding: config.onboarding || { step: 0 }, firstRun: !hasProjects && !config.onboarding?.completedAt && !config.onboarding?.dismissed };
+  const defaults = { ...defaultPreferences, ...config.defaults };
+  if (defaults.view === 'flow') defaults.view = 'normal';
+  return { defaults, theme: appearance(config), language: config.language || 'system', activeLanguage: language, languages, verificationCadence: verificationCadence(config), contextLimit: contextLimit(config), suggestions: config.suggestions !== false, experimental: experimental(config), onboarding: config.onboarding || { step: 0 }, firstRun: !hasProjects && !config.onboarding?.completedAt && !config.onboarding?.dismissed };
 }

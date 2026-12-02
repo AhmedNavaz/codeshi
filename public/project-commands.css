@@ -170,3 +170,8 @@
 .command-tab-view .command-line { flex: 1 1 140px; }
 .command-tab-view .command-buttons { flex-wrap: wrap; gap: 4px; }
 .command-tab-view .command-output { padding-top: 10px; }
+
+/* Your app (#194) leads Run in Normal: the launch map's services, Start or Stop, and its preview, as in Flow. */
+.run-app { flex: none; width: 260px; padding: 8px; overflow: auto; border-right: 1px solid var(--border); }
+.run-app[hidden] { display: none; }
+.sidebar .run-app { width: auto; max-height: 45%; padding: 8px 8px 2px; border-right: 0; }

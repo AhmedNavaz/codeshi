@@ -12,7 +12,7 @@ type Run = { id: string; provider: string; startedAt: string };
 type Chat = {
   id: string; projectId: string; taskId: string | null; provider: string; model: string; mode: string; approvalPolicy: string;
   messages: Msg[]; activeRun: Run | null; step: { runId: string; text: string } | null; pendingApprovals: any[]; status: string;
-  lastRun: any; queue: { id: string; text: string }[]; steps?: string[]; routing?: { mode: 'smart' | 'saver' | 'ultra'; allowApi?: boolean } | null;
+  lastRun: any; queue: any[]; queuePaused?: { reason: string; at: string; proceedTried?: boolean } | null; steps?: string[]; routing?: { mode: 'smart' | 'saver' | 'ultra'; allowApi?: boolean } | null;
 };
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -41,7 +41,7 @@ export function createDemo(changed: () => void) {
   // ---- Conversations: each workspace's chat, and each task's.
   const message = (role: string, text: string, minutesAgo: number, extra: Partial<Msg> = {}): Msg => ({ id: id('msg'), role, text, createdAt: at(minutesAgo), ...extra });
   const chat = (fields: Partial<Chat> & Pick<Chat, 'id' | 'projectId' | 'provider'>): Chat => ({
-    taskId: null, model: '', mode: 'edit', approvalPolicy: 'ask', messages: [], activeRun: null, step: null, pendingApprovals: [], status: 'complete', lastRun: null, queue: [], ...fields,
+    taskId: null, model: '', mode: 'edit', approvalPolicy: 'ask', messages: [], activeRun: null, step: null, pendingApprovals: [], status: 'complete', lastRun: null, queue: [], queuePaused: null, ...fields,
   });
   const chats: Chat[] = [
     chat({
@@ -129,8 +129,10 @@ export function createDemo(changed: () => void) {
       task.status = status === 'interrupted' ? 'stopped' : 'complete'; task.endedAt = new Date().toISOString();
       for (const card of boards[task.projectId]?.cards || []) if (card.taskId === task.id) card.column = 'review';
     }
-    const next = c.queue.shift();
-    if (next && status !== 'interrupted') later(600, () => run(c, next.text));
+    if (!c.queuePaused && status !== 'interrupted') {
+      const next = c.queue.shift();
+      if (next) later(600, () => { if (next.provider) c.provider = next.provider; run(c, next.text); });
+    }
   }
   function run(c: Chat, text: string, reply = demoReply(c), ms = 2600) {
     const runId = id('run');
@@ -285,7 +287,7 @@ export function createDemo(changed: () => void) {
     const shown = c.messages.slice(-tail);
     return {
       id: c.id, title: c.messages[0]?.text.slice(0, 60) || '', status: c.status, provider: c.provider, model: c.model, effort: null, mode: c.mode, approvalPolicy: c.approvalPolicy,
-      models: { [c.provider]: c.model }, efforts: {}, routing: c.routing ?? null, pendingApprovals: c.pendingApprovals, canAddToRun: Boolean(c.activeRun), queue: c.queue, queuePaused: null,
+      models: { [c.provider]: c.model }, efforts: {}, routing: c.routing ?? null, pendingApprovals: c.pendingApprovals, canAddToRun: Boolean(c.activeRun), queue: c.queue, queuePaused: c.queuePaused ?? null,
       handoffOffer: null, retryOffer: null, resume: null, limitSwitching: null, parallelTasks: c.taskId ? [] : tasks.filter(task => task.projectId === c.projectId && task.status !== 'discarded').map(taskView),
       task: c.taskId ? taskView(taskOf(c.taskId)) : null, cursor: c.messages.length, executionRevision: 0, execution: { defaults: { revision: 0 } }, activeRun: c.activeRun,
       lastRun: c.lastRun, delta: false, earlier: c.messages.length - shown.length, step: c.step, messages: shown, plans: [],
@@ -392,13 +394,40 @@ export function createDemo(changed: () => void) {
         return { accepted: true };
       }
       if (action === 'queue') {
-        if (body.action === 'add') c.queue.push({ id: id('queued'), text: String(body.text || '') });
-        else if (body.action === 'remove') c.queue = c.queue.filter(item => item.id !== body.id);
+        if (body.action === 'add') {
+          c.queue.push({ id: id('queued'), text: String(body.text || ''), provider: body.provider || c.provider, model: body.model || null, effort: body.effort || null, mode: body.mode || c.mode, approvalPolicy: body.approvalPolicy || c.approvalPolicy, ...(body.routing ? { routing: body.routing } : {}), createdAt: new Date().toISOString() });
+        } else if (body.action === 'update') {
+          const item = c.queue.find(entry => entry.id === body.id) || fail('This queued prompt has already started or been removed.', 409);
+          if (typeof body.text === 'string' && body.text.trim()) item.text = body.text.trim();
+          if (typeof body.provider === 'string' && body.provider) { item.provider = body.provider; delete item.routing; }
+          if ('model' in body) { item.model = body.model || null; delete item.routing; }
+          if ('effort' in body) item.effort = body.effort || null;
+        } else if (body.action === 'switch_provider') {
+          const item = c.queue.find(entry => entry.id === body.id) || fail('This queued prompt has already started or been removed.', 409);
+          item.provider = body.provider; item.model = null; item.effort = null; delete item.routing;
+          c.queuePaused = null;
+        } else if (body.action === 'move') {
+          const idx = c.queue.findIndex(entry => entry.id === body.id);
+          if (idx === -1) fail('This queued prompt has already started or been removed.', 409);
+          const target = Number(body.index);
+          if (Number.isInteger(target) && target >= 0 && target < c.queue.length) {
+            const [item] = c.queue.splice(idx, 1);
+            c.queue.splice(target, 0, item);
+          }
+        } else if (body.action === 'pause') {
+          c.queuePaused = { reason: 'You paused the queue.', at: new Date().toISOString() };
+        } else if (body.action === 'resume') {
+          c.queuePaused = null;
+          if (!c.activeRun && c.queue.length) {
+            const next = c.queue.shift();
+            if (next) later(100, () => { if (next.provider) c.provider = next.provider; run(c, next.text); });
+          }
+        } else if (body.action === 'remove') c.queue = c.queue.filter(item => item.id !== body.id);
         else if (body.action === 'clear') c.queue = [];
-        return { queue: c.queue };
+        return { queue: c.queue, queuePaused: c.queuePaused ?? null };
       }
       if (action === 'steer') {
-        if (!c.activeRun) { c.queue.push({ id: id('queued'), text: String(body.text || '') }); return { added: false }; }
+        if (!c.activeRun) { c.queue.push({ id: id('queued'), text: String(body.text || ''), provider: c.provider, mode: c.mode, approvalPolicy: c.approvalPolicy }); return { added: false }; }
         c.messages.push(message('user', String(body.text || ''), 0, { runId: c.activeRun.id }));
         return { added: true };
       }

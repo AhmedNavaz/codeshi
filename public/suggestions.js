@@ -6,7 +6,7 @@
   // will change; nothing is changed from the line itself.
   const $ = id => document.getElementById(id), api = window.relayUI, line = $('tip-line');
   if (!api || !line) return;
-  let on = true, tip = null, scope = null, request = 0, confirming = false, usageShown = false, marked = null;
+  let on = true, tip = null, scope = null, request = 0, usageShown = false, marked = null;
 
   const paused = () => {
     const state = api.getState(), c = state.conversation;
@@ -17,7 +17,7 @@
   async function load(force = false) {
     const next = scopeOf();
     if (!next || (!force && next === scope)) { render(); return; }
-    scope = next; confirming = false;
+    scope = next;
     const mine = ++request;
     try { const result = await api.api('/api/suggestion'); if (mine !== request) return; on = result.on !== false; tip = result.tip || null; }
     catch { if (mine === request) tip = null; }
@@ -30,37 +30,25 @@
   }
 
   function render() {
-    const flowTip = tip?.kind === 'flow';
-    const visible = on && Boolean(tip) && paused() && !usageShown && !(flowTip && window.relayFlow?.isOn?.());
+    const visible = on && Boolean(tip) && paused() && !usageShown;
     line.hidden = !visible;
-    if (!visible) { confirming = false; return; }
+    if (!visible) return;
     // Counted once it is actually on screen, for the daily limit.
     const id = `${tip.key}:${tip.runId}`;
     if (marked !== id) { marked = id; api.post('/api/suggestion', { action: 'shown', key: tip.key, runId: tip.runId }).catch(() => {}); }
     const action = $('tip-action'), cancel = $('tip-cancel');
-    if (confirming) {
-      $('tip-text').textContent = 'Flow turns on for this workspace. Codeshi then chooses the agent, model and effort for each message, in Smart mode unless you chose another mode before. Leave Flow in the header brings your own choices back.';
-      action.textContent = 'Turn on Flow'; action.dataset.confirm = ''; cancel.hidden = false;
-    } else {
-      $('tip-text').textContent = tip.text;
-      action.textContent = tip.action; delete action.dataset.confirm; cancel.hidden = true;
-    }
-    action.disabled = !api.getState().ready || Boolean(api.getState().pending) || (flowTip && window.relayFlow?.isLocked?.());
+    $('tip-text').textContent = tip.text;
+    action.textContent = tip.action; delete action.dataset.confirm; cancel.hidden = true;
+    action.disabled = !api.getState().ready || Boolean(api.getState().pending);
   }
 
-  // Each way of trying one opens a step that shows what will change: the memory or skill dialog, or Flow's confirmation.
+  // Each way of trying one opens the dialog showing what will change.
   const afterDialog = dialog => dialog?.addEventListener('close', () => load(true), { once: true });
   $('tip-action').addEventListener('click', () => {
     if (!tip) return;
     if (tip.kind === 'memory' && window.relayMemory) { window.relayMemory.open(null, { text: tip.memory.text, kind: tip.memory.kind, messageId: tip.memory.messageId }); afterDialog($('memory-dialog')); return; }
     if (tip.kind === 'skill' && window.relaySkills) { window.relaySkills.fromSteps(tip.skill); afterDialog($('skill-dialog')); return; }
-    if (tip.kind === 'flow') {
-      if (!confirming) { confirming = true; render(); return; }
-      confirming = false;
-      if (window.relayFlow?.enter?.() !== false) { tip = null; render(); }
-    }
   });
-  $('tip-cancel').addEventListener('click', () => { confirming = false; render(); });
   $('tip-dismiss').addEventListener('click', async () => {
     if (!tip) return;
     const key = tip.key;
@@ -70,7 +58,6 @@
   });
 
   window.addEventListener('relay-state', () => load());
-  window.addEventListener('relay-flow', render);
   window.relaySuggestions = {
     enabled: () => on,
     // The usage notice goes first: while it shows, the suggestion waits.

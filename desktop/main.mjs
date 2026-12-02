@@ -545,67 +545,12 @@ else {
       for(let tries=0;tries<100;tries++){result.updates=await win.webContents.executeJavaScript(`({open:document.getElementById('updates-dialog').open,notes:!!document.querySelector('#updates-content .updates-release')})`);if(result.updates.open&&result.updates.notes)break;await new Promise(resolve=>setTimeout(resolve,20));}
       await win.webContents.executeJavaScript(`document.getElementById('updates-dismiss').click()`);
       for(let tries=0;tries<100;tries++){if(await win.webContents.executeJavaScript(`!document.getElementById('updates-dialog').open`)){result.updates.dismissed=true;break;}await new Promise(resolve=>setTimeout(resolve,20));}
-      smokeStep('flow');
-      // Flow: exercise the real renderer/API with a disposable workspace and no installed agents.
-      {
-        // Let native rendering advance, including on macOS with a hidden main window.
-        win.showInactive();
-        const folder=path.join(app.getPath('userData'),'flow-smoke-workspace');fs.mkdirSync(folder,{recursive:true});
-        const project=relay.registry.add({path:folder,name:'Flow smoke'});
-        await win.webContents.executeJavaScript(`(async()=>{await window.relayUI.refreshProjects({choose:true});await window.relayUI.selectProject(${JSON.stringify(project.id)});})()`);
-        smokeStep('flow project');
-        // The view refuses to change while the workspace is still loading, as it does for a person, so keep asking.
-        // A first launch on a slow machine can stay busy for a while.
-        for(let tries=0;tries<1500;tries++){if(await win.webContents.executeJavaScript(`window.relayFlow.isOn()?!window.relayFlow.isLocked():(window.relayFlow.isLocked()||window.relayFlow.enter(),false)`))break;await new Promise(resolve=>setTimeout(resolve,20));}
-        // If it never entered, say what it was waiting for.
-        const entry=await win.webContents.executeJavaScript(`(()=>{const s=window.relayUI.getState(),c=s.conversation;return {on:window.relayFlow.isOn(),locked:window.relayFlow.isLocked(),ready:s.ready,loading:s.loading,pending:s.pending,settingsPending:s.settingsPending,taskDraft:Boolean(s.taskDraft),activity:s.status?.workspaceActivity,running:s.status?.runningConversationId,status:c?.status,queue:c?.queue?.length,notice:document.querySelector('#notice,.notice')?.textContent||null};})()`);
-        smokeStep('flow entered '+entry.on);
-        // Routing is Flow's: entering turns it on, Smart by default, and leaving turns it off.
-        for(let tries=0;tries<250;tries++){if(await win.webContents.executeJavaScript(`['smart','balanced'].includes(window.relayUI.getState().conversation?.routing?.mode)`))break;await new Promise(resolve=>setTimeout(resolve,20));}
-        win.setContentSize(1440,900);
-        result.flow=await win.webContents.executeJavaScript(`(async()=>{
-          await new Promise(resolve=>requestAnimationFrame(resolve));
-          const left=document.getElementById('flow-left');
-          window.relayAgents.open();await new Promise(resolve=>setTimeout(resolve,20));
-          const close=document.getElementById('flow-detail-close'),rect=close.getBoundingClientRect();
-          const details=document.getElementById('flow-detail').open&&document.getElementById('agents-panel').parentElement.id==='flow-detail-body'&&close.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
-          close.click();await new Promise(resolve=>setTimeout(resolve,20));
-          // The header spans the window: the seal beside the window controls, search in the middle, the view switch at the far right.
-          const header=document.getElementById('conversation-header'),brand=document.getElementById('flow-brand').getBoundingClientRect(),search=document.querySelector('.command-bar').getBoundingClientRect(),out=document.getElementById('view-switch').getBoundingClientRect();
-          const headerPlaced=header.parentElement.id==='app-shell'&&brand.top>=0&&brand.bottom<=56&&brand.left>=(document.documentElement.classList.contains('mac-titlebar')?82:0)&&Math.abs((search.left+search.right)/2-innerWidth/2)<8&&out.right>innerWidth-40&&out.right<=innerWidth;
-          // Remote access opens in Flow's own sheet, drawn by the same module as the Settings section.
-          document.getElementById('connect-phone').click();
-          for(let tries=0;tries<250&&!document.querySelector('.flow-phone .settings-row');tries++)await new Promise(resolve=>setTimeout(resolve,20));
-          const remote=document.getElementById('flow-detail').open&&document.getElementById('flow-detail-title').textContent==='Remote access'&&!document.getElementById('settings').open&&!!document.querySelector('.flow-phone .settings-row');
-          // If the sheet didn't load, say what it showed.
-          const remoteDebug=remote?null:{open:document.getElementById('flow-detail').open,title:document.getElementById('flow-detail-title').textContent,settings:document.getElementById('settings').open,shown:document.querySelector('.flow-phone')?.textContent?.slice(0,160)??null,hidden:document.hidden};
-          close.click();await new Promise(resolve=>setTimeout(resolve,20));
-          return {remoteDebug,entered:window.relayFlow.isOn(),footerHidden:getComputedStyle(document.querySelector('.status-bar')).display==='none',cards:window.relayFlow.cards().length===5&&document.querySelectorAll('.flow-panel').length===5&&['activity','tasks','usage'].every(id=>document.getElementById('flow-card-'+id).parentElement.id==='flow-left-cards')&&['changes','app'].every(id=>document.getElementById('flow-card-'+id).parentElement.id==='flow-right-cards')&&(()=>{const rail=document.getElementById('flow-right').getBoundingClientRect(),chat=document.querySelector('.main-panel').getBoundingClientRect(),l=left.getBoundingClientRect();return Math.abs(l.width-rail.width)<2&&l.width>=290&&chat.left>=l.right-1&&chat.right<=rail.left+1&&Math.abs((chat.left+chat.right)/2-innerWidth/2)<8;})()&&document.getElementById('flow-status').parentElement.id==='flow-left',windowControlsClear:left.getBoundingClientRect().top>=56&&getComputedStyle(left).webkitAppRegion!=='drag',details:details&&!document.getElementById('flow-detail').open,headerPlaced,remote:remote&&!document.getElementById('flow-detail').open,noPreview:!document.querySelector('.flow-preview-badge')&&!document.getElementById('flow-about'),routingOn:['smart','balanced'].includes(window.relayUI.getState().conversation.routing?.mode)&&!document.querySelector('.routing-option[data-mode="manual"]')&&!document.getElementById('agents-routing').hidden};
-        })()`);
-        const screenshot=path.join(os.tmpdir(),`codeshi-flow-${process.pid}.png`);
-        const captured=await Promise.race([win.webContents.capturePage(),new Promise(resolve=>setTimeout(()=>resolve(null),3000))]);
-        if(captured&&!captured.isEmpty()){fs.writeFileSync(screenshot,captured.toPNG());result.flow.screenshot=screenshot;}else result.flow.screenshotUnavailable=true;
-        win.setContentSize(900,800);
-        await new Promise(resolve=>setTimeout(resolve,100));
-        result.flow.narrow=await win.webContents.executeJavaScript(`document.getElementById('flow-left').hidden&&!document.getElementById('flow-strip').hidden&&document.querySelectorAll('.flow-chip').length===1+window.relayFlow.cards().filter(card=>card.shown&&!card.quiet).length&&document.getElementById('flow-strip').firstElementChild?.id==='flow-status'`);
-        const broker=relay.registry.broker(project.id),conversation=[...broker.conversations.values()][0];
-        conversation.status='running';conversation.activeRun={id:'flow-smoke-run',provider:'codex',mode:'read',startedAt:new Date().toISOString(),phase:'working'};
-        await win.webContents.executeJavaScript(`window.relayUI.refresh()`);
-        result.flow.locked=await win.webContents.executeJavaScript(`document.getElementById('view-normal').disabled&&window.relayFlow.leave()===false&&window.relayFlow.isOn()`);
-        conversation.status='idle';conversation.activeRun=null;
-        await win.webContents.executeJavaScript(`window.relayUI.refresh().then(()=>window.relayFlow.leave())`);
-        for(let tries=0;tries<250;tries++){if(await win.webContents.executeJavaScript(`!window.relayFlow.isOn()&&!window.relayFlow.isLocked()`))break;await new Promise(resolve=>setTimeout(resolve,20));}
-        result.flow.left=await win.webContents.executeJavaScript(`!window.relayFlow.isOn()&&getComputedStyle(document.querySelector('.status-bar')).display!=='none'`);
-        for(let tries=0;tries<250;tries++){if(await win.webContents.executeJavaScript(`!window.relayUI.getState().conversation?.routing`))break;await new Promise(resolve=>setTimeout(resolve,20));}
-        result.flow.routingOff=await win.webContents.executeJavaScript(`!window.relayUI.getState().conversation?.routing&&document.getElementById('agents-routing').hidden`);
-        result.flow.passed=['entered','footerHidden','cards','windowControlsClear','details','headerPlaced','remote','noPreview','routingOn','narrow','locked','left','routingOff'].every(key=>result.flow[key]===true);
-        console.log('AI_RELAY_FLOW_SMOKE '+JSON.stringify(result.flow));
-        if(!result.flow.passed)throw Error('Flow smoke check failed: '+JSON.stringify({...result.flow,entry}));
-      }
       smokeStep('windows');
       // A workspace in a window of its own (#203): it opens there, the main window can't switch to it but brings that
       // window forward, a notification's target goes to it, and the main window's sidebar marks it.
       {
+        // Let native rendering advance and mark the main window visible, including on macOS.
+        win.showInactive();
         const folders=['one','two'].map(name=>{const folder=path.join(app.getPath('userData'),'windows-smoke-'+name);fs.mkdirSync(folder,{recursive:true});return folder;});
         const [first,second]=folders.map((folder,index)=>relay.registry.add({path:folder,name:`Windows ${index+1}`}));
         await win.webContents.executeJavaScript(`(async()=>{await window.relayUI.refreshProjects({choose:false});await window.relayUI.selectProject(${JSON.stringify(first.id)});})()`);

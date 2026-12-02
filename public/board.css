@@ -769,7 +769,7 @@ span.plan-context-chip.off:not(:has(button)) { padding-right: 7px; }
 .board-agent-cell .board-input { width: 100%; padding-left: 8px; padding-right: 4px; text-overflow: ellipsis; }
 .board-model-row[hidden] { display: none; }
 
-/* The Plan button's count, as a small pill in the view switch. */
+/* The Plan button's count, as a small pill. */
 .plan-entry-state { height: 16px; padding: 0 6px; border-left: 0; border-radius: 8px; background: var(--chip-bg); font-size: 10.5px; gap: 4px; }
 .plan-entry-state::before { width: 5px; height: 5px; }
 .board-actions { display: grid; gap: 8px; padding-bottom: 12px; }

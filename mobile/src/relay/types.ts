@@ -30,13 +30,34 @@ export type Ask = Approval | Question;
 
 export type Task = { id: string; title: string; status: string; provider?: string; approvals?: number; hasWorktree?: boolean };
 
+export type QueuedPrompt = {
+  id: string;
+  text: string;
+  provider?: string;
+  model?: string | null;
+  effort?: string | null;
+  mode?: string;
+  approvalPolicy?: string;
+  attachments?: { id?: string; name: string }[];
+  routing?: { mode?: string; reason?: string; tier?: string } | null;
+  movedFrom?: string;
+  createdAt?: string;
+  author?: { name?: string } | null;
+};
+
+export type QueuePaused = {
+  reason?: string;
+  at?: string;
+  proceedTried?: boolean;
+};
+
 export type Conversation = {
   id: string | null; status?: string; provider?: string; model?: string; effort?: string | null; mode?: string; approvalPolicy?: string;
   efforts?: Record<string, Record<string, string>>;
   activeRun?: { id: string; provider?: string; startedAt?: string } | null;
   lastRun?: { id: string; provider?: string; status?: string; errorCategory?: string } | null;
   pendingApprovals?: Ask[]; parallelTasks?: Task[]; task?: Task | null;
-  queue?: { id: string; text: string }[]; queuePaused?: boolean;
+  queue?: QueuedPrompt[]; queuePaused?: QueuePaused | boolean | null; queueWaitsForSlot?: boolean;
   handoffOffer?: any; retryOffer?: any; resume?: any; limitSwitching?: any; routing?: { mode: string; allowApi?: boolean; check?: boolean } | null;
   execution?: { defaults?: { revision?: number }; active?: any }; executionRevision?: number;
   taskPolicy?: { allowedProviders?: string[] };

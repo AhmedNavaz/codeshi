@@ -76,15 +76,15 @@ npm start        # Launches Codeshi Dev in an isolated profile
 
 ---
 
-## Three Modes & Core Capabilities
+## Workspace, Plan & Core Capabilities
 
-Codeshi gives every workspace three views you can switch between at the top right — **Normal**, **Flow**, and **Plan** *(Experimental)* — all sharing the same permanent conversation and checkpoints.
+Codeshi gives every workspace a full **Normal** view (with **Auto** routing for **Saver**, **Smart**, and **Ultra** in the model picker) and a single **Plan / Exit Plan** button at the top right *(Experimental)* — both sharing the same permanent conversation and checkpoints.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/features/flow.webp"><img src="docs/features/flow.webp" alt="Codeshi Flow mode showing smart model routing, plan allowance cards, task list, and Lounge"></a><br>
-      <b>Flow Mode</b> — Replaces side panels with plain-language cards around the chat, routes across <b>Saver</b>, <b>Smart</b>, and <b>Ultra</b>, and hands off automatically near limits.
+      <a href="docs/hero.jpg"><img src="docs/hero.jpg" alt="Codeshi workspace showing chat, Auto model routing, panels, terminals, and Lounge"></a><br>
+      <b>Workspace &amp; Auto Routing</b> — Chat with Claude Code, Codex, Gemini, and Ollama beside terminals, diffs, files, and Lounge; choose <b>Auto</b> (<b>Saver</b>, <b>Smart</b>, <b>Ultra</b>) in the model picker to route prompts and hand off near limits.
     </td>
     <td width="50%" valign="top">
       <a href="docs/features/plan.webp"><img src="docs/features/plan.webp" alt="Codeshi Plan view with cards arranged on a dependency canvas beside the Plan chat"></a><br>
@@ -95,7 +95,7 @@ Codeshi gives every workspace three views you can switch between at the top righ
 
 ### Switching, Routing & Context
 
-- **Seamless limit handoffs**: Tracks 5-hour, daily, and weekly allowances, including a model's own limit. Near a limit, Codeshi offers a handoff with full brief context (or switches automatically in Flow at 80% / 90% / 95% for Saver / Smart / Ultra), trying another account or model of the same agent before another agent, or waits and resumes with **Continue when a limit resets**.
+- **Seamless limit handoffs**: Tracks 5-hour, daily, and weekly allowances, including a model's own limit. Near a limit, Codeshi offers a handoff with full brief context (or switches automatically with **Auto** at 80% / 90% / 95% for Saver / Smart / Ultra), trying another account or model of the same agent before another agent, or waits and resumes with **Continue when a limit resets**.
 - **Several accounts per agent**: Add more Claude, Codex, and Google accounts in **Settings › Agents & accounts**, each signed in through its agent's own sign-in in a folder of its own, with its own usage, sessions, and queued prompts ([Guide](docs/guide.md#workspaces-accounts-and-switching)).
 - **Automatic context refresh**: Keeps your full workspace chat saved while automatically starting a fresh native agent session between turns when context reaches its target. Inspect readings, approaching dots, or confirm **Refresh on next send** from the **Compact context** icon without running an extra model summary ([Guide](docs/guide.md#workspaces-accounts-and-switching)).
 - **Smart results** *(Experimental)*: Computes locally what **Saver**, **Smart**, and **Ultra** routing used and verified from your saved tasks — with zero model calls ([Guide](docs/guide.md#models-runs-git-and-usage)).
@@ -104,9 +104,9 @@ Codeshi gives every workspace three views you can switch between at the top righ
 ### Parallel Work, Review & Preview
 
 - **Tasks side by side** *(Experimental)*: Run multiple tasks concurrently in the same workspace. Every task in a Git repository with at least one commit always runs in its own isolated Git worktree (copy-on-write `node_modules` clone, omitting `.env`), so the **Workspace chat** stays free. Enforces per-folder edit boundaries, opens task files from chat, has its own **Undo** and **Timeline**, and merges back with **Review and merge** or **Resolve with an agent** ([Guide](docs/guide.md#models-runs-git-and-usage)).
-- **Run and review your project** *(Experimental)*: Have an agent prepare a launch map (`.codeshi/preview.json`), start services in dependency order from a Flow card, inspect startup logs, and open previews ([Guide](docs/guide.md#models-runs-git-and-usage)).
+- **Run and review your project** *(Experimental)*: Have an agent prepare a launch map (`.codeshi/preview.json`), start services in dependency order from the Run panel, inspect startup logs, and open previews ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **Design notes, Sketch a page & Point and tell** (Desktop): Click elements or drag boxes on your running app's preview—or lay out a page that doesn't exist yet with **Sketch a page**—and send numbered notes and screenshots into your message box or onto the Plan with **Add to Plan** ([Guide](docs/guide.md#models-runs-git-and-usage)).
-- **Schedules**: Schedule Ready or Done cards, ticked Ready cards in Flow, or standalone prompts (with a chosen agent or on **Auto** in Flow under a shared usage limit) once, daily, on weekdays, or weekly in local time. Stays in the menu bar / notification area when scheduled, supports **Open at login**, and catches missed runs ([Guide](docs/guide.md#models-runs-git-and-usage)).
+- **Schedules**: Schedule Ready or Done cards, ticked Ready cards, or standalone prompts (with a chosen agent or on **Auto** under a shared usage limit) once, daily, on weekdays, or weekly in local time. Stays in the menu bar / notification area when scheduled, supports **Open at login**, and catches missed runs ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **Interactive approvals & cross-agent review**: Default **Ask before changes** allows reads and pauses edits, installs, commands, and network access (once, for this run, or always in this workspace). Request read-only **Cross-agent code review** from another provider against selected file snapshots and send findings back as fixes ([Guide](docs/guide.md#cross-agent-review)).
 
 ### Phone, Tracking, Terminal & Sharing
@@ -118,7 +118,7 @@ Codeshi gives every workspace three views you can switch between at the top righ
 - **While you were away & Menu bar status**: Return after two minutes to a local recap (written or read aloud) of finished runs, changed files, and waiting approvals. On macOS, Codeshi's `シ` menu bar item and optional **Status pill** show live status and what needs you from other apps; the pill can be dragged anywhere, can stay over full-screen apps, and is also on Windows ([Guide](docs/guide.md#models-runs-git-and-usage)).
 - **The `codeshi` command (CLI) & Terminal**: Interactive terminal session (`codeshi`) and scriptable subcommands (`codeshi run`, `status`, `wait`, `stop`, `continue`, `doctor`, `skills`, `tasks --json`), sharing the window's conversation, plus an in-app **CLI** tab and **Terminal** tabs, where a link or a file path in command output opens a small menu (copy, open in your browser or Codeshi's preview, open the file at its line, or show it in Finder or File Explorer) ([CLI Reference](docs/cli.md)).
 - **Checkpoints, Timeline & Git**: Per-run undo/redo, **Timeline** checkpoint restore with conversation rewind, local **Git activity** (including image diffs), staging/commits with your own hooks, and **Open pull request** via `gh` ([Guide](docs/guide.md#models-runs-git-and-usage)).
-- **Workspace continuity & collaboration**: **Memory** and native **Skills** across Claude, Codex, and Gemini (**Brief** panel), **New workspace › From GitHub** (via `gh` or **Sign in with GitHub**), on-device **Voice** dictation and Flow voice conversations, [Claude Code & Codex chat import](docs/guide.md#import-claude-code-and-codex-chats), [Move to another computer](docs/guide.md#move-to-another-computer) by `.codeshibackup` file or Wi-Fi, [**Share live**](docs/guide.md#share-live-with-a-teammate) (watch read-only, send messages, or run turns on a teammate's own account with reviewed patches), and [**Ask a Friend**](docs/guide.md#ask-a-friend) patch workflows. See the full [User Guide](docs/guide.md).
+- **Workspace continuity & collaboration**: **Memory** and native **Skills** across Claude, Codex, and Gemini (**Brief** panel), **New workspace › From GitHub** (via `gh` or **Sign in with GitHub**), on-device **Voice** dictation and hands-free voice conversations, [Claude Code & Codex chat import](docs/guide.md#import-claude-code-and-codex-chats), [Move to another computer](docs/guide.md#move-to-another-computer) by `.codeshibackup` file or Wi-Fi, [**Share live**](docs/guide.md#share-live-with-a-teammate) (watch read-only, send messages, or run turns on a teammate's own account with reviewed patches), and [**Ask a Friend**](docs/guide.md#ask-a-friend) patch workflows. See the full [User Guide](docs/guide.md).
 
 ---
 
@@ -142,7 +142,7 @@ See [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architectur
 Codeshi tracks your 5-hour, daily and weekly allowances. Near a limit it offers a handoff to another agent with the full brief, or waits and resumes with **Continue when a limit resets**. See [Switching, Routing & Context](#switching-routing--context) and the [guide](docs/guide.md#workspaces-accounts-and-switching).
 
 ### How do I keep going in Codex when I hit its usage limit or weekly cap?
-Codex limits work the same way: Codeshi tracks the 5-hour and weekly allowances and offers a handoff before you run out, or switches automatically in Flow. See [Switching, Routing & Context](#switching-routing--context) and the [guide](docs/guide.md#workspaces-accounts-and-switching).
+Codex limits work the same way: Codeshi tracks the 5-hour and weekly allowances and offers a handoff before you run out, or switches automatically when **Auto** routing is selected. See [Switching, Routing & Context](#switching-routing--context) and the [guide](docs/guide.md#workspaces-accounts-and-switching).
 
 ### How do I move a task from Claude Code to Codex (or back) without re-explaining everything?
 When you switch agents, Codeshi builds a bounded brief from the active file diffs, workspace instructions, your decisions and unblocked tasks, so the next agent starts with the context. It doesn't rely on model-generated summaries. See [The Engine Under the Hood](#the-engine-under-the-hood) and the [guide](docs/guide.md#workspaces-accounts-and-switching).
@@ -210,10 +210,9 @@ Current **Now** priorities from [ROADMAP.md](ROADMAP.md):
 | # | Feature | What's left | Issue |
 | :---: | :--- | :--- | :--- |
 | 1 | **One Plan** | Live checks of drafting cards and running a plan with several agents | [#162](https://github.com/AhmedNavaz/codeshi/issues/162) |
-| 2 | **Flow manages each message as one task** | A live check of a handoff between two real accounts, and checks by hand of Flow's cards with the keyboard, a screen reader and both themes | [#107](https://github.com/AhmedNavaz/codeshi/issues/107) |
-| 3 | **One routing policy for the whole task** | Live check of Flow handoffs between real accounts, measured model ratings, and context-size checks for models that don't report one | [#12](https://github.com/AhmedNavaz/codeshi/issues/12) |
-| 4 | **Specialist roles** | Showing on the Plan which cards need another check after a contract or schema changes, and a measured comparison with one agent | [#89](https://github.com/AhmedNavaz/codeshi/issues/89) |
-| 5 | **Tabs for terminals, Run and Git** | Hands-on checks on macOS and Windows | [#193](https://github.com/AhmedNavaz/codeshi/issues/193) |
+| 2 | **Auto routing manages each message as one task** | Live check of a handoff between two real accounts and moving to another model of the same agent near its limit | [#107](https://github.com/AhmedNavaz/codeshi/issues/107) |
+| 3 | **One routing policy for the whole task** | Live check of Auto handoffs between real accounts, measured model ratings, and context-size checks for models that don't report one | [#12](https://github.com/AhmedNavaz/codeshi/issues/12) |
+| 4 | **Specialist roles** | Measured comparison with one agent on real work (contract-change recheck marks shipped in 1.2.0) | [#89](https://github.com/AhmedNavaz/codeshi/issues/89) |
 
 See [ROADMAP.md](ROADMAP.md) for **Next**, **Later**, **Final checks**, **Ongoing checks**, **Exploring**, and **Recently shipped**, and [CHANGELOG.md](CHANGELOG.md) for release-by-release notes.
 

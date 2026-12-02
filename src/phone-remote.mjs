@@ -12,6 +12,11 @@ import { createDirectListener } from './phone-direct.mjs';
 const FIVE_MINUTES = 300_000, SESSION = 7 * 24 * 60 * 60_000, ACTIVE_WINDOW = 25_000, KEEP_REPLY = FIVE_MINUTES, HOLD = 30_000;
 // Request IDs remembered per connection for their 30 seconds, and direct requests allowed a minute (phone-direct.mjs).
 const SEEN_LIMIT = 512, DIRECT_PER_MINUTE = 600;
+// The app's Wi-Fi-only connection (Remote access → Same Wi-Fi). It lasts as long as a Same Wi-Fi browser does: up to 12
+// hours, until Same Wi-Fi access is turned off or Codeshi quits. LOCAL_PAIR names the sealed pairing exchange.
+const LOCAL_SESSION = 12 * 60 * 60_000, LOCAL_PAIR = 'local-pair', LOCAL_KINDS = new Set(['api', 'session', 'push', 'logout']);
+// iOS keeps a Live Activity for up to 8 hours. The app gets a minute after it leaves to send its own card's update key.
+const LIVE_ACTIVITY_MAX = 8 * 60 * 60_000, LIVE_ACTIVITY_HANDOVER = 60_000;
 const TOO_LATE = 'This was sent too long ago, so Codeshi didn’t run it. Check the conversation, then try again.';
 const RESTARTED = 'Codeshi restarted before it could answer. Check the conversation before trying again.';
 const fail = (message, status = 400) => { throw Object.assign(Error(message), { status }); };
@@ -80,7 +85,7 @@ export function phoneRemoteRequest({ handle, local }, input) {
     const req = Readable.from(body.length ? [body] : []);
     Object.assign(req, { method: input.method, url: path, phoneClient: true, headers: { host, origin: `http://${host}`, 'content-type': 'application/json', 'x-ai-relay': '1', ...(target.accessToken ? { 'x-ai-relay-token': target.accessToken } : {}) }, socket: { remoteAddress: '127.0.0.1' } });
     let length = 0; const chunks = [], headers = new Map();
-    const res = new Writable({ write(chunk, encoding, done) { length += chunk.length; if (length > MAX_PACKET - 2048) return done(Error('The remote response is too large. Show fewer messages.')); chunks.push(Buffer.from(chunk)); done(); } });
+    const res = new Writable({ write(chunk, encoding, done) { length += chunk.length; if (length > MAX_PACKET - 2048) return done(Error('The computer’s answer is too large to send to the phone. Try again on the computer.')); chunks.push(Buffer.from(chunk)); done(); } });
     res.statusCode = 200; res.headersSent = false;
     res.setHeader = (key, value) => { headers.set(key.toLowerCase(), value); return res; };
     res.getHeader = key => headers.get(key.toLowerCase());
@@ -105,14 +110,20 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   const readStore = () => { try { return storeFile ? JSON.parse(fs.readFileSync(storeFile, 'utf8')) : null; } catch { return null; } };
   let storedAuth = readStore();
   const isActiveNow = room => room.state === 'active' && room.activeNow !== false && Boolean(room.lastSeenAt && now() - room.lastSeenAt < ACTIVE_WINDOW);
+  // A Wi-Fi-only connection answers while it exists: Same Wi-Fi access removes them all when it turns off. The others
+  // answer while remote access is on.
+  const live = room => (room.local ? true : enabled);
+  // What changed since the app last asked, for a Wi-Fi-only connection, which has no Firebase stream to be told on.
+  const changes = { update: 0, projects: 0 };
   const serializedRooms = () => [...rooms.values()]
-    .filter(room => room.state === 'active' && !room.handoverFrom && room.secret && now() < room.expiresAt)
-    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, nativePush, liveActivity, seen, signKey }) => ({
+    .filter(room => room.state === 'active' && !room.local && !room.handoverFrom && room.secret && now() < room.expiresAt)
+    .map(({ id, secret, owner, peer, name, code, expiresAt, lastSeenAt, approvedAt, deviceId, push, nativePush, liveActivity, liveActivityStartedAt, seen, signKey }) => ({
       id, secret, owner: owner || null, peer, name, code, state: 'active', expiresAt,
       lastSeenAt: lastSeenAt || null, approvedAt: approvedAt || null, deviceId: deviceId || null,
       ...(push ? { push } : {}),
       ...(nativePush ? { nativePush } : {}),
       ...(liveActivity ? { liveActivity } : {}),
+      ...(liveActivityStartedAt ? { liveActivityStartedAt } : {}),
       ...(signKey ? { signKey } : {}),
       // IDs still inside their 30 seconds, so a request the phone sends again after a restart isn't run twice.
       seen: [...(seen || new Map())].filter(([, entry]) => entry.expiresAt > now()).map(([id, entry]) => [id, entry.expiresAt]),
@@ -142,10 +153,13 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     return { configured: Boolean(settings), enabled, error: setupError || error, url: settings?.phoneURL || null, direct: directInfo(),
       traffic: client?.traffic ? { ...client.traffic } : lastTraffic,
       invite: invite && now() < invite.expiresAt ? { url: invite.url, qr: invite.qr, expiresAt: invite.expiresAt } : null,
-      devices: [...rooms.values()].filter(room => room.state !== 'waiting' && !room.meetingFor).map(room => ({
-        id: room.id, name: room.name, code: room.code, state: room.state, expiresAt: room.expiresAt,
-        lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push || room.nativePush), liveActivity: Boolean(room.liveActivity?.enabled), faceId: Boolean(room.signKey),
-      })) };
+      devices: [...rooms.values()].filter(room => room.state !== 'waiting' && !room.meetingFor && !room.local).map(describe) };
+  }
+  function describe(room) {
+    return {
+      id: room.id, name: room.name, code: room.code, state: room.state, expiresAt: room.expiresAt,
+      lastSeenAt: room.lastSeenAt || null, activeNow: isActiveNow(room), notifications: Boolean(room.push || room.nativePush), liveActivity: Boolean(room.liveActivity?.enabled), faceId: Boolean(room.signKey),
+    };
   }
   // The page counts as open from what it sends while in front. Anything it sends while away or made before it said
   // it was leaving (both by the phone's own clock) doesn't count.
@@ -154,10 +168,11 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     room.lastSeenAt = now(); room.activeNow = true; return true;
   }
   async function publish(room, value) {
-    if (!enabled || !rooms.has(room.id)) return;
+    if (!enabled || room.local || !rooms.has(room.id)) return;
     await client.request(`rooms/${room.id}/out`, 'PUT', await seal(room.key, room.id, 'out', { ...value, at: now() }));
   }
   async function metadata(room) {
+    if (room.local) return;
     await client.request(`rooms/${room.id}/meta`, 'PUT', { owner: room.owner, state: room.state, peer: room.peer || '', expiresAt: room.expiresAt });
   }
   async function endRoomLiveActivity(room, { clearUpdate = true } = {}) {
@@ -207,7 +222,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   // The app's direct way on the same network (phone-direct.mjs): the same sealed request, answered by respond() below
   // with every check, and the reply sealed back in the HTTP answer instead of written to Firebase. Only an approved
   // connection, and only reading, acting and checking in. Null: not answered here, so the app asks through Firebase.
-  const directRoom = id => { const room = rooms.get(id); return Boolean(enabled && room && room.state === 'active' && room.key && !room.handoverFrom && !room.meetingFor && now() < room.expiresAt); };
+  const directRoom = id => { const room = rooms.get(id); return Boolean(enabled && room && !room.local && room.state === 'active' && room.key && !room.handoverFrom && !room.meetingFor && now() < room.expiresAt); };
   async function answerDirect(id, box) {
     if (!directRoom(id)) return null;
     const room = rooms.get(id);
@@ -240,7 +255,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     if (Math.abs(now() - request.at) > 30_000) {
       // Too old to run. A connected phone is told so instead of waiting for a reply that won't come.
       if (room.state !== 'active' || (!viaDirect && room.peer !== uid) || request.quiet === true) return null;
-      return request.kind === 'session' ? { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(directInfo() ? { direct: directInfo() } : {}) }
+      return request.kind === 'session' ? { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(!room.local && directInfo() ? { direct: directInfo() } : {}), ...(room.local ? { changes: { ...changes } } : {}) }
         : { id: request.id, status: 408, body: { error: TOO_LATE } };
     }
     // Firebase carries at most 90 requests a minute from a connection. The direct way costs Firebase nothing and answers
@@ -294,9 +309,10 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         // The app's Face ID key comes with the request you allow, so a change it signs later is from what you allowed.
         room.signKey = validSignKey(request.signKey) ? request.signKey : null;
         for (const other of [...rooms.values()]) {
-          if (other.id !== room.id && other.state === 'pending' && (other.peer === room.peer || (room.deviceId && other.deviceId === room.deviceId))) await remove(other);
+          if (other.id !== room.id && other.state === 'pending' && ((room.peer && other.peer === room.peer) || (room.deviceId && other.deviceId === room.deviceId))) await remove(other);
         }
-        room.state = 'pending'; invite = null;
+        room.state = 'pending';
+        if (!room.local) invite = null;
         await metadata(room);
         reply = { id: request.id, state: 'pending', code: room.code };
       }
@@ -309,8 +325,9 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       }
       // Said on the way out, with nobody left to read a reply.
       if (request.quiet === true) return null;
-      // An approved app learns where it can reach this computer directly, inside this sealed reply.
-      reply = { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(room.state === 'active' && directInfo() ? { direct: directInfo() } : {}) };
+      // An approved app learns where it can reach this computer directly, inside this sealed reply. One connected only on
+      // Wi-Fi already does, and learns instead what changed, since nothing tells it otherwise.
+      reply = { id: request.id, state: room.state, code: room.code, expiresAt: room.expiresAt, ...(room.state === 'active' && !room.local && directInfo() ? { direct: directInfo() } : {}), ...(room.local && room.state === 'active' ? { changes: { ...changes } } : {}) };
     } else if (room.state !== 'active') reply = { id: request.id, status: 401, body: { error: 'Approve this phone on the computer first.' } };
     else if (request.kind === 'logout') { await remove(room); return null; }
     else if (request.kind === 'handover') {
@@ -373,18 +390,19 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
           if (!validated) reply = { id: request.id, status: 400, body: { error: 'Live Activity registration isn’t valid.' } };
           else if (!validated.enabled) {
             await endRoomLiveActivity(room);
-            room.liveActivity = null; room.liveActivityState = null; persist();
+            room.liveActivity = null; room.liveActivityState = null; room.liveActivityStartedAt = null; persist();
             reply = { id: request.id, status: 200, body: { liveActivity: { enabled: false, remote: false } } };
           } else {
             room.liveActivity = validated;
-            if (validated.updateGrant) room.liveActivityState = { ...(room.liveActivityState || {}), active: true };
+            // The card on the phone now has its update key here, so it can be changed and ended.
+            if (validated.updateGrant) { room.liveActivityState = { ...(room.liveActivityState || {}), active: true }; room.liveActivityStartedAt = null; }
             persist();
             reply = { id: request.id, status: 200, body: { liveActivity: { enabled: true, remote: Boolean(validated.pushToStartGrant || validated.updateGrant) } } };
           }
         }
       } else if (request.action === 'live-activity-unregister') {
         await endRoomLiveActivity(room);
-        room.liveActivity = null; room.liveActivityState = null; persist();
+        room.liveActivity = null; room.liveActivityState = null; room.liveActivityStartedAt = null; persist();
         reply = { id: request.id, status: 200, body: { liveActivity: { enabled: false, remote: false } } };
       } else {
         let key = null; try { key = push ? push.publicKey() : nativePush?.senderKey() || null; } catch { /* Reported below. */ }
@@ -420,7 +438,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
       persist();
     } else reply = { id: request.id, status: 400, body: { error: 'Unknown phone request.' } };
     // Removal or expiry while the local handler was running cannot restore the device or publish another reply.
-    if (!enabled || !rooms.has(room.id) || now() >= room.expiresAt) return null;
+    if (!live(room) || !rooms.has(room.id) || now() >= room.expiresAt) return null;
     entry.reply = reply;
     // An action's reply is kept a little longer than its ID, for a page that paused while it was on its way.
     if (request.kind !== 'session' && request.method !== 'GET') {
@@ -436,7 +454,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     }
     return reply;
   }
-  const countedRooms = () => [...rooms.values()].filter(room => !room.handoverFrom && !room.meetingFor);
+  const countedRooms = () => [...rooms.values()].filter(room => !room.handoverFrom && !room.meetingFor && !room.local);
   async function evictStaleIfNeeded(preferredName = null) {
     for (const room of [...rooms.values()]) if (now() >= room.expiresAt) await remove(room);
     if (countedRooms().length < 5) return;
@@ -467,7 +485,8 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     enabled = false; generation++; invite = null;
     persist();
     await direct.stop();
-    const cleanup = Promise.allSettled([...rooms.values()].map(room => remove(room, { persistStore: false })));
+    // Wi-Fi-only connections belong to Same Wi-Fi access, which has its own switch.
+    const cleanup = Promise.allSettled([...rooms.values()].filter(room => !room.local).map(room => remove(room, { persistStore: false })));
     let timeout;
     // Local authorization ends immediately, even without internet. Do not hold application shutdown open for
     // cloud cleanup; any remaining owner-index entries are retried on the next enable.
@@ -516,7 +535,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     if (!enabled) fail('Enable remote access first.', 409);
     if (input.action === 'invite') return newInvite();
     const room = rooms.get(input.id);
-    if (!room || room.meetingFor || now() >= room.expiresAt) fail('This remote phone request expired or was removed.', 404);
+    if (!room || room.meetingFor || room.local || now() >= room.expiresAt) fail('This remote phone request expired or was removed.', 404);
     if (['deny', 'revoke'].includes(input.action)) { await remove(room); return status(); }
     if (input.action !== 'allow' || room.state !== 'pending') fail('Choose a pending phone or remove a connected one.');
     for (const other of [...rooms.values()]) {
@@ -546,7 +565,8 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
           code: typeof entry.code === 'string' ? entry.code : '',
           state: 'active', expiresAt: entry.expiresAt, lastSeenAt: entry.lastSeenAt || null,
           approvedAt: entry.approvedAt || null, deviceId: entry.deviceId || null,
-          push: pushSubscription(entry.push), nativePush: nativePush ? nativePush.validateSubscription(entry.nativePush) : null, liveActivity: nativePush ? nativePush.validateLiveActivity(entry.liveActivity) : null, signKey: validSignKey(entry.signKey) ? entry.signKey : null, activeNow: false, requests: 0,
+          push: pushSubscription(entry.push), nativePush: nativePush ? nativePush.validateSubscription(entry.nativePush) : null, liveActivity: nativePush ? nativePush.validateLiveActivity(entry.liveActivity) : null,
+          liveActivityStartedAt: Number.isFinite(entry.liveActivityStartedAt) ? entry.liveActivityStartedAt : null, signKey: validSignKey(entry.signKey) ? entry.signKey : null, activeNow: false, requests: 0,
           seen: new Map((Array.isArray(entry.seen) ? entry.seen : []).filter(row => Array.isArray(row) && /^[a-f0-9]{32}$/.test(row[0]) && Number.isFinite(row[1]) && row[1] > now()).slice(0, SEEN_LIMIT)
             .map(([id, expiresAt]) => [id, { expiresAt, reply: null, restarted: true }])),
         });
@@ -579,7 +599,8 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   let eventTimer = null;
   let projectsChanged = false;
   function notify(kind = 'update') {
-    if (kind === 'projects') projectsChanged = true;
+    if (kind === 'projects') { projectsChanged = true; changes.projects++; }
+    changes.update++;
     if (!enabled || eventTimer) return;
     // One small invalidation every two seconds; the visible phone asks for a delta. Full transcripts and individual token
     // events never go into Firebase. A hidden page closes its listener and stops requesting updates.
@@ -595,7 +616,7 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     }, 2000); eventTimer.unref();
   }
   async function deliver(room, plan) {
-    if (!enabled || !rooms.has(room.id) || now() >= room.expiresAt) return false;
+    if (!live(room) || !rooms.has(room.id) || now() >= room.expiresAt) return false;
     let sent = false;
     if (push && room.push) {
       const subscription = room.push, result = await push.send(subscription, plan.message, { urgency: plan.urgency, ttl: plan.ttl });
@@ -629,16 +650,20 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
   // One alert, chosen by alertPush, to each approved phone that turned notifications on and isn't looking at Codeshi
   // right now: an open page already shows it and plays its sound. A phone that unsubscribed is forgotten.
   async function alert(plan) {
-    if (!enabled || (!push && !nativePush) || !plan?.message) return 0;
-    const targets = [...rooms.values()].filter(room => room.state === 'active' && ((push && room.push) || (nativePush && room.nativePush)) && now() < room.expiresAt);
+    if ((!push && !nativePush) || !plan?.message) return 0;
+    const targets = [...rooms.values()].filter(room => live(room) && room.state === 'active' && ((push && room.push) || (nativePush && room.nativePush)) && now() < room.expiresAt);
     for (const room of targets) if (isActiveNow(room)) hold(room, plan);
     const results = await Promise.all(targets.filter(room => !isActiveNow(room)).map(room => deliver(room, plan)));
     return results.filter(Boolean).length;
   }
   // Remote iOS Live Activity updates (#23, #207): counts only, monotonic timestamps, and push-to-start when idle.
+  // One card per phone. A card is started by push only when the app can't show its own: not while the app is open or
+  // just left (its own card's update key may still be on its way), and not while a card started by push earlier may
+  // still be on the lock screen without its update key, since that one can't be changed or ended from here. The app
+  // sends that key when it next opens; iOS ends a card on its own after LIVE_ACTIVITY_MAX.
   async function syncLiveActivityForRoom(room, working, needs) {
     const la = room.liveActivity;
-    if (!enabled || !nativePush || !la?.enabled || !la?.endpoint || !rooms.has(room.id) || now() >= room.expiresAt) return false;
+    if (!live(room) || !nativePush || !la?.enabled || !la?.endpoint || !rooms.has(room.id) || now() >= room.expiresAt) return false;
     const state = (room.liveActivityState ||= { active: Boolean(la.updateGrant), working: 0, needs: 0, lastTimestamp: 0, sentAt: 0 });
     const shouldBeActive = working > 0 || needs > 0;
     const nowMs = now();
@@ -671,11 +696,14 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
         return false;
       }
     }
-    if (la.pushToStartGrant && !state.active) {
+    const appShowsIt = isActiveNow(room) || Boolean(room.leftAt && nowMs - room.leftAt < LIVE_ACTIVITY_HANDOVER);
+    const unconfirmed = Boolean(room.liveActivityStartedAt && nowMs - room.liveActivityStartedAt < LIVE_ACTIVITY_MAX);
+    if (la.pushToStartGrant && !state.active && !appShowsIt && !unconfirmed) {
       const grant = la.pushToStartGrant;
       const result = await nativePush.sendLiveActivity(la.endpoint, grant, { event: 'start', working, needs, timestamp: ts, staleDate: ts + 300 });
       if (result === 'sent') {
         state.active = true; state.working = working; state.needs = needs; state.lastTimestamp = ts; state.sentAt = nowMs;
+        room.liveActivityStartedAt = nowMs; persist();
         return true;
       }
       if (result === 'gone' && la.pushToStartGrant === grant) { la.pushToStartGrant = null; persist(); }
@@ -686,10 +714,75 @@ export function createRemotePhoneAccess({ config, storeFile, handle, local, clie
     if (!enabled || !nativePush || !summary) return 0;
     const working = Math.max(0, Math.min(999, Math.floor(Number(summary.working) || 0)));
     const needs = Math.max(0, Math.min(999, Math.floor(Number(summary.needs) || 0)));
-    const targets = [...rooms.values()].filter(room => room.state === 'active' && room.liveActivity?.enabled && room.liveActivity?.endpoint && now() < room.expiresAt);
-    const results = await Promise.all(targets.map(room => syncLiveActivityForRoom(room, working, needs)));
+    const targets = [...rooms.values()].filter(room => live(room) && room.state === 'active' && room.liveActivity?.enabled && room.liveActivity?.endpoint && now() < room.expiresAt);
+    // A phone paired more than once, such as on Same Wi-Fi and Away from home, still gets one card: the newest pairing's.
+    const newest = new Map();
+    for (const room of targets) {
+      const phone = room.deviceId || room.id, other = newest.get(phone);
+      if (!other || (room.approvedAt || 0) > (other.approvedAt || 0)) newest.set(phone, room);
+    }
+    const results = await Promise.all([...newest.values()].map(room => syncLiveActivityForRoom(room, working, needs)));
     return results.filter(Boolean).length;
   }
+  // The Codeshi app connected only on Wi-Fi (Remote access → Same Wi-Fi), with no Firebase and no internet. The app scans
+  // the Same Wi-Fi QR code and seals its pairing request with that code's one-use secret. It brings a fresh ECDH key, so
+  // the connection's own secret comes back sealed for this app alone, then it waits for you to allow it here, as on Away
+  // from home. Every request after that is answered by respond() above: the same allowlist, Face ID signatures, request
+  // IDs, terminals and notifications. phone-access.mjs carries the sealed boxes on its own listener, on this network only.
+  const localRooms = () => [...rooms.values()].filter(room => room.local);
+  const localRoom = id => { const room = rooms.get(id); return room?.local && now() < room.expiresAt ? room : null; };
+  async function localPair(inviteSecret, box) {
+    let request;
+    try { request = await open(await roomKey(inviteSecret), LOCAL_PAIR, 'request', box); } catch { return null; }
+    if (request?.kind !== 'pair' || typeof request.id !== 'string' || !/^[a-f0-9]{32}$/.test(request.id) || !Number.isFinite(request.at) || Math.abs(now() - request.at) > 30_000 || !/^[0-9]{6}$/.test(request.code || '')) return null;
+    for (const room of localRooms()) if (now() >= room.expiresAt) await remove(room, { persistStore: false });
+    if (localRooms().length >= 5) {
+      const stale = localRooms().find(room => room.state === 'pending') || localRooms().filter(room => !isActiveNow(room)).sort((a, b) => (a.lastSeenAt || 0) - (b.lastSeenAt || 0))[0];
+      if (!stale) fail('Remove a phone on the computer before pairing another.', 409);
+      await remove(stale, { persistStore: false });
+    }
+    let mine, shared;
+    try { mine = await handoverKeys(); shared = await handoverShared(mine.privateKey, request.pub, `${LOCAL_PAIR}:${request.id}`); } catch { return null; }
+    const id = token(), secret = token();
+    const room = { id, secret, key: await roomKey(secret), local: true, owner: null, state: 'waiting', peer: '', expiresAt: now() + FIVE_MINUTES, seen: new Map(), requests: 0 };
+    rooms.set(id, room);
+    const reply = await respond(room, request, { direct: true });
+    if (reply?.state !== 'pending') { await remove(room, { persistStore: false }); return null; }
+    room.timer = setTimeout(() => { if (room.state !== 'active') remove(room, { persistStore: false }); }, FIVE_MINUTES); room.timer.unref?.();
+    return { id: request.id, pub: mine.pub, box: await seal(shared, LOCAL_PAIR, 'handover', { room: id, secret, state: reply.state, code: room.code }) };
+  }
+  async function localAnswer(id, box) {
+    const room = localRoom(id);
+    if (!room) return null;
+    let request;
+    try { request = await open(room.key, room.id, 'request', box); } catch { return null; }
+    if (!LOCAL_KINDS.has(request?.kind)) return null;
+    const reply = await respond(room, request, { direct: true });
+    if (!reply || !localRoom(id)) return null;
+    return seal(room.key, room.id, 'direct', { ...reply, at: now() });
+  }
+  async function localManage(input) {
+    const room = localRoom(input.id);
+    if (!room) fail('This phone request expired or was removed.', 404);
+    if (['deny', 'revoke'].includes(input.action)) { await remove(room, { persistStore: false }); return; }
+    if (input.action !== 'allow' || room.state !== 'pending') fail('Choose a pending phone or remove a connected one.');
+    // The same app paired another way stops there, so it gets one set of notifications and one Live Activity.
+    for (const other of [...rooms.values()]) {
+      if (other.id === room.id || other.handoverFrom || other.meetingFor) continue;
+      if (room.deviceId && other.deviceId === room.deviceId) await remove(other, { persistStore: false });
+    }
+    room.state = 'active'; room.approvedAt = now(); room.expiresAt = now() + LOCAL_SESSION; room.lastSeenAt = now(); room.activeNow = true;
+    clearTimeout(room.timer); room.timer = setTimeout(() => remove(room, { persistStore: false }), LOCAL_SESSION); room.timer.unref?.();
+    persist();
+  }
+  async function localClear() { await Promise.allSettled(localRooms().map(room => remove(room, { persistStore: false }))); }
+  const wifi = {
+    pair: localPair, answer: localAnswer, manage: localManage, clear: localClear,
+    known: id => Boolean(localRoom(id)?.state === 'active'),
+    has: id => Boolean(localRoom(id)),
+    devices: () => localRooms().filter(room => room.state !== 'waiting' && now() < room.expiresAt).map(room => ({ ...describe(room), app: true })),
+  };
+
   const manage = input => { const next = transition.then(() => action(input)); transition = next.catch(() => {}); return next; };
-  return { status, manage, notify, alert, syncLiveActivity, close: async () => { clearTimeout(eventTimer); const next = transition.then(() => shutdown()); transition = next.catch(() => {}); await next; } };
+  return { status, manage, notify, alert, syncLiveActivity, local: wifi, close: async () => { clearTimeout(eventTimer); const next = transition.then(() => shutdown()); transition = next.catch(() => {}); await next; } };
 }

@@ -314,7 +314,7 @@
     if (card.agent) return { provider, text: [AGENT[provider] || provider, card.agent.model ? modelLabel(provider, card.agent.model) : ''].filter(Boolean).join(' · ') };
     if (card.auto) return { provider: 'auto', text: modeName(card), smart: true };
     // In Flow a card with no agent runs on Auto when it runs (#132), so it says so rather than asking for one.
-    if (inFlow() && !card.draft) return { provider: 'auto', text: 'Flow picks', smart: true, title: 'No agent chosen: Flow picks one when this card runs. Choose one to keep it.' };
+    if (inFlow() && !card.draft) return { provider: 'auto', text: 'Auto picks', smart: true, title: 'No agent chosen: Auto picks one when this card runs. Choose one to keep it.' };
     return { provider: null, text: 'No agent yet' };
   }
   // ---- Watching the Plan run (#162 stage 5)
@@ -1833,7 +1833,7 @@
       const pick = onAuto(card) ? autoPick(card) : null;
       if (pick && !pick.error) icon.className = `agent-icon ${pick.provider}`;
       const agent = node('span', 'board-run-agent', card.agent ? AGENT[card.agent.provider] : pick ? (pick.error ? 'Auto' : pick.text) : 'No agent');
-      agent.title = card.agent ? `${AGENT[card.agent.provider]}, the agent you chose for this card. Flow keeps it.` : pick && !card.auto ? 'The card has no agent, so Flow picks one when it starts, from fresh usage. This is the pick now.' : pick ? 'Auto picks again when the card starts, from fresh usage. This is the pick now.' : '';
+      agent.title = card.agent ? `${AGENT[card.agent.provider]}, the agent you chose for this card.` : pick && !card.auto ? 'The card has no agent, so Auto picks one when it starts, from fresh usage. This is the pick now.' : pick ? 'Auto picks again when the card starts, from fresh usage. This is the pick now.' : '';
       const title = node('span', 'board-run-title', card.title); title.title = card.title;
       label.append(tick, title);
       // Who runs it, on its own line, so a long Auto pick never cuts the title short.
@@ -1850,7 +1850,7 @@
     const chosen = ready.filter(card => picked.has(card.id)), at = board.taskLimits?.maxConcurrent || 2;
     if (flow) parts.push(sharedPanel(() => paintRun()));
     parts.push(node('p', 'board-note', flow
-      ? `Only the ticked cards run, in Ready order, each after the cards it waits for pass their tests. Flow picks an agent for a card without one as it starts. Up to ${at} at once; each ${access.mode === 'read' ? 'only reads files' : how}. Nothing is pushed or published.`
+      ? `Only the ticked cards run, in Ready order, each after the cards it waits for pass their tests. Auto picks an agent for a card without one as it starts. Up to ${at} at once; each ${access.mode === 'read' ? 'only reads files' : how}. Nothing is pushed or published.`
       : `Each card runs as its own task with its agent, using this workspace’s access: ${how}. A card that waits for another starts after it, once that one’s tests pass, and is told what it did. Tasks at once in the task limits decides how many run together. Nothing is pushed or published.`));
     // The first ticked card that can't run, named, with why: its row says the same.
     const cardProblem = chosen.map(card => { const why = blocked(card); return why ? `“${card.title}” can’t run yet. ${why.startsWith('Waits for') ? `It ${why.replace('Waits', 'waits')}, which isn’t done. Tick that one too, or finish it first.` : why}` : ''; }).find(Boolean);
@@ -2022,7 +2022,7 @@
     const row = node('li', 'board-schedule'); row.dataset.state = item.missed ? 'missed' : item.paused ? 'paused' : item.waiting ? 'reset' : 'waiting';
     const head = node('div', 'board-schedule-head'), icon = node('i', `agent-icon ${item.agent?.provider || 'auto'}`); icon.setAttribute('aria-hidden', 'true');
     const flow = Boolean(item.flow), several = item.target.type === 'cards' && item.target.cards.length > 1;
-    const kind = flow ? (item.target.type === 'prompt' ? 'Flow · prompt' : `Flow · ${plural(item.target.cards.length, 'card')}`) : item.target.type === 'card' ? 'Card' : 'Prompt';
+    const kind = flow ? (item.target.type === 'prompt' ? 'Auto · prompt' : `Auto · ${plural(item.target.cards.length, 'card')}`) : item.target.type === 'card' ? 'Card' : 'Prompt';
     head.append(icon, node('span', 'board-schedule-title', item.title), node('span', 'board-schedule-kind', kind));
     row.append(head, node('p', 'board-schedule-when', `${describe(item.when)} · ${item.paused ? 'Paused' : item.nextAt ? `next ${when(item.nextAt)}` : 'nothing left to run'}`));
     // A Flow schedule names the cards it runs, and the limit each run shares.
@@ -2036,14 +2036,14 @@
     if (item.missed) row.append(node('p', 'board-status trouble', `The run for ${when(item.missed.dueAt)} didn’t start. ${item.missed.reason}`));
     else if (item.waiting) {
       if (item.waiting.provider) { const agent = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini' }[item.waiting.provider] || 'Its agent'; row.append(node('p', 'board-status', `The run for ${when(item.waiting.dueAt)} is waiting: ${agent} is at its usage limit${item.waiting.resetsAt ? ` until ${when(item.waiting.resetsAt)}` : ''}. It starts on ${agent} once there’s room${item.runLate ? '' : ', if that’s within ten minutes of its time'}.`)); }
-      else row.append(node('p', 'board-status', `The run for ${when(item.waiting.dueAt)} is waiting: ${item.waiting.reason ? `Flow found no agent for it yet. ${item.waiting.reason}` : `every agent Flow may use is at its usage limit${item.waiting.resetsAt ? ` until ${when(item.waiting.resetsAt)}` : ''}`}. It starts once one has room${item.runLate ? '' : ', if that’s within ten minutes of its time'}.`));
+      else row.append(node('p', 'board-status', `The run for ${when(item.waiting.dueAt)} is waiting: ${item.waiting.reason ? `Auto found no agent for it yet. ${item.waiting.reason}` : `every agent Auto may use is at its usage limit${item.waiting.resetsAt ? ` until ${when(item.waiting.resetsAt)}` : ''}`}. It starts once one has room${item.runLate ? '' : ', if that’s within ten minutes of its time'}.`));
     }
-    else if (item.pausedBy === 'flow') row.append(node('p', 'board-status', 'Paused when you left Flow. Resume it in Flow to run it again.'));
+    else if (item.pausedBy === 'flow') row.append(node('p', 'board-status', 'Paused when Auto was turned off. Turn Auto on in the model picker and resume it to run it again.'));
     else if (item.changed) row.append(node('p', 'board-status', several ? 'A card it runs changed or left the Plan, so it won’t run on its own. Run it now, or save the schedule again.' : 'The card changed after it was scheduled, so it won’t run on its own. Run it now, or save the schedule again.'));
     if (item.last) row.append(node('p', 'board-schedule-last', `Last run ${when(item.last.at)}${item.last.manual ? ', started by you' : ''}${item.last.status ? ` · ${LAST[item.last.status] || OUTCOME[item.last.status] || item.last.status}` : ''}`));
     const actions = node('div', 'board-schedule-actions');
     // A Flow schedule is run, changed and resumed by you only in Flow; outside it those say why instead.
-    const outside = flow && !inFlow() ? 'Turn Flow on to do this. A Flow schedule runs only with Flow’s say-so.' : '';
+    const outside = flow && !inFlow() ? 'Turn Auto on in the model picker to do this. An Auto schedule runs only while Auto is on.' : '';
     const guarded = (label, action, kind) => { const value = button(label, () => { if (outside) { refuse(outside); return; } action(); }, kind); blockedLook(value, outside); return value; };
     actions.append(guarded('Run now', () => act(`/api/board/schedules/${item.id}/run`, {}, () => { api.announce(`“${item.title}” is running as ${several ? 'tasks' : 'a task'}.`); if (item.target.type !== 'prompt') followRun(item.target.type === 'cards' ? item.target.cards.map(one => one.cardId) : [item.target.cardId]); }), item.missed ? 'primary-button' : 'secondary-button'));
     if (item.missed) actions.append(button('Dismiss', () => act(`/api/board/schedules/${item.id}/dismiss`)));
@@ -2061,7 +2061,7 @@
   }
   function schedulesPanel() {
     const parts = [node('p', 'board-note', inFlow()
-      ? 'Run cards or a prompt at a set time, once or on repeat. Made in Flow, a schedule lets Flow pick agents at its time, within a limit saved with it. Schedules run while Codeshi is open and the computer is awake; while one is waiting, closing the window leaves Codeshi in the menu bar.'
+      ? 'Run cards or a prompt at a set time, once or on repeat. Made with Auto, a schedule lets Auto pick agents at its time, within a limit saved with it. Schedules run while Codeshi is open and the computer is awake; while one is waiting, closing the window leaves Codeshi in the menu bar.'
       : 'Run a card or a prompt at a set time, once or on repeat, with its agent and this workspace’s access saved with it. Schedules run while Codeshi is open and the computer is awake; while one is waiting, closing the window leaves Codeshi in the menu bar.')];
     if (schedules().length) { const list = node('ul', 'board-schedules'); list.append(...schedules().map(item => scheduleRow(item, 'schedules'))); parts.push(list); }
     else parts.push(node('p', 'board-note', inFlow() ? 'Nothing is scheduled. Tick cards in Run Ready and choose Schedule…, or schedule a prompt.' : 'Nothing is scheduled. Open a Ready card and choose Schedule…, or schedule a prompt.'));
@@ -2121,7 +2121,7 @@
     const flowSays = ({ wrong, none }) => wrong || (none ? 'Fill in at least one box. No one may be watching, so each run needs a limit.' : 'Counted across everything in each run. When it runs out, working cards stop and the rest don’t start.');
     if (flow) parts.push(sharedPanel(() => paintSave(), { get: () => plan.shared, set: value => { plan.shared = value; }, says: flowSays, title: 'A limit for each run' }));
     parts.push(node('p', 'board-note', flow
-      ? `Each run is Flow’s, with this workspace’s access as it is now: ${how(board.access)}. ${list ? `If a card is edited or leaves the Plan, that time waits for you instead of running.` : ''} Leaving Flow pauses it until you resume it in Flow. Agents are told not to push, deploy or publish anything.`
+      ? `Each run is Auto’s, with this workspace’s access as it is now: ${how(board.access)}. ${list ? `If a card is edited or leaves the Plan, that time waits for you instead of running.` : ''} Turning Auto off pauses it until you turn it on and resume it. Agents are told not to push, deploy or publish anything.`
       : `It runs as its own task with this workspace’s access as it is now: ${how(board.access)}. Changing the workspace later doesn’t change it; saving the schedule again does.${card ? ' If the card is edited, it waits for you instead of running.' : ''} The agent is told not to push, deploy or publish anything.`));
     const save = button(plan.id ? 'Save schedule' : 'Schedule', saveSchedule, 'primary-button board-schedule-save');
     const problem = () => { if (!flow) return ''; const read = readShared(plan.shared); return read.wrong || (read.none ? 'Give each run a limit first.' : ''); };
@@ -2982,7 +2982,7 @@
         const row = node('li'), face = node('button', 'board-outline-card'), state = stateOf(card); face.type = 'button';
         face.dataset.card = card.id; face.dataset.column = card.column; face.setAttribute('aria-pressed', String(selected === card.id));
         const after = (card.dependsOn || []).map(cardBy).filter(Boolean).map(other => `“${other.title}”`);
-        const agent = card.taskState?.provider ? AGENT[card.taskState.provider] : card.agent ? AGENT[card.agent.provider] : card.auto ? modeName(card) : inFlow() && !card.draft ? 'Flow picks' : 'No agent yet';
+        const agent = card.taskState?.provider ? AGENT[card.taskState.provider] : card.agent ? AGENT[card.agent.provider] : card.auto ? modeName(card) : inFlow() && !card.draft ? 'Auto picks' : 'No agent yet';
         const copyCount = card.taskState?.hasWorktree && Number.isInteger(card.taskState.copyFiles) ? card.taskState.copyFiles : null, fileCount = copyCount ?? card.result?.files;
         const doneFiles = ['review', 'done'].includes(card.column) && card.result && fileCount != null ? (() => { const count = fileCount; return card.result.status === 'integrated' ? (count ? `${plural(count, 'file')} merged` : 'Nothing merged') : (count ? `${plural(count, 'file')} changed` : 'No changes'); })() : '';
         face.append(node('span', 'board-outline-title', card.title), node('span', 'board-outline-meta', [card.draft ? draftWord(card) : COLUMNS.find(([id]) => id === card.column)[1], card.role !== 'builder' ? ROLE[card.role] : '', agent, card.closed && !board?.closed ? 'Closed to agents' : '', card.taskState?.notIndependent ? 'Not independent' : '', state && !card.draft ? state.text : !card.draft && needsSubtasks(card) ? 'Needs subtasks' : '', doneFiles, ...(liveOf(card) ? [] : runEvents(card)?.words || []), after.length ? `after ${listed(after)}` : ''].filter(Boolean).join(' · ')));
@@ -3625,9 +3625,10 @@
     // This runs on every update from the chat, so it writes only what changed: writing the same words again would lay
     // the top bar out and paint it again each time, all through a long run.
     if (button.dataset.state !== state) button.dataset.state = state;
-    if (button.title !== long) { button.title = long; button.setAttribute('aria-label', long); }
+    const label = showing ? t('Exit Plan: return to chat and panels') : long;
+    if (button.title !== label) { button.title = label; button.setAttribute('aria-label', label); }
     const badge = $('open-plan-state');
-    if (badge) { if (badge.textContent !== short) badge.textContent = short; if (badge.hidden !== !short) badge.hidden = !short; }
+    if (badge) { const text = showing ? '' : short; if (badge.textContent !== text) badge.textContent = text; if (badge.hidden !== !text) badge.hidden = !text; }
   }
 
   // What to do once the Plan shows: a new card written from a prefill, or a Plan thread (the Plan chat or a card's task).
@@ -3719,7 +3720,7 @@
     if (onPlanThread() || isPlanTaskId(api.getState().taskId)) api.setTask(back && !isPlanTaskId(back) ? back : null).catch(error => api.showNotice(error.message));
     window.relayTaskThreads?.refresh?.();
   }
-  // Esc lets go of a chosen arrow, then closes the card beside the board. It never leaves the Plan: the view switch does.
+  // Esc lets go of a chosen arrow, then closes the card beside the board. It never leaves the Plan: Exit Plan does.
   const onEscape = event => {
     if (!showing || event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
     if (document.querySelector('dialog[open]') || !$('board-export-menu')?.hidden || [...document.querySelectorAll('.approval-scope-menu')].some(menu => !menu.hidden)) return;
@@ -3835,5 +3836,5 @@
   // open({ title, notes }) opens the Plan with a new card written from them, as Write it yourself does.
   // close() goes back to Normal, or to Flow when routing was on. showChat() opens the chat beside the Plan.
   // openRun() opens the Plan in Run (#191), as the line in Normal and Flow does; openTask(id) opens a card's task there.
-  window.relayBoard = { open, openTask: openThread, openRun: openRunView, mode: () => mode, show, hide, canLeave, showChat, asking, openChat: () => openChat({ focus: true }), chatTaskId: () => planChatId(), onPlanChat: () => showing && onPlanChat(), close: () => showing ? window.relayFlow?.setView?.(window.relayFlow.isRouted?.() ? 'flow' : 'normal') !== false : true, isOpen: () => showing, reload: load, drafts: () => cards().filter(card => card.draft) };
+  window.relayBoard = { open, openTask: openThread, openRun: openRunView, mode: () => mode, show, hide, canLeave, showChat, asking, openChat: () => openChat({ focus: true }), chatTaskId: () => planChatId(), onPlanChat: () => showing && onPlanChat(), close: () => showing ? window.relayFlow?.setView?.('normal') !== false : true, isOpen: () => showing, reload: load, drafts: () => cards().filter(card => card.draft) };
 })();

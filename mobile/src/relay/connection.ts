@@ -8,8 +8,7 @@ import { AppState, Platform } from 'react-native';
 import { createDemo } from '@/demo/server';
 import remoteSettings from '../../../remote/firebase-public.json';
 import {
-  changeMessage, FirebasePhoneClient, firebaseConfig, handoverKeys, handoverMeeting, handoverShared, normalizeHandoverCode, open, REMOTE_BUSY,
-  roomKey, seal, token,
+  changeMessage, FirebasePhoneClient, firebaseConfig, handoverKeys, handoverShared, open, roomKey, seal, token,
 } from '../../../public/phone-firebase.mjs';
 import { conversationRoute, decodeConversation, TRANSFER_ENCODING } from '../../../public/phone-transfer.mjs';
 
@@ -18,9 +17,11 @@ export type Phase = 'loading' | 'unpaired' | 'connecting' | 'approve' | 'active'
 // faceId: this app paired with a Face ID key, so it can merge, commit, undo and change settings (#207).
 // demo: the app shows sample workspaces from src/demo instead of a computer, and nothing goes through the relay.
 // direct: requests go straight to the computer on this network instead of through Firebase (src/phone-direct.mjs).
-export type RelayState = { phase: Phase; code: string; message: string; online: boolean; known: boolean; faceId: boolean; demo: boolean; direct: boolean };
+// wifiOnly: paired with the Same Wi-Fi QR code, so it works only on that network and never uses Firebase.
+export type RelayState = { phase: Phase; code: string; message: string; online: boolean; known: boolean; faceId: boolean; demo: boolean; direct: boolean; wifiOnly: boolean };
 export type RelayEvent = 'update' | 'projects' | 'ready' | 'error';
-type Session = { room: string; secret: string };
+// local: for a connection made with the Same Wi-Fi QR code, where Codeshi listens on this network (http://address:port).
+type Session = { room: string; secret: string; local?: string };
 type Reply = { id?: string; status?: number; body?: any; state?: string; code?: string; transfer?: { encoding: string; base: string }; [key: string]: any };
 type Entry = { id: string; resolve(value: Reply): void; reject(error: unknown): void; resend(): void; pause(): void; resume(): void };
 export type RequestPriority = 'urgent' | 'screen' | 'background';
@@ -72,7 +73,7 @@ function postDirect(url: string, body: string, answerMs: number, totalMs: number
     xhr.onreadystatechange = () => {
       if (xhr.readyState >= 2 && xhr.status) reached = true;
       if (xhr.readyState !== 4) return;
-      if (xhr.status !== 200) { end(new Error(`No direct answer (${xhr.status}).`)); return; }
+      if (xhr.status !== 200) { end(Object.assign(new Error(`No direct answer (${xhr.status}).`), { status: xhr.status })); return; }
       try { end(null, JSON.parse(xhr.responseText)); } catch { end(new Error('The direct answer couldn’t be read.')); }
     };
     xhr.onerror = () => end(new Error('No answer on this network.'));
@@ -82,8 +83,14 @@ function postDirect(url: string, body: string, answerMs: number, totalMs: number
   });
 }
 export const UNREACHABLE = 'Can’t reach your computer. Check that it’s awake, online and running Codeshi.';
-const EXPIRED = 'This connection expired or was removed. On your computer, choose Remote access → Away from home and scan the new QR code.';
-const CODE_FAILED = 'That code didn’t work. A code works once, for 5 minutes. Choose Move to another browser again for a new one.';
+const EXPIRED = 'This connection expired or was removed. On your computer, open Remote access and scan a new QR code.';
+const NOT_A_CODE = 'That isn’t a Codeshi QR code. On your computer, open Remote access and scan the QR code under Same Wi-Fi or Away from home.';
+// A connection made with the Same Wi-Fi QR code works only on that network, while Same Wi-Fi access is on.
+const LOCAL_UNREACHABLE = 'Can’t reach Codeshi on this Wi-Fi. Check that this phone is on the same network as your computer and that Same Wi-Fi access is still on.';
+const LOCAL_USED = 'That QR code expired or was already used. On your computer, choose Show QR code under Same Wi-Fi and scan the new one.';
+// How often a connection on Wi-Fi only checks in for changes while the app is open; nothing else tells it.
+const LOCAL_POLL_MS = 2500, LOCAL_PAIR = 'local-pair';
+const NO_COMPUTER_KEY = 'Codeshi on your computer has no Face ID key for this app, so do this on the computer for now. To use Face ID here, check that this phone has a passcode and Codeshi on your computer is up to date, then in this app go to Settings, disconnect, and pair again.';
 
 const config = firebaseConfig(remoteSettings);
 const KEYS = { session: `codeshi.session.${config.projectId}`, auth: `codeshi.auth.${config.projectId}`, device: `codeshi.device.${config.projectId}`, faceId: `codeshi.faceid.${config.projectId}`, faceIdOn: `codeshi.faceid-on.${config.projectId}` };
@@ -133,18 +140,30 @@ export function rawSignature(signature: Uint8Array) {
   const r = part(), s = part(), out = new Uint8Array(64); out.set(r, 0); out.set(s, 32); return out;
 }
 
-// What the QR code, the link from Move to another browser or its typed code carry.
-export function parseConnection(text: string): { session?: Session; code?: string } | null {
-  const link = String(text || '').match(/#remote=([a-f0-9]{64})\.([a-f0-9]{64})(?![a-f0-9])/);
+// What the QR code carries: Away from home's connection link, or Same Wi-Fi's one-use pairing link to this network.
+export function parseConnection(text: string): { session?: Session; local?: { base: string; secret: string } } | null {
+  const value = String(text || '').trim();
+  const link = value.match(/#remote=([a-f0-9]{64})\.([a-f0-9]{64})(?![a-f0-9])/);
   if (link) return { session: { room: link[1], secret: link[2] } };
-  const code = normalizeHandoverCode(text);
-  return code ? { code } : null;
+  const wifi = value.match(/^http:\/\/((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})\/?#pair=([a-f0-9]{64})$/);
+  const port = Number(wifi?.[2]);
+  if (wifi && PRIVATE_V4.test(wifi[1]) && port > 0 && port < 65536) return { local: { base: `http://${wifi[1]}:${port}`, secret: wifi[3] } };
+  return null;
 }
+// A pairing request on this network, with whatever the computer answered, readable or not.
+async function postLocal(url: string, body: string, ms = 10000): Promise<{ status: number; body: any }> {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), ms);
+  try {
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: stop.signal, cache: 'no-store' } as RequestInit);
+    return { status: response.status, body: await response.json().catch(() => null) };
+  } finally { clearTimeout(timer); }
+}
+const sixDigits = () => String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
 
 const deviceName = () => `Codeshi app · ${Platform.OS === 'ios' ? (Platform.isPad ? 'iPad' : 'iPhone') : Platform.OS === 'android' ? 'Android' : 'phone'}`;
 
 class Relay {
-  state: RelayState = { phase: 'loading', code: '', message: '', online: true, known: false, faceId: false, demo: false, direct: false };
+  state: RelayState = { phase: 'loading', code: '', message: '', online: true, known: false, faceId: false, demo: false, direct: false, wifiOnly: false };
   private demo: ReturnType<typeof createDemo> | null = null;
   private listeners = new Set<(state: RelayState) => void>();
   private events = new Set<(type: RelayEvent) => void>();
@@ -175,6 +194,12 @@ class Relay {
   private via: string | null = null;
   private quietUntil = 0;
   private probing: Promise<void> | null = null;
+  // A connection on Wi-Fi only (the Same Wi-Fi QR code): where Codeshi listens, the check-in timer, and the change
+  // counts the computer last gave, so a new one means something to refresh.
+  private localBase: string | null = null;
+  private polling: ReturnType<typeof setInterval> | null = null;
+  private checking = false;
+  private changes: { update: number; projects: number } | null = null;
 
   constructor() {
     AppState.addEventListener('change', next => {
@@ -182,6 +207,11 @@ class Relay {
       if (hidden === this.hidden) return;
       this.hidden = hidden;
       if (!hidden && this.state.phase === 'connecting' && this.saved) { this.reconnect(this.saved); return; }
+      if (this.localBase) {
+        if (hidden) { this.stopPolling(); if (this.state.phase === 'active') this.tell({ kind: 'session', active: false }); }
+        else { this.startPolling(); this.emit('ready'); }
+        return;
+      }
       if (!this.client) return;
       if (hidden) {
         this.awaiting?.pause(); this.stopWatching?.(); this.stopWatching = null;
@@ -223,8 +253,8 @@ class Relay {
     this.stopWatching?.(); this.stopWatching = null; this.canWatch = false; this.room = null; this.key = null;
     this.awaiting?.reject(new RelayError(message, 401)); this.awaiting = null; this.conversation = null;
     for (const job of this.jobs.splice(0)) job.reject(new RelayError(message, 401));
-    this.reads.clear(); this.route = null; this.via = null;
-    this.set({ phase: 'unpaired', code: '', message, known: false, faceId: false });
+    this.reads.clear(); this.route = null; this.via = null; this.localBase = null; this.changes = null; this.stopPolling();
+    this.set({ phase: 'unpaired', code: '', message, known: false, faceId: false, direct: false, wifiOnly: false });
   }
 
   async start() {
@@ -262,26 +292,58 @@ class Relay {
   private leaveDemo() {
     if (!this.demo) return;
     this.demo.stop(); this.demo = null;
-    this.set({ phase: 'unpaired', code: '', message: '', online: true, known: false, faceId: false, demo: false, direct: false });
+    this.set({ phase: 'unpaired', code: '', message: '', online: true, known: false, faceId: false, demo: false, direct: false, wifiOnly: false });
   }
 
-  // Whatever was scanned or pasted: the QR link, the link from Move to another browser, or its 8-character code.
+  // The QR code scanned on the computer: Away from home's or Same Wi-Fi's.
   async pair(text: string) {
     this.leaveDemo();
     const found = parseConnection(text);
-    if (!found) throw new RelayError('That isn’t a Codeshi QR code or code. On your computer, choose Remote access → Away from home.');
+    if (!found) throw new RelayError(NOT_A_CODE);
     this.set({ phase: 'connecting', message: '' });
     try {
-      if (found.session) await this.connect(found.session);
-      else await this.redeem(found.code!);
+      if (found.local) await this.pairLocal(found.local);
+      else await this.connect(found.session!);
     } catch (error: any) {
-      if (this.state.phase !== 'active') this.set({ phase: 'unpaired', message: error?.message || UNREACHABLE });
+      if (this.state.phase !== 'active') {
+        if (found.local) this.unpair(error?.message || LOCAL_UNREACHABLE);
+        else this.set({ phase: 'unpaired', message: error?.message || UNREACHABLE });
+      }
       throw error;
     }
   }
 
+  // Pairing with the Same Wi-Fi QR code, on this network only. The request is sealed with the code's one-use secret and
+  // brings a fresh key, so the connection's own secret comes back sealed for this app alone. Then, as on Away from home,
+  // this app shows a number, and you allow it on the computer when Codeshi shows the same one.
+  private async pairLocal({ base, secret }: { base: string; secret: string }) {
+    const code = sixDigits();
+    this.set({ phase: 'approve', code, message: '' });
+    const signKey = await makeFaceIdKey();
+    write(KEYS.faceIdOn, Boolean(signKey)); this.set({ faceId: Boolean(signKey) });
+    const mine = await handoverKeys();
+    const request = { kind: 'pair', id: token(16), at: Date.now(), pub: mine.pub, code, name: deviceName(), deviceId: this.deviceId(), ...(signKey ? { signKey } : {}) };
+    const body = JSON.stringify({ box: await seal(await roomKey(secret), LOCAL_PAIR, 'request', request) });
+    // The first time, iOS asks whether Codeshi may use the local network, and nothing gets through until you answer, so
+    // the request is tried again for a little while. The computer accepts it for 30 seconds after it was made.
+    let answer: { status: number; body: any } | null = null;
+    for (const began = Date.now(); !answer;) {
+      try { answer = await postLocal(`${base}/codeshi/pair`, body, 6000); }
+      catch { if (Date.now() - began > 20000) throw new RelayError(LOCAL_UNREACHABLE); await new Promise(resolve => setTimeout(resolve, 1500)); }
+    }
+    // Codeshi from before the app could pair on Same Wi-Fi answers as it does to a phone browser.
+    if (answer.status === 404 || answer.body?.error === 'Send from the paired Codeshi page.') throw new RelayError('Codeshi on your computer needs an update to connect on Same Wi-Fi. Update it, or use Away from home.');
+    if (answer.status !== 200 || !answer.body?.box) throw new RelayError(answer.status === 429 && answer.body?.error ? answer.body.error : LOCAL_USED);
+    let connection: any;
+    try { connection = await open(await handoverShared(mine.privateKey, answer.body.pub, `${LOCAL_PAIR}:${request.id}`), LOCAL_PAIR, 'handover', answer.body.box); }
+    catch { throw new RelayError('That answer wasn’t from Codeshi on your computer. Scan the QR code again.'); }
+    if (!/^[a-f0-9]{64}$/.test(connection?.room || '') || !/^[a-f0-9]{64}$/.test(connection?.secret || '')) throw new RelayError(LOCAL_USED);
+    await this.connect({ room: connection.room, secret: connection.secret, local: base });
+  }
+
   private async connect(session: Session) {
     if (!/^[a-f0-9]{64}$/.test(session.room || '')) throw new RelayError('Scan a new QR code on your computer.');
+    if (session.local) return this.connectLocal(session);
     this.room = session.room; this.key = await roomKey(session.secret);
     const client = this.useClient();
     const identity = await client.identity(), meta = await client.request(`rooms/${this.room}/meta`);
@@ -303,30 +365,58 @@ class Relay {
       else this.set({ phase: 'approve', code: result.code || '' });
     }
   }
-  // The typed code only opens a meeting point. The connection's own key arrives sealed with a fresh key exchange.
-  private async redeem(code: string) {
-    let target: Session;
-    try {
-      const meeting = await handoverMeeting(code);
-      this.room = meeting.room; this.key = await roomKey(meeting.secret);
-      const meta = await this.useClient().request(`rooms/${this.room}/meta`);
-      if (!meta || meta.state !== 'waiting' || meta.expiresAt <= Date.now()) throw new RelayError(CODE_FAILED);
-      const mine = await handoverKeys(), result = await this.request({ kind: 'meet', pub: mine.pub });
-      target = await open(await handoverShared(mine.privateKey, result.pub, this.room), this.room, 'handover', result.box);
-    } catch (error: any) {
-      this.stopWatching?.(); this.stopWatching = null; this.canWatch = false; this.room = null;
-      const reach = error?.message === REMOTE_BUSY || /^Can’t reach/.test(error?.message || '');
-      throw new RelayError(reach ? error.message : CODE_FAILED);
-    }
-    this.stopWatching?.(); this.stopWatching = null; this.canWatch = false;
-    await this.connect(target);
+  // A connection on Wi-Fi only: every request goes to Codeshi on this network, and the app checks in for changes.
+  private async connectLocal(session: Session) {
+    this.room = session.room; this.key = await roomKey(session.secret);
+    this.localBase = session.local!; this.via = null; this.route = null; this.changes = null;
+    this.saved = session; write(KEYS.session, session);
+    this.set({ wifiOnly: true });
+    const result = await this.request({ kind: 'session' }, undefined, { priority: 'urgent' });
+    this.checkedIn(result);
+    this.startPolling();
+  }
+  private startPolling() {
+    if (!this.localBase || this.hidden || this.polling) return;
+    this.polling = setInterval(() => this.checkIn(), LOCAL_POLL_MS);
+    this.checkIn();
+  }
+  private stopPolling() { if (this.polling) clearInterval(this.polling); this.polling = null; }
+  private async checkIn() {
+    if (!this.localBase || this.hidden || this.checking || !['approve', 'active'].includes(this.state.phase)) return;
+    this.checking = true;
+    try { this.checkedIn(await this.request({ kind: 'session' }, undefined, { priority: 'background' })); }
+    catch { /* localFailure() said what happened. */ }
+    finally { this.checking = false; }
+  }
+  // What a check-in on Wi-Fi says: approved, still waiting, and whether anything changed since the last one.
+  private checkedIn(result: Reply) {
+    if (!this.localBase) return;
+    if (result?.state === 'pending' && this.state.phase !== 'active') this.set({ phase: 'approve', code: result.code || this.state.code });
+    if (result?.state !== 'active') return;
+    const back = !this.state.online;
+    if (back) this.set({ online: true });
+    this.activate();
+    const next = result.changes && Number.isFinite(result.changes.update) ? { update: result.changes.update, projects: Number(result.changes.projects) || 0 } : null;
+    if (next && this.changes) {
+      if (next.projects !== this.changes.projects) this.emit('projects');
+      if (next.update !== this.changes.update || back) this.emit('update');
+    } else if (back) this.emit('update');
+    if (next) this.changes = next;
+  }
+  // Why a request on Wi-Fi only failed. A connection Codeshi no longer knows, after Same Wi-Fi access was turned off or
+  // you removed it, ends here too.
+  private localFailure(error: any) {
+    if (error?.status === 404) { this.unpair(EXPIRED); return new RelayError(EXPIRED, 401); }
+    if (error instanceof RelayError && error.status) return error;
+    if (this.state.phase === 'active' && this.state.online) { this.set({ online: false }); this.emit('error'); }
+    return new RelayError(LOCAL_UNREACHABLE);
   }
   private activate() {
     if (this.state.phase === 'active') return;
     this.set({ phase: 'active', code: '', message: '', online: true, known: true });
     this.emit('ready');
     // Just allowed on the computer: the first check-in says where the computer can be reached directly.
-    if (!this.route) this.request({ kind: 'session' }).then(result => this.learn(result?.direct), () => {});
+    if (!this.route && !this.localBase) this.request({ kind: 'session' }).then(result => this.learn(result?.direct), () => {});
   }
 
   // Firebase permits reading replies only after the computer has claimed this phone, so wait for its metadata.
@@ -386,7 +476,7 @@ class Relay {
   // Firebase uses one mailbox per phone, so requests queue by priority: urgent actions > active screen loads > background
   // agent/usage polls. On Direct Wi-Fi, independent non-conversation GETs run in parallel without blocking each other.
   private request(value: Record<string, unknown>, sign?: (request: Record<string, unknown>) => Promise<string>, { priority = 'screen', started, parallel = false }: { priority?: RequestPriority; started?: () => void; parallel?: boolean } = {}): Promise<Reply> {
-    if (parallel && this.via && !this.hidden && DIRECT_KINDS.has(String(value.kind)) && this.room && this.key && !sign) {
+    if (parallel && (this.via || this.localBase) && !this.hidden && DIRECT_KINDS.has(String(value.kind)) && this.room && this.key && !sign) {
       return this.deliverParallelDirect(value, priority, started);
     }
     return new Promise<Reply>((resolve, reject) => {
@@ -402,6 +492,11 @@ class Relay {
     this.directActive++;
     const via = this.via;
     try {
+      if (this.localBase && this.room && this.key) {
+        started?.();
+        try { return await this.direct(this.localBase, { ...value, id: token(16), at: Date.now() }); }
+        catch (error) { throw this.localFailure(error); }
+      }
       if (via && !this.hidden && this.room && this.key) {
         started?.();
         const request: Record<string, any> = { ...value, id: token(16), at: Date.now() };
@@ -435,6 +530,11 @@ class Relay {
   private async deliver(job: Job): Promise<Reply> {
     const request: Record<string, any> = { ...job.value, id: token(16), at: Date.now(), ...(this.hidden ? { hidden: true } : {}) };
     if (job.sign) request.proof = await job.sign(request);
+    // On Wi-Fi only there's no other way: what doesn't reach Codeshi here fails, and says why.
+    if (this.localBase) {
+      try { return await this.direct(this.localBase, request); }
+      catch (error) { throw this.localFailure(error); }
+    }
     if (DIRECT_KINDS.has(String(request.kind)) && this.room && this.key) {
       const via = this.via;
       if (via && !this.hidden) {
@@ -492,6 +592,7 @@ class Relay {
   }
   // Said once, without waiting for a reply or holding up the requests behind it.
   private tell(value: Record<string, unknown>) {
+    if (this.localBase) { this.direct(this.localBase, { ...value, id: token(16), at: Date.now(), quiet: true }).catch(() => {}); return; }
     this.put({ ...value, id: token(16), at: Date.now(), quiet: true }).catch(() => {});
   }
   private watch() {
@@ -533,7 +634,7 @@ class Relay {
       catch (error: any) { throw new RelayError(error?.message || 'That didn’t work in the demo.', error?.status); }
     }
     if (this.state.phase !== 'active') throw new RelayError('Connect to your computer first.');
-    if (confirm && !this.state.faceId) throw new RelayError('This app paired without Face ID, so do this on the computer. To use Face ID here, turn it on for this phone, then disconnect the app in Settings and pair it again.');
+    if (confirm && !this.state.faceId) throw new RelayError(NO_COMPUTER_KEY);
     const level: RequestPriority = priority ?? (method !== 'GET' ? 'urgent' : 'screen');
     if (method !== 'GET' || confirm) return this.exchange(method, path, body, confirm, undefined, level);
     const waiting = this.reads.get(path);
@@ -564,7 +665,7 @@ class Relay {
     try {
       result = await send(path, this.conversation?.view === view ? this.conversation.base : null);
     } catch (error: any) {
-      if ([401, 403].includes(error?.status)) { this.unpair(); throw new RelayError(EXPIRED, 401); }
+      if ([401, 403].includes(error?.status)) { if (this.state.phase !== 'unpaired') this.unpair(); throw new RelayError(EXPIRED, 401); }
       if (error instanceof RelayError) { if (error.message === UNREACHABLE) this.set({ online: false }); throw error; }
       if (!view || error?.code !== 'PHONE_TEXT_BASE') { this.set({ online: false }); throw new RelayError(error?.message || UNREACHABLE); }
       // Only a conversation read may be asked again. Never repeat prompts, approvals or any other change.
@@ -575,6 +676,12 @@ class Relay {
     this.set({ online: true });
     const status = result.status || 503;
     if (status === 401) { this.unpair(); throw new RelayError('Pair this app again.', 401); }
+    // The computer has no Face ID key for this app, such as one paired while it ran a Codeshi from before the app's Face
+    // ID (1.1 and earlier dropped the key). Stop asking for Face ID it can't check, and say how to get it back.
+    if (status === 403 && confirm && result.body?.faceId === false) {
+      write(KEYS.faceIdOn, false); this.set({ faceId: false });
+      throw new RelayError(NO_COMPUTER_KEY, status);
+    }
     if (status < 200 || status >= 300) throw new RelayError(typeof result.body?.error === 'string' ? result.body.error : `The request could not be completed (${status}).`, status, result.body?.details);
     return result.body || {};
   }
@@ -592,6 +699,11 @@ class Relay {
 
   async logout() {
     if (this.demo) { this.leaveDemo(); return; }
+    if (this.localBase) {
+      await this.direct(this.localBase, { kind: 'logout', id: token(16), at: Date.now() }).catch(() => { /* Removing the device on the computer ends it too. */ });
+      this.unpair('Disconnected. Scan a QR code on your computer to connect again.');
+      return;
+    }
     try { if (this.client && this.room && this.key) await this.client.request(`rooms/${this.room}/request`, 'PUT', { uid: (await this.client.identity()).uid, box: await seal(this.key, this.room, 'request', { id: token(16), at: Date.now(), kind: 'logout' }) }); }
     catch { /* Removing the device on the computer ends it too. */ }
     finally { this.unpair('Disconnected. Scan a QR code on your computer to connect again.'); }

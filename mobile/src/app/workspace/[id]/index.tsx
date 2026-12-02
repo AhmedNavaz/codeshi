@@ -12,6 +12,7 @@ import { ApprovalCard, HandoffCard, QuestionCard, RetryCard } from '@/components
 import { Markdown } from '@/components/markdown';
 import { choosePhotos } from '@/components/photos';
 import { AttachedImages, ReplyImages } from '@/components/images';
+import { QueueSheet } from '@/components/queue-sheet';
 import { RunModeSheet, type RoutingChoice, type RunSettings } from '@/components/run-mode-sheet';
 import { ConnectionBanner } from '@/components/screen';
 import { AgentMark, Button, Empty, Icon, Orb } from '@/components/ui';
@@ -70,6 +71,7 @@ export default function WorkspaceScreen() {
   const [stopArmed, setStopArmed] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [runSheetOpen, setRunSheetOpen] = useState(false);
+  const [queueSheetOpen, setQueueSheetOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const view = useRef(0), cursor = useRef<number | null>(null), refreshing = useRef(false), again = useRef(false), saving = useRef(0);
   const retry = useRef<{ key: string; id: string } | null>(null);
@@ -143,17 +145,33 @@ export default function WorkspaceScreen() {
   const endpoint = (action: string) => `/api/conversations/${c?.id}/${action}`;
   const rows = (provider: string) => (models[provider] || []).filter(row => row.value !== 'default');
   const modelName = (provider: string, model: string, fallback?: string) => fallback || modelLabel(rows(provider).find(row => modelId(row) === model) || { id: model });
-  const available = (provider: string) => Boolean(providers[provider]?.available);
+  const available = (provider: string) => Boolean(providers[provider]?.available || accounts[provider]?.available || accounts[provider]?.installed);
   const signedOut = (provider: string) => accounts[provider]?.authenticated === false;
   const charged = (provider: string) => { const account = accounts[provider]; return Boolean(account) && account.billingSource !== 'subscription'; };
   const act = async (work: () => Promise<unknown>) => { try { await work(); } finally { await refresh(); } };
+  const ensureModels = useCallback(() => {
+    if (AGENTS.some(provider => !accounts[provider] || ((providers[provider]?.available || accounts[provider]?.available || accounts[provider]?.installed) && !models[provider]?.length))) {
+      loadAgents(id);
+    }
+  }, [accounts, id, loadAgents, models, providers]);
+  const runQueueAction = async (body: Record<string, unknown>) => {
+    if (!c?.id) return;
+    await act(() => api(endpoint('queue'), { project: id, priority: 'urgent', body }));
+  };
+
+  const folders = project?.folders?.length || 1;
+  const geminiAccount = accounts.gemini;
+  const geminiFolderBlocked = folders > 1 && (
+    (geminiAccount?.authMode === 'google-oauth' || geminiAccount?.source === 'antigravity-acp')
+      ? geminiAccount?.capabilities?.additionalDirectories === false
+      : folders > 6
+  );
 
   // ---- Under Routing, Codeshi picks the agent for each message with the same rules as the desktop.
   const routeFor = (text: string) => {
     const auto = c?.routing; if (!auto || !Routing) return null;
-    const folders = project?.folders?.length || 1;
     const candidates = AGENTS.map(provider => ({
-      provider, eligible: available(provider) && !signedOut(provider) && !(provider === 'gemini' && (settings.mode === 'read' || folders > 1)) && (!c?.taskPolicy?.allowedProviders || c.taskPolicy.allowedProviders.includes(provider)),
+      provider, eligible: available(provider) && !signedOut(provider) && !(provider === 'gemini' && (settings.mode === 'read' || geminiFolderBlocked)) && (!c?.taskPolicy?.allowedProviders || c.taskPolicy.allowedProviders.includes(provider)),
       billingSource: accounts[provider]?.billingSource || 'unknown', usage: usage[provider], usedPercent: usedPercent(provider as Provider, accounts, usage), models: rows(provider),
     }));
     return Routing.route({ text, attachments: 0, mode: auto.mode, allowApi: auto.allowApi === true, candidates, current: c?.lastRun?.provider || settings.provider });
@@ -250,13 +268,6 @@ export default function WorkspaceScreen() {
   const navigateTool = useCallback((pathname: string) => {
     router.push({ pathname: pathname as any, params: { id } });
   }, [id, router]);
-  function openTasks() {
-    const tasks = c?.parallelTasks || [];
-    choose(project?.name || 'Chats', [
-      { label: `Workspace chat${!thread ? ' ✓' : ''}`, run: () => router.setParams({ task: undefined }) },
-      ...tasks.map(item => ({ label: `${item.title}${item.approvals ? ' · needs you' : ''}${thread === item.id ? ' ✓' : ''}`, run: () => router.setParams({ task: item.id }) })),
-    ]);
-  }
 
   // ---- What the list shows. Hidden continuation prompts stay hidden, as on the computer.
   const list = useMemo(() => {
@@ -290,12 +301,6 @@ export default function WorkspaceScreen() {
         title,
         headerRight: () => (
           <View style={styles.headerButtons}>
-            {taskCount || thread ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Chats and tasks" onPress={openTasks} hitSlop={10} style={styles.headerButton}>
-                <Icon name="bubble.left.and.bubble.right" size={19} color={colors.accent} />
-                {taskCount ? <Text style={[styles.headerCount, { color: colors.accent }]}>{taskCount}</Text> : null}
-              </Pressable>
-            ) : null}
             <Pressable accessibilityRole="button" accessibilityLabel="All workspace tools" onPress={() => setToolsOpen(true)} hitSlop={10} style={styles.headerButton}>
               <Icon name="square.grid.2x2" size={19} color={colors.accent} />
             </Pressable>
@@ -327,7 +332,43 @@ export default function WorkspaceScreen() {
               <Button title={stopArmed ? 'Tap to stop' : 'Stop'} kind={stopArmed ? 'danger' : 'secondary'} compact icon="stop.fill" onPress={stop} />
             </View>
           ) : null}
-          {c?.queue?.length ? <Text style={[styles.meta, { color: colors.muted }]}>Up next · {c.queue.length}{c.queuePaused ? ' · Paused' : ''}</Text> : null}
+          {c?.queue?.length ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Up next: ${c.queue.length} queued. Tap to read or edit.`}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                ensureModels();
+                setQueueSheetOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.queueBar,
+                {
+                  backgroundColor: c.queuePaused ? colors.warningBg : colors.raised,
+                  borderColor: c.queuePaused ? colors.warningBorder : colors.border,
+                  opacity: pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              <Icon name="list.bullet" size={14} color={c.queuePaused ? colors.warning : colors.accent} weight="semibold" />
+              <View style={styles.queueBarBody}>
+                <View style={styles.queueBarTop}>
+                  <Text style={[styles.queueBarTitle, { color: colors.textStrong }]}>
+                    Up next · {c.queue.length}
+                  </Text>
+                  {c.queuePaused ? (
+                    <Text style={[styles.queueBarStatus, { color: colors.warning }]}>Paused</Text>
+                  ) : c.queueWaitsForSlot ? (
+                    <Text style={[styles.queueBarStatus, { color: colors.muted }]}>Starts when a task finishes</Text>
+                  ) : null}
+                </View>
+                <Text style={[styles.queueBarPreview, { color: colors.muted }]} numberOfLines={1}>
+                  {c.queue[0].text}
+                </Text>
+              </View>
+              <Icon name="chevron.right" size={12} color={colors.muted} weight="bold" />
+            </Pressable>
+          ) : null}
           {c?.resume ? (
             <View style={styles.now}>
               <Text style={[styles.nowText, { color: colors.text }]}>Waiting for a usage reset: {(c.resume.providers || []).map(agentName).join(', ')}</Text>
@@ -402,6 +443,7 @@ export default function WorkspaceScreen() {
                   accessibilityLabel={`Change how messages run: ${runSummary}`}
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
+                    ensureModels();
                     setRunSheetOpen(true);
                   }}
                   style={({ pressed }) => [
@@ -447,7 +489,7 @@ export default function WorkspaceScreen() {
         routingMode={routingMode}
         settings={settings}
         running={running}
-        multiFolder={(project?.folders?.length || 1) > 1}
+        geminiFolderBlocked={geminiFolderBlocked}
         available={available}
         signedOut={signedOut}
         charged={charged}
@@ -455,6 +497,21 @@ export default function WorkspaceScreen() {
         onClose={() => setRunSheetOpen(false)}
         onSelectRouting={changeRouting}
         onChangeSettings={changeSettings}
+      />
+      <QueueSheet
+        visible={queueSheetOpen}
+        queue={c?.queue || []}
+        queuePaused={c?.queuePaused}
+        queueWaitsForSlot={c?.queueWaitsForSlot}
+        geminiFolderBlocked={geminiFolderBlocked}
+        available={available}
+        signedOut={signedOut}
+        charged={charged}
+        modelsFor={rows}
+        modelName={modelName}
+        onEnsureModels={ensureModels}
+        onClose={() => setQueueSheetOpen(false)}
+        onQueueAction={runQueueAction}
       />
     </>
   );
@@ -503,7 +560,6 @@ const styles = StyleSheet.create({
   unattach: { position: 'absolute', top: -5, right: -5, width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   plus: { width: 30, height: 34, alignItems: 'center', justifyContent: 'center', marginLeft: -6 },
   mic: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  headerCount: { fontSize: 15, fontWeight: '600' },
   userWrap: { alignSelf: 'flex-end', maxWidth: '86%', gap: 6 },
   user: { alignSelf: 'flex-end', borderRadius: 22, borderBottomRightRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 11, gap: 4 },
   userText: { fontSize: 16, lineHeight: 22 },
@@ -522,6 +578,20 @@ const styles = StyleSheet.create({
   now: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   nowText: { flex: 1, fontSize: 14 },
   nowTime: { fontSize: 13, fontVariant: ['tabular-nums'], fontFamily: mono },
+  queueBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  queueBarBody: { flex: 1, gap: 2 },
+  queueBarTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  queueBarTitle: { fontSize: 13, fontWeight: '700' },
+  queueBarStatus: { fontSize: 12, fontWeight: '600' },
+  queueBarPreview: { fontSize: 13 },
   meta: { fontSize: 13 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', borderRadius: 26, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, gap: 6, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 16, shadowOffset: { width: 0, height: 4 } },
   input: { flex: 1, fontSize: 16, lineHeight: 21, maxHeight: 132, paddingTop: 7, paddingBottom: 7 },

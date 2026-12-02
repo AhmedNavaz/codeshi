@@ -32,7 +32,7 @@ export default function Activity() {
     <View style={styles.stat}><Text style={[styles.statValue, { color: colors.textStrong }]}>{value}</Text><Text style={[styles.statLabel, { color: colors.muted }]}>{label}</Text></View>
   );
   return (
-    <Page loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
+    <Page tab loading={loading && !data} error={!data ? error : ''} refresh={refresh}>
       {(projects?.length || 0) > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
           {[{ id: null, name: 'All workspaces' }, ...(projects || []).map(item => ({ id: item.id, name: item.name }))].map(item => (

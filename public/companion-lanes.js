@@ -170,7 +170,7 @@
     if (!c) return '';
     const run = c.activeRun;
     if (run) return [agentName(run.provider), run.model].filter(Boolean).join(' · ');
-    if (c.routing) return 'Flow picks the agent';
+    if (c.routing) return 'Auto picks the agent';
     return [agentName(c.provider), c.model].filter(Boolean).join(' · ');
   }
   // What else waits in this workspace: tasks to review, offers, limits and schedules. The chat's own approvals and

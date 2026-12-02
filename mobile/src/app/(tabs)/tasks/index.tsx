@@ -93,7 +93,7 @@ export default function AllTasks() {
           </Pressable>
         ) : undefined),
       }} />
-      <Page loading={(loading || projects === null) && !data} error={!data ? error : ''} refresh={refresh}>
+      <Page tab loading={(loading || projects === null) && !data} error={!data ? error : ''} refresh={refresh}>
         {/* Workspace filter chips */}
         {(projects?.length || 0) > 1 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.wsChips}>

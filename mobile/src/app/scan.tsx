@@ -23,7 +23,7 @@ export default function Scan() {
           onBarcodeScanned={({ data }) => {
             if (used.current) return;
             const found = parseConnection(data);
-            if (!found?.session) { setNote('That isn’t a Codeshi QR code. Use the one under Remote access → Away from home.'); return; }
+            if (!found) { setNote('That isn’t a Codeshi QR code. Use the one under Remote access, on Same Wi-Fi or Away from home.'); return; }
             used.current = true;
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             relay.pair(data).catch(() => { /* The pairing screen says why. */ });

@@ -1,18 +1,17 @@
 (() => {
   "use strict";
-  // Flow Lounge (#14): Play and relax while agents work.
+  // Lounge (#14): Play and relax while agents work, in Normal view.
   // - The stage on the left opens on a grid of everything there is to do, each with a title and a description.
   //   Choosing one fills the whole stage with it; All activities goes back to the grid.
-  // - A quote sits in one row above the grid.
-  // - The running chat moves to the right, where the right rail sits, and stays live and usable.
+  // - A quote sits in one row above the grid beside the Weather control.
+  // - The running chat moves to the right while the stage takes the left, and stays live and usable.
   // - Fullscreen ambient weather canvas (Rain, Snow, Clear) physically interacting with UI cards and panels. It's chosen
-  //   in Flow's Your space and falls anywhere in Flow, not only in the Lounge.
+  //   in the Lounge and falls across Normal view (hidden only in Plan view).
   // - Games start only on click/interaction; keys reach only the game whose board holds focus.
   // - Auto-recedes when approvals or agent attention is needed.
 
   const $ = id => document.getElementById(id), api = window.relayUI, shell = $("app-shell");
   const toggle = $("toggle-flow-lounge");
-  const left = $("flow-left"), right = $("flow-right");
   const loungeLeft = $("flow-lounge-left");
 
   if (!api || !shell || !toggle || !loungeLeft) return;
@@ -27,6 +26,8 @@
   // Line icons are CSS masks keyed by data-icon, so they take the text colour like the rest of the app's icons.
   const icon = (name, cls) => { const el = node("span", "flow-lounge-glyph" + (cls ? " " + cls : "")); el.setAttribute("data-icon", name); el.setAttribute("aria-hidden", "true"); return el; };
 
+  // The Lounge opens in Normal view when a workspace is open; the Plan has its own canvas.
+  const allowed = () => Boolean(api.getState().projectId) && window.relayFlow?.view?.() !== "plan";
   let active = false;
   let wanted = false;
   let receded = false;
@@ -41,7 +42,7 @@
   let weatherCanvas = null;
   let weatherCtx = null;
   let weatherAnimId = null;
-  // The choice is kept on this computer, so Rain or Snow comes back with Flow.
+  // The choice is kept on this computer, so Rain or Snow comes back when you reopen.
   const WEATHER_KEY = "codeshi:flow-weather";
   let weatherMode = (() => { try { const v = localStorage.getItem(WEATHER_KEY); return v === "rain" || v === "snow" ? v : "clear"; } catch { return "clear"; } })();
   let rainDrops = [];
@@ -77,10 +78,9 @@
         ".code-block",
         ".composer",
         ".starter-prompts button",
-        // Standard Flow cards and their buttons, so weather lands on them outside the Lounge too
-        "#flow-left .flow-card",
-        "#flow-right .flow-card",
-        "#flow-right .flow-action-primary",
+        // Normal cards, so weather lands on them outside the Lounge too
+        "#agents-activity .flow-card",
+        "#run-app .flow-card",
         // Lounge stage: the grid of activities, the open activity's board, controls and content blocks
         ".flow-lounge-tile",
         ".flow-lounge-canvas",
@@ -93,7 +93,7 @@
         "button.flow-lounge-btn",
         // Top bar buttons
         "#toggle-flow-lounge",
-        "#leave-flow"
+        "#open-plan"
       ];
       const viewW = window.innerWidth || 1200, viewH = window.innerHeight || 800;
       const seen = new Set();
@@ -281,9 +281,9 @@
     }
   }
 
-  // Weather falls in Flow while Rain or Snow is chosen. A full-window canvas redrawn 30 times a second costs about a
-  // tenth of a core with the GPU work on top, so Clear keeps no canvas at all, and a hidden window or leaving Flow stops it.
-  const weatherShown = () => Boolean(window.relayFlow?.isOn?.()) && weatherMode !== "clear";
+  // Weather falls in Normal view while Rain or Snow is chosen. A full-window canvas redrawn 30 times a second costs about a
+  // tenth of a core with the GPU work on top, so Clear keeps no canvas at all, and a hidden window or entering Plan stops it.
+  const weatherShown = () => Boolean(api.getState().projectId) && window.relayFlow?.view?.() !== "plan" && weatherMode !== "clear";
   function syncWeather() {
     syncSound();
     if (weatherAnimId) { safeCancelAnim(weatherAnimId); weatherAnimId = null; }
@@ -1709,13 +1709,12 @@
   }
 
   // ==========================================
-  // 7. WEATHER IN FLOW'S YOUR SPACE
+  // 7. WEATHER IN THE LOUNGE
   // ==========================================
-  // One row beside Appearance: the name, then three small icon choices. The volume row under it shows only while
-  // Rain or Snow is on. Flow builds the empty row (#flow-weather) and adds it to the page with Flow; this fills it once it's there.
-  function mountWeatherControl() {
-    const row = $("flow-weather");
-    if (!row || row.querySelector(".flow-weather-options")) return;
+  // Three small icon choices (Rain, Snow, Clear), plus a volume slider that shows only while Rain or Snow is on.
+  function buildWeatherControl() {
+    const wrap = node("div", "flow-lounge-weather");
+    wrap.id = "flow-weather";
     const options = node("div", "flow-weather-options");
     options.setAttribute("role", "group");
     options.setAttribute("aria-label", "Weather");
@@ -1727,7 +1726,6 @@
       option.append(icon(mode.icon), node("span", "sr-only", mode.label));
       options.append(option);
     }
-    row.append(node("span", "flow-utility-label", "Weather"), options);
 
     // Volume for the sound that goes with Rain and Snow.
     const level = node("label", "flow-weather-volume");
@@ -1741,14 +1739,16 @@
     slider.addEventListener("input", () => { setVolume(Number(slider.value) / 100); level.classList.toggle("muted", volume === 0); });
     level.classList.toggle("muted", volume === 0);
     level.append(icon("volume", "flow-lounge-weather-speaker"), slider);
-    row.after(level);
+
+    wrap.append(options, level);
+    return wrap;
   }
 
-  // One row above the grid with the quote. It belongs to the grid, so an open activity gets the whole stage.
+  // One row above the grid with the quote on the left and Weather on the right. It belongs to the grid, so an open activity gets the whole stage.
   function buildAmbientBar() {
     const bar = node("footer", "flow-lounge-ambient");
     bar.id = "flow-lounge-ambient";
-    bar.append(buildQuoteCard());
+    bar.append(buildQuoteCard(), buildWeatherControl());
     return bar;
   }
 
@@ -1880,39 +1880,24 @@
 
   function clearSlideClasses() {
     if (slideTimer) { clearTimeout(slideTimer); slideTimer = null; }
-    left.classList.remove("flow-slide-out-left", "flow-slide-in-left");
-    right.classList.remove("flow-slide-out-right", "flow-slide-in-right");
     loungeLeft.classList.remove("flow-slide-out-left", "flow-slide-in-left");
-    unpin(left, right, loungeLeft);
+    unpin(loungeLeft);
   }
 
-  // Opening: the rails leave from where they stand, the chat follows the right rail into its column, and the
-  // stage arrives from the left.
+  // Opening: the chat moves to its column on the right and the stage arrives from the left.
   function showStage() {
-    // Measured first: clearing the slide classes restarts a rail's own entrance, which would move it.
-    const leftAt = placeOf(left), rightAt = placeOf(right);
     clearSlideClasses();
-    pin(left, leftAt);
-    pin(right, rightAt);
     moveChat(() => shell.classList.add("flow-lounge"), 400, "cubic-bezier(.35, 0, .25, 1)");
-    left.hidden = true;
-    right.hidden = true;
-    left.classList.add("flow-slide-out-left");
-    right.classList.add("flow-slide-out-right");
     loungeLeft.hidden = false;
     loungeLeft.classList.add("flow-slide-in-left");
     fitBoards();
     slideTimer = setTimeout(() => {
-      left.classList.remove("flow-slide-out-left");
-      right.classList.remove("flow-slide-out-right");
-      unpin(left, right);
       slideTimer = null;
       updateObstacleRects();
     }, 500);
   }
 
-  // Closing: the stage leaves from where it stands, the chat goes back to the middle, and the rails come in
-  // behind it.
+  // Closing: the stage leaves from where it stands and the chat returns to its column.
   function hideStage() {
     const stageAt = placeOf(loungeLeft);
     clearSlideClasses();
@@ -1920,12 +1905,6 @@
     moveChat(() => shell.classList.remove("flow-lounge"), 480, "cubic-bezier(.16, 1, .3, 1)");
     loungeLeft.hidden = true;
     loungeLeft.classList.add("flow-slide-out-left");
-    if (window.relayFlow?.isOn?.()) {
-      left.hidden = false;
-      right.hidden = false;
-      left.classList.add("flow-slide-in-left");
-      right.classList.add("flow-slide-in-right");
-    }
     slideTimer = setTimeout(() => {
       loungeLeft.classList.remove("flow-slide-out-left");
       unpin(loungeLeft);
@@ -2094,7 +2073,7 @@
   }
 
   function enter() {
-    if (!window.relayFlow?.isOn?.()) return;
+    if (!allowed()) return;
     active = true;
     wanted = true;
     receded = false;
@@ -2171,8 +2150,7 @@
   toggle.addEventListener("click", toggleLounge);
 
   window.addEventListener("relay-state", () => {
-    mountWeatherControl();
-    if (!window.relayFlow?.isOn?.()) {
+    if (!allowed()) {
       if (active) exit();
       toggle.hidden = true;
       syncWeather();
@@ -2197,17 +2175,18 @@
     lastRunning = running;
   });
 
-  window.addEventListener("relay-flow", e => {
-    const on = Boolean(e?.detail?.on);
-    mountWeatherControl();
+  // Changing view closes the Lounge, as each view lays the window out its own way.
+  let shownView = window.relayFlow?.view?.() || "normal";
+  window.addEventListener("relay-flow", () => {
+    const on = allowed(), now = window.relayFlow?.view?.() || "normal", moved = now !== shownView;
+    shownView = now;
     toggle.hidden = !on;
-    if (!on && active) exit();
+    if ((!on || moved) && active) exit();
     syncWeather();
   });
 
   // Weather chosen in an earlier session plays its sound once the page has been clicked, as browsers require.
   document.addEventListener("pointerdown", () => { if (audioCtx?.state === "suspended" && weatherShown()) audioCtx.resume().catch(() => {}); }, { passive: true, capture: true });
-  mountWeatherControl();
   syncWeather();
 
   window.relayFlowLounge = {

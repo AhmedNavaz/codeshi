@@ -455,9 +455,9 @@
   function render(force = false) {
     const state = api.getState();
     // A blank task belongs to its folder, so going to the workspace or another folder puts it away. What was typed is kept.
-    if (state.taskDraft && !window.relayFlow?.isOn?.() && (api.sidebarLevel?.() === 'workspace' || (api.sidebarLevel?.() === 'folder' && api.selectedFolderId?.() !== state.taskDraft.folderId))) { attempt(() => selectThread(null)); return; }
+    if (state.taskDraft && (api.sidebarLevel?.() === 'workspace' || (api.sidebarLevel?.() === 'folder' && api.selectedFolderId?.() !== state.taskDraft.folderId))) { attempt(() => selectThread(null)); return; }
     remember(state);
-    const key = JSON.stringify([state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, Boolean(window.relayFlow?.isOn?.()), Boolean(state.conversation?.routing), focused, showAllFinished, folders().map(folder => [folder.id, folder.displayName || folder.name, folder.available !== false]), window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
+    const key = JSON.stringify([state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, Boolean(state.conversation?.routing), focused, showAllFinished, folders().map(folder => [folder.id, folder.displayName || folder.name, folder.available !== false]), window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
     if (focused && !tasks().some(task => task.id === focused)) focused = null;
     if (!force && key === signature) return;
     signature = key; renderList(); renderBanner(); renderDraft(); loadTotals();
@@ -470,11 +470,10 @@
   let planKey = null, knownKey = null;
   async function openDraft(folderId) {
     if (window.relayExperimental?.enabled('tasks') === false) { api.showNotice?.('Tasks side by side is turned off. Turn it on in Settings › Experimental.'); return; }
-    if (window.relayFlow?.isPlan?.()) { api.showNotice?.('Switch to Flow or Normal view to start a standalone task.'); return; }
+    if (window.relayFlow?.isPlan?.()) { api.showNotice?.('Exit Plan to start a standalone task.'); return; }
     const state = api.getState();
     if (!state.projectId) return;
-    const inFlow = Boolean(window.relayFlow?.isOn?.());
-    if (!inFlow && api.sidebarLevel?.() === 'workspace') api.showFolderLevel?.();
+    if (api.sidebarLevel?.() === 'workspace') api.showFolderLevel?.();
     const available = folders().filter(folder => folder.available !== false);
     const pool = available.length ? available : folders();
     const chosen = pool.some(folder => folder.id === folderId) ? folderId : (pool.some(folder => folder.id === api.selectedFolderId?.()) ? api.selectedFolderId?.() : pool[0]?.id);
@@ -513,8 +512,8 @@
     const name = folderName(draftFolder());
     $('task-draft-title').textContent = `New task in ${name}`;
     const lead = $('task-draft-lead');
-    if (lead) lead.textContent = window.relayFlow?.isOn?.() || state.conversation?.routing
-      ? 'Say what you need below. Flow chooses the agent and model, and it runs beside your other work with its own output, approvals and Stop.'
+    if (lead) lead.textContent = state.conversation?.routing
+      ? 'Say what you need below. Codeshi chooses the agent and model, and it runs beside your other work with its own output, approvals and Stop.'
       : 'Say what you need below, and choose any agent and model. It runs beside your other work, with its own output, approvals and Stop.';
     const folderRow = $('task-draft-folder-row'), folderSelect = $('task-draft-folder');
     if (folderRow && folderSelect) {

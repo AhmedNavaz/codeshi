@@ -2,6 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import { DIRECT_BODY } from './phone-direct.mjs';
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const json = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); };
@@ -58,16 +59,16 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
       devices: [...devices.values()].map(device => ({
         id: device.id, name: device.name, code: device.code, state: device.state, expiresAt: device.expiresAt,
         lastSeenAt: device.lastSeenAt || null, activeNow: isActiveNow(device),
-      })), ...(remote ? { remote: remote.status() } : {}) };
+      })).concat(base() ? remote?.local?.devices() || [] : []), ...(remote ? { remote: remote.status() } : {}) };
   }
   const credential = req => {
     const token = String(req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
     return token ? devices.get(token) : null;
   };
-  async function read(req) {
-    if (req.headers['content-type'] !== 'application/json') fail('Send JSON content.', 415);
+  async function read(req, limit = 4096) {
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) fail('Send JSON content.', 415);
     let length = 0; const chunks = [];
-    for await (const chunk of req) { length += chunk.length; if (length > 4096) fail('Request is too large.', 413); chunks.push(chunk); }
+    for await (const chunk of req) { length += chunk.length; if (length > limit) fail('Request is too large.', 413); chunks.push(chunk); }
     let value; try { value = JSON.parse(Buffer.concat(chunks)); } catch { fail('Invalid JSON request.'); }
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Invalid JSON request.');
     return value;
@@ -84,6 +85,8 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
       if (req.headers['sec-fetch-site'] && !['none', 'same-origin'].includes(req.headers['sec-fetch-site'])) fail('Cross-site requests are not allowed.', 403);
       if (!req.url.startsWith('/') || req.url.startsWith('//')) fail('Use a local path.', 403);
       const url = new URL(req.url, base());
+      // The Codeshi app, connected only on this Wi-Fi: sealed boxes, answered by phone-remote.mjs (see local there).
+      if (url.pathname.startsWith('/codeshi/')) return await app(req, res, url, peer);
       if (req.method === 'POST' && (req.headers.origin !== base() || req.headers['x-ai-relay'] !== '1')) fail('Send from the paired Codeshi page.', 403);
       if (url.pathname === '/api/phone' || url.pathname.startsWith('/api/phone/')) fail('Manage remote access on the computer.', 403);
       // Accounts are added, signed in, signed out and removed on the computer (#186); a phone only reads them, as remote access does.
@@ -183,8 +186,43 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
       return handle(req, res);
     } catch (error) { if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Phone connection failed. Try again on the computer.' }); else res.end(); }
   }
+  // The app's sealed way in. Pairing uses the current QR code's secret, once, under the same limits as a typed code. After
+  // that only an approved connection's own key opens anything, and an unknown connection gets the same 404 as a wrong path.
+  async function app(req, res, url, peer) {
+    if (!remote?.local) fail('Not found.', 404);
+    if (url.pathname === '/codeshi/pair') {
+      if (req.method !== 'POST') fail('Not found.', 404);
+      if (attempts.size >= 64) fail('Too many pairing attempts. Try again in a minute.', 429);
+      const attempt = attempts.get(peer) || { at: now(), count: 0 };
+      attempt.count++; attempts.set(peer, attempt);
+      if (attempt.count > 5 || [...attempts.values()].reduce((sum, row) => sum + row.count, 0) > 20) fail('Too many pairing attempts. Try again in a minute.', 429);
+      const input = await read(req, 16_384);
+      const current = invite;
+      // One QR code, one phone: a second request while the first is being answered is turned away.
+      if (current?.pairing) fail('This QR code is already being used. Show a new one on the computer.', 409);
+      let reply = null;
+      if (current && input.box && typeof input.box === 'object') {
+        current.pairing = true;
+        try { reply = await remote.local.pair(current.secret, input.box); } finally { current.pairing = false; }
+      }
+      if (!reply) {
+        if (current && invite === current && ++current.failures >= 5) invite = null;
+        fail('This QR code expired or was already used. Show a new one on the computer.', 403);
+      }
+      if (invite === current) invite = null;
+      return json(res, 200, reply);
+    }
+    const room = url.pathname.match(/^\/codeshi\/([a-f0-9]{64})$/)?.[1];
+    if (!room || !remote.local.has(room)) fail('Not found.', 404);
+    if (req.method === 'GET') { res.writeHead(204, { 'content-length': '0' }); return res.end(); }
+    if (req.method !== 'POST') fail('Not found.', 404);
+    const input = await read(req, DIRECT_BODY);
+    if (!input.box || typeof input.box !== 'object') fail('Send a sealed request.');
+    return json(res, 200, { box: await remote.local.answer(room, input.box) });
+  }
   async function stop() {
     const previous = server; server = null; address = null; invite = null; attempts.clear();
+    await remote?.local?.clear();
     for (const device of devices.values()) remove(device);
     for (const socket of sockets) socket.destroy();
     if (previous) await new Promise(resolve => previous.close(resolve));
@@ -226,6 +264,7 @@ export function createPhoneAccess({ handle, local, interfaces = phoneInterfaces,
     if (input.action === 'invite') {
       return newInvite();
     }
+    if (remote?.local?.has(input.id)) { await remote.local.manage(input); return status(); }
     const device = [...devices.values()].find(row => row.id === input.id);
     if (!device) fail('This device request expired or was removed.', 404);
     if (input.action === 'allow' && device.state === 'pending') {

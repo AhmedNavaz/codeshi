@@ -25,7 +25,6 @@
 
   const state = () => api.getState();
   const conversation = () => state().conversation;
-  const inFlow = () => window.relayFlow?.isOn?.() === true;
   // A plan belongs to the main conversation. A new task's draft starts from it, so it carries the plans too.
   // Plans are drafted in the Workspace chat or, from the Plan view, in the Plan chat (#162), which is a task of its own.
   const onPlanChat = () => Boolean(state().taskId && state().taskId === window.relayBoard?.chatTaskId?.());

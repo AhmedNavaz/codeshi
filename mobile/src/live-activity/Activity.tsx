@@ -3,10 +3,12 @@ import {
   activityBackgroundTint,
   background,
   cornerRadius,
+  fixedSize,
   font,
   foregroundStyle,
   frame,
   lineLimit,
+  minimumScaleFactor,
   padding,
 } from '@expo/ui/swift-ui/modifiers';
 import { createLiveActivity, type LiveActivityEnvironment } from 'expo-widgets';
@@ -29,6 +31,7 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
 
   const stale = environment.isStale;
   const hasNeeds = !stale && props.needs > 0;
+  const tone = hasNeeds ? warning : accent;
   const headline = stale
     ? 'Tap to refresh status'
     : props.workspace
@@ -45,6 +48,43 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
         : hasNeeds
           ? 'Approval or reply waiting'
           : 'Running on your computer';
+  // Apple Watch and CarPlay give the activity about a third of a phone banner, so they get counts first.
+  const shortHeadline = stale
+    ? 'Tap to refresh'
+    : hasNeeds
+      ? (props.needs === 1 ? '1 needs you' : `${props.needs} need you`)
+      : `${props.working} working`;
+  const shortDetail = stale
+    ? 'Open Codeshi to sync'
+    : props.workspace
+      ? props.workspace
+      : hasNeeds && props.working > 0
+        ? `${props.working} still working`
+        : hasNeeds
+          ? 'Approval or reply waiting'
+          : 'On your computer';
+
+  const counts = (size: 'regular' | 'small') => {
+    const icon = size === 'small' ? 10 : 11;
+    const text = size === 'small' ? 12 : 13;
+    const pad = size === 'small' ? { horizontal: 6, vertical: 2 } : { horizontal: 9, vertical: 4 };
+    return (
+      <HStack alignment="center" spacing={size === 'small' ? 4 : 6} modifiers={[fixedSize()]}>
+        {props.needs > 0 ? (
+          <HStack alignment="center" spacing={3} modifiers={[padding(pad), background('rgba(242,184,75,0.20)'), cornerRadius(999)]}>
+            <Image systemName="hand.raised.fill" size={icon} color={warning} />
+            <Text modifiers={[font({ size: text, weight: 'bold' }), foregroundStyle(warning)]}>{String(props.needs)}</Text>
+          </HStack>
+        ) : null}
+        {props.working > 0 ? (
+          <HStack alignment="center" spacing={3} modifiers={[padding(pad), background('rgba(239,74,46,0.22)'), cornerRadius(999)]}>
+            <Image systemName="bolt.fill" size={icon} color={accent} />
+            <Text modifiers={[font({ size: text, weight: 'bold' }), foregroundStyle(accent)]}>{String(props.working)}</Text>
+          </HStack>
+        ) : null}
+      </HStack>
+    );
+  };
 
   return {
     banner: (
@@ -59,7 +99,7 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
           alignment="center"
           modifiers={[
             frame({ width: 38, height: 38 }),
-            background(hasNeeds ? warning : accent),
+            background(tone),
             cornerRadius(11),
           ]}>
           <Text modifiers={[font({ size: 20, weight: 'bold' }), foregroundStyle('#fff7f0')]}>シ</Text>
@@ -67,7 +107,7 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
 
         <VStack alignment="leading" spacing={3}>
           <HStack alignment="center" spacing={6}>
-            <Text modifiers={[font({ size: 11, weight: 'bold' }), foregroundStyle(hasNeeds ? warning : accent)]}>
+            <Text modifiers={[font({ size: 11, weight: 'bold' }), foregroundStyle(tone)]}>
               CODESHI
             </Text>
             {!stale ? (
@@ -76,7 +116,7 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
               </Text>
             ) : null}
           </HStack>
-          <Text modifiers={[font({ size: 16, weight: 'bold' }), foregroundStyle(textStrong), lineLimit(1)]}>
+          <Text modifiers={[font({ size: 16, weight: 'bold' }), foregroundStyle(textStrong), lineLimit(1), minimumScaleFactor(0.85)]}>
             {headline}
           </Text>
           <Text modifiers={[font({ size: 13, weight: 'medium' }), foregroundStyle(muted), lineLimit(1)]}>
@@ -86,51 +126,42 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
 
         <Spacer />
 
-        {!stale ? (
-          <VStack alignment="trailing" spacing={6}>
-            {props.needs > 0 ? (
-              <HStack
-                alignment="center"
-                spacing={4}
-                modifiers={[
-                  padding({ horizontal: 9, vertical: 4 }),
-                  background('rgba(242,184,75,0.20)'),
-                  cornerRadius(999),
-                ]}>
-                <Image systemName="hand.raised.fill" size={11} color={warning} />
-                <Text modifiers={[font({ size: 12, weight: 'bold' }), foregroundStyle(warning)]}>
-                  {String(props.needs)}
-                </Text>
-              </HStack>
-            ) : null}
-            {props.working > 0 ? (
-              <HStack
-                alignment="center"
-                spacing={4}
-                modifiers={[
-                  padding({ horizontal: 9, vertical: 4 }),
-                  background('rgba(239,74,46,0.22)'),
-                  cornerRadius(999),
-                ]}>
-                <Image systemName="bolt.fill" size={11} color={accent} />
-                <Text modifiers={[font({ size: 12, weight: 'bold' }), foregroundStyle(accent)]}>
-                  {String(props.working)}
-                </Text>
-              </HStack>
-            ) : null}
-          </VStack>
-        ) : (
-          <Image systemName="arrow.clockwise" size={16} color={muted} />
-        )}
+        {!stale ? counts('regular') : <Image systemName="arrow.clockwise" size={16} color={muted} />}
       </HStack>
     ),
+    // Apple Watch Smart Stack and CarPlay (iOS 18+). Without this they shrink the phone banner and clip its text.
+    bannerSmall: (
+      <VStack
+        alignment="leading"
+        spacing={2}
+        modifiers={[
+          padding({ horizontal: 10, vertical: 8 }),
+          frame({ maxWidth: Infinity, alignment: 'leading' }),
+          activityBackgroundTint(surface),
+        ]}>
+        <HStack alignment="center" spacing={5}>
+          <VStack alignment="center" modifiers={[frame({ width: 18, height: 18 }), background(tone), cornerRadius(5)]}>
+            <Text modifiers={[font({ size: 10, weight: 'bold' }), foregroundStyle('#fff7f0')]}>シ</Text>
+          </VStack>
+          <Text modifiers={[font({ size: 12, weight: 'semibold' }), foregroundStyle(muted), lineLimit(1)]}>Codeshi</Text>
+          <Spacer />
+          {!stale ? counts('small') : <Image systemName="arrow.clockwise" size={11} color={muted} />}
+        </HStack>
+        <Text modifiers={[font({ size: 16, weight: 'bold' }), foregroundStyle(textStrong), lineLimit(1), minimumScaleFactor(0.7)]}>
+          {shortHeadline}
+        </Text>
+        <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(muted), lineLimit(1), minimumScaleFactor(0.8)]}>
+          {shortDetail}
+        </Text>
+      </VStack>
+    ),
     compactLeading: (
-      <HStack alignment="center" spacing={4} modifiers={[padding({ leading: 2 })]}>
+      <HStack alignment="center" spacing={4} modifiers={[padding({ leading: 4 })]}>
         <Text modifiers={[font({ size: 13, weight: 'bold' }), foregroundStyle(accent)]}>シ</Text>
       </HStack>
     ),
     compactTrailing: (
-      <HStack alignment="center" spacing={3} modifiers={[padding({ trailing: 2 })]}>
+      <HStack alignment="center" spacing={3} modifiers={[padding({ trailing: 4 })]}>
         {stale ? (
           <Image systemName="arrow.clockwise" size={11} color={muted} />
         ) : hasNeeds ? (
@@ -151,67 +182,44 @@ export default createLiveActivity('CodeshiStatus', (props: ActivityStatus, envir
       </HStack>
     ),
     minimal: (
-      <Text modifiers={[font({ size: 13, weight: 'bold' }), foregroundStyle(hasNeeds ? warning : accent)]}>
+      <Text modifiers={[font({ size: 13, weight: 'bold' }), foregroundStyle(tone)]}>
         {hasNeeds ? '!' : 'シ'}
       </Text>
     ),
+    // The expanded island's top corners curve sharply beside the camera. Keep the top row short and inset from that
+    // curve; the counts and text live in the full-width bottom row instead.
     expandedLeading: (
-      <HStack alignment="center" spacing={8}>
-        <VStack
-          alignment="center"
-          modifiers={[
-            frame({ width: 28, height: 28 }),
-            background(hasNeeds ? warning : accent),
-            cornerRadius(8),
-          ]}>
-          <Text modifiers={[font({ size: 14, weight: 'bold' }), foregroundStyle('#fff7f0')]}>シ</Text>
+      <HStack alignment="center" spacing={6} modifiers={[padding({ leading: 8, top: 6 })]}>
+        <VStack alignment="center" modifiers={[frame({ width: 22, height: 22 }), background(tone), cornerRadius(6)]}>
+          <Text modifiers={[font({ size: 12, weight: 'bold' }), foregroundStyle('#fff7f0')]}>シ</Text>
         </VStack>
-        <Text modifiers={[font({ size: 13, weight: 'bold' }), foregroundStyle(textStrong)]}>Codeshi</Text>
+        <Text modifiers={[font({ size: 13, weight: 'semibold' }), foregroundStyle(textStrong), lineLimit(1)]}>Codeshi</Text>
       </HStack>
     ),
     expandedTrailing: (
-      <HStack alignment="center" spacing={6}>
-        {!stale && props.needs > 0 ? (
-          <HStack
-            alignment="center"
-            spacing={3}
-            modifiers={[
-              padding({ horizontal: 8, vertical: 3 }),
-              background('rgba(242,184,75,0.22)'),
-              cornerRadius(999),
-            ]}>
-            <Image systemName="hand.raised.fill" size={10} color={warning} />
-            <Text modifiers={[font({ size: 12, weight: 'bold' }), foregroundStyle(warning)]}>
-              {String(props.needs)}
-            </Text>
-          </HStack>
-        ) : null}
-        {!stale && props.working > 0 ? (
-          <HStack
-            alignment="center"
-            spacing={3}
-            modifiers={[
-              padding({ horizontal: 8, vertical: 3 }),
-              background('rgba(239,74,46,0.22)'),
-              cornerRadius(999),
-            ]}>
-            <Image systemName="bolt.fill" size={10} color={accent} />
-            <Text modifiers={[font({ size: 12, weight: 'bold' }), foregroundStyle(accent)]}>
-              {String(props.working)}
-            </Text>
-          </HStack>
-        ) : null}
+      <HStack alignment="center" spacing={4} modifiers={[padding({ trailing: 8, top: 6 })]}>
+        {stale ? (
+          <Image systemName="arrow.clockwise" size={12} color={muted} />
+        ) : (
+          <Text modifiers={[font({ size: 11, weight: 'bold' }), foregroundStyle(tone), lineLimit(1)]}>
+            {hasNeeds ? 'NEEDS YOU' : 'LIVE'}
+          </Text>
+        )}
       </HStack>
     ),
     expandedBottom: (
-      <VStack alignment="leading" spacing={2} modifiers={[padding({ top: 4, horizontal: 4 })]}>
-        <Text modifiers={[font({ size: 15, weight: 'bold' }), foregroundStyle(textStrong), lineLimit(1)]}>
-          {headline}
-        </Text>
-        <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(muted), lineLimit(1)]}>
-          {subtitle}
-        </Text>
-      </VStack>
+      <HStack alignment="center" spacing={10} modifiers={[padding({ top: 8, bottom: 4, horizontal: 8 })]}>
+        <VStack alignment="leading" spacing={2}>
+          <Text modifiers={[font({ size: 15, weight: 'bold' }), foregroundStyle(textStrong), lineLimit(1), minimumScaleFactor(0.85)]}>
+            {headline}
+          </Text>
+          <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(muted), lineLimit(1)]}>
+            {subtitle}
+          </Text>
+        </VStack>
+        <Spacer />
+        {!stale ? counts('regular') : null}
+      </HStack>
     ),
   };
 });

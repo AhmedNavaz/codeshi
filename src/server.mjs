@@ -471,35 +471,38 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
           const input = await body(req);
           if (closing) return json(res, 503, { error: 'Codeshi is stopping.' });
           const viewOptions = url.searchParams.has('limit') ? { limit: Number(url.searchParams.get('limit')) } : {};
-          if (match[2] === 'execution-policy') return json(res, 200, broker.execution.change(c, input));
-          if (match[2] === 'compact') return json(res, 200, broker.compactContext(c, input, viewOptions));
-          if (match[2] === 'context') return json(res, 200, await broker.updateContext(c, input));
-          if (match[2] === 'memory') return json(res, 200, await broker.changeMemory(c, input));
-          if (match[2] === 'skills') return json(res, 200, broker.skills.change(c, input));
-          if (match[2] === 'budget') return json(res, 200, input.action === 'extend' ? broker.budget.extend(c, input) : input.action === 'reset' ? broker.budget.reset(c, input) : broker.budget.setPolicy(c, input.policy || {}));
-          if (match[2] === 'approval') return json(res, 200, await broker.approve(input.runId, input.approvalId, input.allow === true, input.remember ?? null));
-          if (match[2] === 'answer') return json(res, 200, await broker.answer(input.runId, input.questionId, input.skip === true ? null : input.answers, c));
-          if (match[2] === 'provider') return json(res, 200, await broker.settings(c, input, viewOptions));
-          if (match[2] === 'stop') return json(res, 200, broker.stop(c.id));
-          if (match[2] === 'resume') return json(res, 200, input.cancel === true ? broker.cancelResume(c) : broker.scheduleResume(c, input));
+          // A phone only needs to know the change worked; it reloads the conversation itself. Its short form keeps the reply
+          // within what remote access carries, where a long conversation's full view would not fit.
+          const reply = (status, value) => json(res, status, req.phoneClient && value?.id === c.id && Array.isArray(value.messages) ? phoneConversation(value) : value);
+          if (match[2] === 'execution-policy') return reply(200, broker.execution.change(c, input));
+          if (match[2] === 'compact') return reply(200, broker.compactContext(c, input, viewOptions));
+          if (match[2] === 'context') return reply(200, await broker.updateContext(c, input));
+          if (match[2] === 'memory') return reply(200, await broker.changeMemory(c, input));
+          if (match[2] === 'skills') return reply(200, broker.skills.change(c, input));
+          if (match[2] === 'budget') return reply(200, input.action === 'extend' ? broker.budget.extend(c, input) : input.action === 'reset' ? broker.budget.reset(c, input) : broker.budget.setPolicy(c, input.policy || {}));
+          if (match[2] === 'approval') return reply(200, await broker.approve(input.runId, input.approvalId, input.allow === true, input.remember ?? null));
+          if (match[2] === 'answer') return reply(200, await broker.answer(input.runId, input.questionId, input.skip === true ? null : input.answers, c));
+          if (match[2] === 'provider') return reply(200, await broker.settings(c, input, viewOptions));
+          if (match[2] === 'stop') return reply(200, broker.stop(c.id));
+          if (match[2] === 'resume') return reply(200, input.cancel === true ? broker.cancelResume(c) : broker.scheduleResume(c, input));
           // A prompt you send, queue or add to a running agent counts toward the day's activity, from here or a phone.
-          if (match[2] === 'queue') { const result = broker.queueAction(c, input); if (input.action === 'add') noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 200, result); }
-          if (match[2] === 'steer') { const result = await broker.addToRun(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 200, result); }
-          if (match[2] === 'routing' && !Number.isSafeInteger(input.executionRevision)) return json(res, 409, { error: 'Refresh execution settings before changing routing.' });
-          if (['messages', 'queue'].includes(match[2]) && input.routing && !Number.isSafeInteger(input.executionRevision)) return json(res, 409, { error: 'Refresh execution settings before delegating new work.' });
-          if (match[2] === 'routing') return json(res, 200, broker.setRouting(c, input, viewOptions));
-          if (match[2] === 'orchestration') return json(res, 200, broker.orchestrationAction(c, input));
+          if (match[2] === 'queue') { const result = broker.queueAction(c, input); if (input.action === 'add') noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return reply(200, result); }
+          if (match[2] === 'steer') { const result = await broker.addToRun(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return reply(200, result); }
+          if (match[2] === 'routing' && !Number.isSafeInteger(input.executionRevision)) return reply(409, { error: 'Refresh execution settings before changing routing.' });
+          if (['messages', 'queue'].includes(match[2]) && input.routing && !Number.isSafeInteger(input.executionRevision)) return reply(409, { error: 'Refresh execution settings before delegating new work.' });
+          if (match[2] === 'routing') return reply(200, broker.setRouting(c, input, viewOptions));
+          if (match[2] === 'orchestration') return reply(200, broker.orchestrationAction(c, input));
           // A split Flow suggested (#107 stage 2): run the parts as tasks, do it as one, or put it away; and whether Flow asks.
           if (match[2] === 'split' || match[2] === 'split-preference') {
-            if (!broker.splits) return json(res, 409, { error: 'Only the workspace chat splits messages into tasks.' });
-            if (match[2] === 'split-preference') return json(res, 200, broker.splits.prefer(c, input));
+            if (!broker.splits) return reply(409, { error: 'Only the workspace chat splits messages into tasks.' });
+            if (match[2] === 'split-preference') return reply(200, broker.splits.prefer(c, input));
             const answer = await broker.splits.act(c, input);
-            return json(res, input.action === 'dismiss' ? 200 : 202, answer);
+            return reply(input.action === 'dismiss' ? 200 : 202, answer);
           }
-          if (match[2] === 'retry') return json(res, input.accept === false ? 200 : 202, input.accept === false ? broker.dismissRetry(c, input.offerId) : broker.acceptRetry(c, input));
-          if (match[2] === 'handoff') return json(res, input.accept === false ? 200 : 202, input.accept === false ? broker.dismissHandoff(c, input.offerId) : await broker.acceptHandoff(c, input));
-          if (match[2] === 'messages') { const result = await broker.send(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return json(res, 202, result); }
-          if (match[2] === 'continue') return json(res, 202, await broker.continueTask(c, input));
+          if (match[2] === 'retry') return reply(input.accept === false ? 200 : 202, input.accept === false ? broker.dismissRetry(c, input.offerId) : broker.acceptRetry(c, input));
+          if (match[2] === 'handoff') return reply(input.accept === false ? 200 : 202, input.accept === false ? broker.dismissHandoff(c, input.offerId) : await broker.acceptHandoff(c, input));
+          if (match[2] === 'messages') { const result = await broker.send(c, input); noteActivity('prompts', 1, { workspace: workspaceBroker.workspaceId }); return reply(202, result); }
+          if (match[2] === 'continue') return reply(202, await broker.continueTask(c, input));
         }
       }
       return json(res, 404, { error: 'Not found.' });

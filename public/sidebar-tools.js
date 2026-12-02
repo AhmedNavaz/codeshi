@@ -5,7 +5,7 @@
   const views = ['workspaces', 'run', 'git'], panels = { workspaces: $('sidebar-workspaces'), run: $('sidebar-run'), git: $('git-panel') };
   let active = 'workspaces';
   try { const value = localStorage.getItem('throughline:sidebar-tool'); if (views.includes(value)) active = value; } catch { /* Optional layout. */ }
-  const normal = () => !['flow', 'plan'].includes(window.relayFlow?.view?.());
+  const normal = () => window.relayFlow?.view?.() !== 'plan';
   function sync() {
     const projectId = api.getState().projectId, on = normal();
     for (const view of views) {

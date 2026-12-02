@@ -532,7 +532,7 @@
       lastProject = projectId;
       let preferred; try { preferred = localStorage.getItem('throughline:side-panel'); } catch { /* Default closed. */ }
       if (!projectId) setTimeline(false, false);
-      else if (panel?.hidden && preferred === 'timeline' && !['flow', 'plan'].includes(window.relayFlow?.view?.()) && window.matchMedia?.('(min-width: 1101px)').matches) setTimeline(true, false);
+      else if (panel?.hidden && preferred === 'timeline' && window.relayFlow?.view?.() !== 'plan' && window.matchMedia?.('(min-width: 1101px)').matches) setTimeline(true, false);
     }
     loadTimeline();
   });

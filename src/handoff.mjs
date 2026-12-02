@@ -75,6 +75,24 @@ export class HandoffMonitor {
   constructor(broker, { usage = providerUsage, account = accountStatus, models = listModels, localCatalog = null, preferences = () => ({ threshold: 90, automatic: false }), firstCheckMs = HANDOFF_FIRST_CHECK_MS, checkMs = HANDOFF_CHECK_MS } = {}) {
     Object.assign(this, { broker, usage, account, models, localCatalog, preferences, firstCheckMs, checkMs });
     this.timers = new Map(); this.closed = false;
+    // Models an account's plan doesn't cover until a reset (Claude's credits_required, such as Fable on Pro), by account
+    // and model. Routing, handoffs and resumes leave them out until then; a model you pick yourself still runs.
+    this.creditBlocks = new Map();
+  }
+  // How long a model stays left out when Claude gives no reset: long enough not to try it on every turn.
+  static CREDIT_BLOCK_MS = 6 * 3600000;
+  needsCredits(provider, account, model, resetsAt = null, now = Date.now()) {
+    if (!model) return;
+    const until = Number.isFinite(resetsAt) && resetsAt > now ? resetsAt : now + HandoffMonitor.CREDIT_BLOCK_MS;
+    this.creditBlocks.set(`${provider}|${(typeof account === 'string' ? account : account?.accountId) || EXISTING}|${String(model).toLowerCase()}`, until);
+  }
+  creditBlocked(provider, account, model, now = Date.now()) {
+    const prefix = `${provider}|${(typeof account === 'string' ? account : account?.accountId) || EXISTING}|`;
+    for (const [key, until] of this.creditBlocks) {
+      if (until <= now) { this.creditBlocks.delete(key); continue; }
+      if (key.startsWith(prefix) && sameModel(key.slice(prefix.length), model)) return true;
+    }
+    return false;
   }
   get accounts() { return this.broker.accounts || NO_ACCOUNTS; }
   // An account's current descriptor from a descriptor or an ID; the one new tasks use when none is given.
@@ -148,7 +166,7 @@ export class HandoffMonitor {
     try {
       const result = await Promise.race([this.models(provider, options), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Model lookup timed out.')), effectiveLimit); timer.unref?.(); })]);
       const rows = result?.models || result?.data || result || [];
-      return Array.isArray(rows) ? rows : [];
+      return Array.isArray(rows) ? rows.filter(row => !this.creditBlocked(provider, account, modelOf(row))) : [];
     } finally { clearTimeout(timer); }
   }
   supportsWorkspace(provider, account, run) {

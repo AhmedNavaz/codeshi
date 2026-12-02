@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  // Settings (⌘,): how Codeshi looks and behaves, one page per subject: General (the view and the computer while
+  // Settings (⌘,): how Codeshi looks and behaves, one page per subject: General (suggestions, backups, and the computer while
   // agents work), Appearance, Agents & accounts, Routing & handoffs, Testing, Phone & remote, Voice, Alerts and Updates. Every setting is one row in a titled group: what it is and what it
   // does on the left, its control on the right. The search box finds a setting on any page. Other modules draw their
   // own groups with the kit below, so every page reads the same way. Ask a friend is a dialog of its own.
@@ -79,20 +79,13 @@
     details(parent, summary) { const details = node('details', undefined, 'settings-details'); details.append(node('summary', summary)); parent.append(details); return details; },
   };
 
-  // General: which view you work in, and what the computer does while agents work.
+  // General: suggestions, backups, task usage, terminal links, and what the computer does while agents work.
   function general(host) {
-    const view = kit.group(host, t('View')), flow = window.relayFlow, current = flow?.view?.() || (flow?.isOn?.() ? 'flow' : 'normal');
-    const choices = kit.segmented([['normal', t('Normal')], ['flow', t('Flow')], ['plan', t('Plan')]], current, value => {
-      if (value === current) return;
-      const changed = flow?.setView?.(value);
-      if (changed !== false) { modal.close(); return; }
-      render('general');
-    }, t('View'));
-    kit.row(view, { label: t('View'), description: t('Normal gives you every panel and lets you choose the agent, model and effort for each message. Flow is just the chat with plain-language cards either side, and Codeshi chooses for you. Plan shows the workspace’s cards with the chat beside them, and keeps the choice of agent you had. You can also switch at the right of the header.'), keywords: 'flow normal plan board cards mode view layout routing default start', control: choices });
     // Suggestions (#106) and usage notices: one switch for both, saved for every workspace.
     const tips = window.relaySuggestions;
     if (tips) {
-      const box = kit.toggle(view, { label: t('Suggestions after a run'), description: t('When a run ends, one line above the message box can say a run used more than usual, or point to a feature that fits what just happened, such as remembering a rule you keep repeating. Each says why it appeared, and nothing changes until you choose it. Codeshi works them out on this computer with no model call, and points to at most two features a day.'), keywords: 'suggestions tips hints usage notices remember skill flow nudge', checked: tips.enabled(), onChange: value => perform(async () => {
+      const suggestions = kit.group(host, t('Suggestions'));
+      const box = kit.toggle(suggestions, { label: t('Suggestions after a run'), description: t('When a run ends, one line above the message box can say a run used more than usual, or point to a feature that fits what just happened, such as remembering a rule you keep repeating. Each says why it appeared, and nothing changes until you choose it. Codeshi works them out on this computer with no model call, and points to at most two features a day.'), keywords: 'suggestions tips hints usage notices remember skill nudge', checked: tips.enabled(), onChange: value => perform(async () => {
         box.disabled = true;
         try { box.checked = await tips.setEnabled(value); } finally { box.disabled = false; }
       }) });
@@ -176,14 +169,14 @@
     const work = kit.group(host, t('Handoffs and context'));
     if (window.relayFlow?.isRouted?.()) {
       const routing = window.relayRouting, mode = routing.normalizeMode?.(api().getState().conversation?.routing?.mode) || api().getState().conversation?.routing?.mode || 'smart';
-      kit.row(work, { label: t('Flow handoff'), description: t('Follows {mode} routing: at {percent}% used, continue with another eligible subscription agent with confirmed room. Change the mode in Flow’s routing card.', { mode: routing.modeNames[mode], percent: routing.handoffThresholds[mode] }), keywords: 'handoff hand off automatic routing limit quota switch agent' });
+      kit.row(work, { label: t('Automatic handoff'), description: t('Follows {mode} routing: at {percent}% used, continue with another eligible subscription agent with confirmed room. Change the mode in the Agents panel.', { mode: routing.modeNames[mode], percent: routing.handoffThresholds[mode] }), keywords: 'handoff hand off automatic routing limit quota switch agent' });
     } else {
     const offer = kit.select(work, { label: t('Offer a handoff near a usage limit'), description: t('When an agent is close to its limit, offer to continue the task with another connected agent.'), keywords: 'handoff hand off limit quota switch agent', options: [['0', t('Never')], ['80', t('At 80%')], ['90', t('At 90%')], ['95', t('At 95%')]], value: String(handoff?.threshold ?? 90), disabled: !handoff, onChange: value => saveHandoff({ threshold: Number(value) }) });
     const automatic = kit.toggle(work, { label: t('Hand off automatically'), description: t('Near a limit, or when a run reaches one, switch to an agent on a subscription without asking, and say so in the conversation. If every agent is out, the task waits for the first reset.'), keywords: 'handoff hand off automatic', checked: handoff?.automatic === true, disabled: !handoff || handoff.threshold === 0, onChange: value => saveHandoff({ automatic: value }) });
     if (!handoff) api().api('/api/handoff-preferences').then(value => { handoff = value; offer.value = String(value.threshold); offer.disabled = false; automatic.checked = value.automatic === true; automatic.disabled = value.threshold === 0; }).catch(() => {});
     }
     if (window.relayFlow?.isRouted?.()) {
-      kit.row(work, { label: t('Context refresh'), description: t('Flow adapts the refresh target to the routing mode, recent provider activity and reported model window. Recent sessions keep more context to avoid unnecessary restarts. Refresh happens between turns and chat history stays complete.'), keywords: 'context compact compaction token memory limit' });
+      kit.row(work, { label: t('Context refresh'), description: t('Codeshi adapts the refresh target to the routing mode, recent provider activity and reported model window. Recent sessions keep more context to avoid unnecessary restarts. Refresh happens between turns and chat history stays complete.'), keywords: 'context compact compaction token memory limit' });
     } else {
       let savedLimit = 'auto';
       const custom = node('input', undefined, 'settings-select'); custom.type = 'number'; custom.min = '8000'; custom.max = '1000000'; custom.step = '1000'; custom.value = '75000'; custom.id = 'settings-context-custom'; custom.setAttribute('aria-label', t('Custom context token limit')); custom.hidden = true;

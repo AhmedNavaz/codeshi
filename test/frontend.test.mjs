@@ -592,7 +592,7 @@ test('Settings retries a connection that has not been checked successfully yet',
 
 test('setup shows progress while it refreshes connections, and none after a check has failed',async()=>{
   const ui=await browser({empty:true,existing:false,setup:true,accountErrors:['codex']});ui.document.querySelector('.onboarding-cta').click();await flush();
-  ui.$('setup-next').click();await flush();ui.$('setup-next').click();await flush();assert.match(ui.$('setup-content').textContent,/Connect your agents/);
+  ui.$('setup-next').click();await flush();assert.match(ui.$('setup-content').textContent,/Connect your agents/);
   const status=provider=>ui.document.querySelectorAll('.setup-agent').find(card=>card.dataset.provider===provider).querySelector('.setup-account-state').textContent;
   assert.equal(status('codex'),'Not verified','A failed check does not look like it is still running.');assert.match(status('claude'),/^Connected/);
   const held=deferred();ui.setIntercept((request,next)=>/^\/api\/providers\/(codex|claude)\/account$/.test(request.path)?held.promise.then(next):next());
@@ -873,13 +873,13 @@ test('background discovery failures stay quiet, and a failed dismissal does not 
 
 test('the setup launcher shows only while setup is unfinished, and Settings reopens the guide',async()=>{
   const fresh=await browser({setup:true,savedPreferences:{onboarding:{step:1}}});assert.equal(fresh.$('open-setup').hidden,false);assert.equal(fresh.$('setup-dialog').open,false,'Setup does not interrupt someone who already has workspaces.');
-  fresh.$('open-setup').click();await flush();assert.equal(fresh.$('setup-dialog').dataset.screen,'flow','Resuming skips the welcome.');assert.match(fresh.$('setup-step-status').textContent,/2 of 5/);assert.equal(fresh.$('close-setup').textContent,'Skip for now');
+  fresh.$('open-setup').click();await flush();assert.equal(fresh.$('setup-dialog').dataset.screen,'flow','Resuming skips the welcome.');assert.match(fresh.$('setup-step-status').textContent,/2 of 4/);assert.equal(fresh.$('close-setup').textContent,'Skip for now');
   fresh.$('close-setup').click();await flush();assert.equal(fresh.$('setup-dialog').open,false);assert.equal(fresh.$('open-setup').hidden,true,'Closing setup removes the sidebar launcher.');
   const done=await browser({setup:true,workbench:true,savedPreferences:{onboarding:{step:2,completedAt:'2026-10-29T00:00:00.000Z'}}});assert.equal(done.$('open-setup').hidden,true);
   done.$('relay-settings').click();await flush();assert.equal(done.$('settings').open,true);done.$('open-setup-guide').click();await flush();
-  assert.equal(done.$('settings').open,false);assert.equal(done.$('setup-dialog').open,true);assert.match(done.$('setup-step-status').textContent,/1 of 5/,'The guide starts from the beginning once setup is complete.');
+  assert.equal(done.$('settings').open,false);assert.equal(done.$('setup-dialog').open,true);assert.match(done.$('setup-step-status').textContent,/1 of 4/,'The guide starts from the beginning once setup is complete.');
   assert.equal(done.$('close-setup').textContent,'Close');assert.equal(done.$('setup-back').disabled,true);
-  for(let index=0;index<4;index++){done.$('setup-next').click();await flush();}assert.equal(done.$('setup-next').textContent,'Done');
+  for(let index=0;index<3;index++){done.$('setup-next').click();await flush();}assert.equal(done.$('setup-next').textContent,'Done');
   done.$('setup-next').click();await flush();assert.equal(done.$('setup-dialog').open,false,'Reviewing skips the welcome and the summary.');
 });
 
@@ -1177,23 +1177,17 @@ const pressedCards=ui=>ui.document.querySelectorAll('.setup-theme').filter(card=
 const appearanceSaves=ui=>ui.requests.filter(request=>request.path==='/api/appearance'&&request.method==='POST').map(request=>request.body.theme);
 const appearanceButton=(ui,value)=>{const button=ui.document.querySelectorAll('[data-appearance]').find(item=>item.dataset.appearance===value);assert(button,'Missing appearance choice: '+value);return button;};
 
-test('first run welcomes, walks through the workspace, the working style, the agents and defaults, saves real choices and never starts a provider run',async()=>{
+test('first run welcomes, walks through the workspace, the agents and defaults, saves real choices and never starts a provider run',async()=>{
   const ui=await browser({empty:true,existing:false,setup:true,insights:true,theme:true}),dialog=ui.$('setup-dialog');
   await flush();
   assert.equal(dialog.open,true);assert.equal(dialog.dataset.screen,'welcome');assert.equal(ui.$('setup-flow').hidden,true);assert.match(ui.$('setup-hero-content').textContent,/Your workspace for AI coding agents/);
   assert.equal(ui.$('launch-screen').classList.contains('done'),true,'The launch screen gives way once setup knows what to show.');
   ui.document.querySelector('.onboarding-cta').click();await flush();
-  assert.equal(dialog.dataset.screen,'flow');assert.equal(ui.$('setup-hero').hidden,true);assert.match(ui.$('setup-step-status').textContent,/1 of 5/);
+  assert.equal(dialog.dataset.screen,'flow');assert.equal(ui.$('setup-hero').hidden,true);assert.match(ui.$('setup-step-status').textContent,/1 of 4/);
   assert.match(ui.$('setup-content').textContent,/Start with your workspace/,'Setup starts with the workspace.');assert.match(ui.$('setup-content').textContent,/add folders later from the sidebar/);
   ui.$('setup-back').click();await flush();assert.equal(dialog.dataset.screen,'welcome','Back from the first step returns to the welcome.');ui.document.querySelector('.onboarding-cta').click();await flush();
   ui.$('setup-next').click();await flush();
-  assert.match(ui.$('setup-content').textContent,/Choose your working style/);
-  const styles=()=>ui.document.querySelectorAll('.setup-style');
-  assert.deepEqual(styles().map(card=>card.dataset.view),['normal','flow']);assert.deepEqual(styles().map(card=>card.getAttribute('aria-checked')),['true','false'],'Normal is chosen until you pick.');
-  assert.match(styles()[1].textContent,/Codeshi chooses/);assert.match(styles()[0].textContent,/You choose/);
-  styles().find(card=>card.dataset.view==='flow').click();await flush();assert.deepEqual(styles().map(card=>card.getAttribute('aria-checked')),['false','true']);
-  ui.$('setup-next').click();await flush();
-  assert.match(ui.$('setup-content').textContent,/Connect your agents/);assert.match(ui.$('setup-content').textContent,/your subscription/);assert.match(ui.$('setup-content').textContent,/In Flow, Codeshi chooses the agent/);
+  assert.match(ui.$('setup-content').textContent,/Connect your agents/);assert.match(ui.$('setup-content').textContent,/your subscription/);assert.match(ui.$('setup-content').textContent,/switch to Auto in the message box/);
   ui.document.querySelectorAll('.setup-agent-select').find(button=>button.textContent.startsWith('Claude')).click();await flush();ui.$('setup-next').click();await flush();
   assert.match(ui.$('setup-content').textContent,/Make it yours/);
   const model=ui.labelledInput('Default model');model.value='gpt-6.1-sol';model.dispatchEvent(new UIEvent('change'));
@@ -1204,16 +1198,15 @@ test('first run welcomes, walks through the workspace, the working style, the ag
   ui.document.querySelectorAll('.setup-theme').find(button=>button.dataset.appearance==='light').click();await flush();
   ui.$('close-setup').click();await flush();assert.equal(dialog.open,false);
   const saved=ui.requests.filter(request=>request.path==='/api/preferences'&&request.method==='POST').at(-1).body;
-  assert.deepEqual(saved.defaults,{provider:'claude',model:'gpt-6.1-sol',effort:'high',mode:'read',billing:'subscription',view:'flow'});assert.equal(saved.theme,undefined);
+  assert.deepEqual(saved.defaults,{provider:'claude',model:'gpt-6.1-sol',effort:'high',mode:'read',billing:'subscription',view:'normal'});assert.equal(saved.theme,undefined);
   assert.deepEqual(ui.requests.filter(request=>request.path==='/api/appearance'&&request.method==='POST').map(request=>request.body.theme),['light'],'The theme is saved once, the same way as from the status bar.');
-  assert.equal(saved.onboarding.step,3);assert.equal(saved.onboarding.dismissed,true);
-  ui.$('open-setup').click();await flush();assert.equal(dialog.dataset.screen,'flow');assert.match(ui.$('setup-step-status').textContent,/4 of 5/,'Setup resumes where it was left.');
+  assert.equal(saved.onboarding.step,2);assert.equal(saved.onboarding.dismissed,true);
+  ui.$('open-setup').click();await flush();assert.equal(dialog.dataset.screen,'flow');assert.match(ui.$('setup-step-status').textContent,/3 of 4/,'Setup resumes where it was left.');
   ui.$('setup-next').click();await flush();assert.match(ui.$('setup-content').textContent,/Know when an agent needs you/,'Alerts are the last step.');assert.equal(ui.$('setup-next').textContent,'Finish');
   ui.$('setup-next').click();await flush();assert.equal(dialog.dataset.screen,'done');
   const summary=ui.$('setup-hero-content').textContent;
-  assert.match(summary,/You start in Flow/);assert.match(summary,/Claude Code/);assert.match(summary,/Light theme/);assert.match(summary,/read only/);assert.match(summary,/No workspace yet/);
+  assert.match(summary,/Claude Code starts the conversation/);assert.match(summary,/Light theme/);assert.match(summary,/read only/);assert.match(summary,/No workspace yet/);
   ui.document.querySelector('.onboarding-cta').click();await flush();assert.equal(dialog.open,false);assert.equal(ui.$('setup-progress').textContent,'Review');
-  assert.equal(ui.storage.get('throughline:flow'),'on','Flow opens with the first workspace.');
   assert.equal(ui.window.relayBillingConfirmed,undefined,'Setup does not accept API charges.');
   assert.equal(ui.requests.filter(request=>/\/(?:messages|continue|connect)$/.test(request.path)).length,0);
   const completed=ui.requests.filter(request=>request.path==='/api/preferences'&&request.method==='POST').at(-1).body;assert.equal(completed.onboarding.completed,true);
@@ -1248,7 +1241,7 @@ test('the preference this browser cached paints first, then the saved preference
 });
 
 test('an appearance chosen in the status bar survives reopening the setup checklist',async()=>{
-  const ui=await browser({theme:true,setup:true,savedPreferences:{appearance:'graphite',onboarding:{step:3}}});
+  const ui=await browser({theme:true,setup:true,savedPreferences:{appearance:'graphite',onboarding:{step:2}}});
   appearanceButton(ui,'light').click();await flush();assert.equal(palette(ui),'light');
   ui.window.relaySetup.open();await flush();
   assert.deepEqual(pressedCards(ui),['Light'],'Setup shows the choice made in the status bar.');
@@ -1257,7 +1250,7 @@ test('an appearance chosen in the status bar survives reopening the setup checkl
 });
 
 test('Settings, setup, the status bar and other windows agree on one appearance preference',async()=>{
-  const ui=await browser({theme:true,setup:true,workbench:true,systemDark:true,savedPreferences:{onboarding:{step:3}}});
+  const ui=await browser({theme:true,setup:true,workbench:true,systemDark:true,savedPreferences:{onboarding:{step:2}}});
   ui.$('relay-settings').click();await flush();
   assert.equal(ui.$('settings-title').textContent,'General');assert.equal(ui.$('workbench').open,false,'Settings is separate from Ask a friend.');
   await ui.window.relaySettings.open('preferences');await flush();
@@ -1282,12 +1275,12 @@ test('Settings, setup, the status bar and other windows agree on one appearance 
 });
 
 test('setup resumes its saved step without importing, and failed saves keep the current step',async()=>{
-  const ui=await browser({empty:true,existing:false,setup:true,insights:true,savedPreferences:{onboarding:{step:3,dismissed:true}}});
-  assert.equal(ui.$('setup-dialog').open,false);ui.$('open-setup').click();await flush();assert.match(ui.$('setup-step-status').textContent,/4 of 5/,'A saved step resumes where it was left.');
+  const ui=await browser({empty:true,existing:false,setup:true,insights:true,savedPreferences:{onboarding:{step:2,dismissed:true}}});
+  assert.equal(ui.$('setup-dialog').open,false);ui.$('open-setup').click();await flush();assert.match(ui.$('setup-step-status').textContent,/3 of 4/,'A saved step resumes where it was left.');
   assert.equal(ui.document.querySelector('.setup-import-card'),null);assert.equal(ui.$('import-dialog').open,false);
   assert.equal(ui.requests.some(request=>request.path==='/api/import-sources'),false,'Onboarding does not discover or import chats.');
   ui.setIntercept((request,next)=>request.path==='/api/preferences'&&request.method==='POST'?response({error:'Preferences could not be written.'},503):next());
-  ui.$('setup-back').click();await flush();assert.match(ui.$('setup-step-status').textContent,/4 of 5/);assert.equal(ui.$('setup-error').hidden,false);assert.match(ui.$('setup-error').textContent,/could not be written/);
+  ui.$('setup-back').click();await flush();assert.match(ui.$('setup-step-status').textContent,/3 of 4/);assert.equal(ui.$('setup-error').hidden,false);assert.match(ui.$('setup-error').textContent,/could not be written/);
 });
 
 test('setup creates the workspace from folder paths typed under Enter folder paths instead when Continue is pressed (#165)',async()=>{
@@ -1297,14 +1290,14 @@ test('setup creates the workspace from folder paths typed under Enter folder pat
   assert.equal(ui.$('setup-content').querySelectorAll('textarea').length,1,'The folder paths field is shown.');
   const typeInto=text=>{const field=ui.$('setup-content').querySelectorAll('textarea')[0];field.value=text;field.dispatchEvent(new UIEvent('input'));};
   typeInto('  ');ui.$('setup-next').click();await flush();
-  assert.equal(creations().length,0,'Blank lines create nothing.');assert.match(ui.$('setup-step-status').textContent,/2 of 5/);
-  ui.$('setup-back').click();await flush();assert.match(ui.$('setup-step-status').textContent,/1 of 5/);
+  assert.equal(creations().length,0,'Blank lines create nothing.');assert.match(ui.$('setup-step-status').textContent,/2 of 4/);
+  ui.$('setup-back').click();await flush();assert.match(ui.$('setup-step-status').textContent,/1 of 4/);
   // Typed paths are used by Continue, once, before the next step shows.
   typeInto(['/workspace/example/frontend','',' /workspace/example/backend '].join(String.fromCharCode(10)));
   ui.$('setup-next').click();await flush();await flush();
   assert.equal(creations().length,1,'Continue creates the workspace from the typed paths.');
   assert.deepEqual(creations()[0].body.folders,['/workspace/example/frontend','/workspace/example/backend']);
-  assert.match(ui.$('setup-step-status').textContent,/2 of 5/,'It then moves on.');
+  assert.match(ui.$('setup-step-status').textContent,/2 of 4/,'It then moves on.');
   ui.$('setup-back').click();await flush();
   assert.match(ui.$('setup-content').textContent,/frontend is ready/,'Going back shows the workspace that was made.');
   assert.equal(creations().length,1,'Coming back and pressing Continue again does not create it twice.');
@@ -1318,11 +1311,7 @@ test('setup keeps keyboard focus on a choice when the step is rebuilt, and tells
   assert.equal(focused().className,'setup-ready','With the folder button gone, focus lands on the result.');
   assert.match(ui.$('setup-announce').textContent,/frontend, /,'The folder check is announced when it arrives.');
   ui.$('setup-next').click();await flush();
-  assert.deepEqual(ui.$('setup-steps').children.map(entry=>entry.getAttribute('aria-label')),['Workspace, done',null,null,null,null]);
-  const card=view=>ui.document.querySelectorAll('.setup-style').find(entry=>entry.dataset.view===view);
-  card('flow').focus();card('flow').click();await flush();
-  assert.equal(focused(),card('flow'),'Choosing a style keeps focus on it.');assert.equal(card('flow').getAttribute('aria-checked'),'true');assert.equal(card('flow').tabIndex,0);
-  ui.$('setup-next').click();await flush();
+  assert.deepEqual(ui.$('setup-steps').children.map(entry=>entry.getAttribute('aria-label')),['Workspace, done',null,null,null]);
   const agent=name=>ui.document.querySelectorAll('.setup-agent-select').find(entry=>entry.textContent.startsWith(name));
   agent('Claude').focus();agent('Claude').click();await flush();
   assert.equal(focused(),agent('Claude'),'Choosing an agent keeps focus on it.');
@@ -1520,10 +1509,10 @@ test('Find in Conversation, Find Next and Find Previous do what ⌘F, Enter and 
 
 test('the menu bar follows the page: the workspace, a run, the agent, Continue, Files, Git activity and the first nine workspaces',async()=>{
   const web=await browser({desktopControls:true,insights:true,historyUI:true,filesUI:true});assert.equal(web.menuStates.length,0,'The browser has no menu bar.');
-  const none=await browser({empty:true,existing:false,desktop:true,desktopControls:true,historyUI:true});assert.deepEqual(none.menuStates.at(-1),{workspace:false,running:false,agent:'codex',codex:false,claude:false,gemini:false,continue:null,files:false,git:false,terminal:false,flow:false,flowLocked:false,imports:false,export:false,workspaces:[]});
+  const none=await browser({empty:true,existing:false,desktop:true,desktopControls:true,historyUI:true});assert.deepEqual(none.menuStates.at(-1),{workspace:false,running:false,agent:'codex',codex:false,claude:false,gemini:false,continue:null,files:false,git:false,terminal:false,imports:false,export:false,workspaces:[]});
   const ui=await browser({desktop:true,desktopControls:true,moreProjects:true,insights:true,historyUI:true,filesUI:true,stored:{'ai-relay:sidebar-level:project-one':'folder'}}),shown=()=>ui.menuStates.at(-1);
   const workspaces=[{name:'Example workspace',current:true},{name:'Other workspace',current:false}];
-  assert.deepEqual(shown(),{workspace:true,running:false,agent:'codex',codex:true,claude:true,gemini:false,continue:null,files:false,git:false,terminal:false,flow:false,flowLocked:false,imports:true,export:false,workspaces});
+  assert.deepEqual(shown(),{workspace:true,running:false,agent:'codex',codex:true,claude:true,gemini:false,continue:null,files:false,git:false,terminal:false,imports:true,export:false,workspaces});
   const reported=ui.menuStates.length;ui.window.dispatchEvent(new UIEvent('relay-state'));await flush();assert.equal(ui.menuStates.length,reported,'An unchanged state is not sent again.');
   ui.$('select-claude').click();await flush();assert.equal(shown().agent,'claude');
   ui.$('toggle-explorer').click();await flush();assert.equal(shown().files,true);
@@ -3301,9 +3290,9 @@ test('the compact control stays icon-only in every state and explains automatic 
   assert.equal(ui.$('compact-context').dataset.meterState, 'known');
   assert.match(ui.$('compact-context').getAttribute('aria-label'), /Current context/);
   assert.equal(ui.$('compact-context').getAttribute('aria-busy'), 'false');
-  for (const flow of [false, true]) {
+  for (const routed of [false, true]) {
     c.contextControl = { hasSession: true, legacy: true, used: null, thresholdTokens: 75000, rollover: true };
-    if (flow) ui.window.relayFlow.enter();
+    c.routing = routed ? { mode: 'smart', allowApi: false, check: false } : null;
     await ui.window.relayUI.refresh(); await flush();
     assert.equal(ui.$('compact-context').hidden, false);
     assert.equal(ui.$('compact-context').disabled, false);
@@ -3311,7 +3300,7 @@ test('the compact control stays icon-only in every state and explains automatic 
     assert.match(ui.$('compact-context').getAttribute('aria-label'), /Refresh on next send/);
     ui.$('compact-context').click(); await flush();
     assert.match(ui.$('compact-confirm-description').textContent, /refresh automatically.*next message to Codex/);
-    if (flow) assert.doesNotMatch(ui.$('compact-confirm-note').textContent, /Settings → General → Context limit/);
+    if (routed) assert.doesNotMatch(ui.$('compact-confirm-note').textContent, /Settings → General → Context limit/);
     else assert.match(ui.$('compact-confirm-note').textContent, /Change the refresh limit in Settings → General → Context limit/);
     assert.equal(ui.$('compact-confirm').hidden, true, 'An automatic refresh needs no redundant manual action.');
     assert.equal(ui.$('compact-context-reading').hidden, true);
@@ -3841,7 +3830,7 @@ test('the task plan keeps its list open during progress and closes it for anothe
   assert.equal(ui.$('run-plan').hidden,true,'An empty plan has no blank card.');
 });
 
-test('routing is chosen in the Agents panel’s Routing section, which Flow shows; the model button then shows the mode, and the agent is chosen on Send',async()=>{
+test('routing is chosen as Auto in the model picker or the Agents panel’s Routing section, in Normal too; the model button then shows the mode, and the agent is chosen on Send',async()=>{
   const ui=await browser({modelPickerUI:true,agentsUI:true,insights:true}),conversation=ui.canonical.get('project-one'),choices=[],handoff=[];let preferences={threshold:90,automatic:false};
   ui.setIntercept((request,next)=>{
     if(request.path.endsWith('/routing')){choices.push(request.body);conversation.routing=request.body.mode?{mode:request.body.mode,allowApi:request.body.allowApi===true,check:request.body.check===true}:null;return response(conversation);}
@@ -3852,19 +3841,27 @@ test('routing is chosen in the Agents panel’s Routing section, which Flow show
   assert.equal(ui.$('auto-button'),null,'Routing has no button of its own in the message box.');
   assert.equal(ui.$('picked-agent').textContent,'Codex');
   ui.$('open-agents').click();await flush();await flush();
-  assert.equal(ui.$('agents-routing').hidden,true,'Routing belongs to Flow; the normal view hides it.');assert.equal(ui.$('agents-routing-note').hidden,false);
-  ui.window.relayFlow={isOn:()=>true,isRouted:()=>true,view:()=>'flow'};ui.window.dispatchEvent(new UIEvent('relay-flow'));await flush();
-  assert.equal(ui.$('agents-routing').hidden,false,'In Flow the section shows.');assert.equal(ui.$('agents-routing-note').hidden,true);
+  assert.equal(ui.$('agents-routing').hidden,false,'Routing shows in the normal view too.');assert.equal(ui.$('agents-routing-note'),null);
   const options=()=>ui.$('routing-options').querySelectorAll('.routing-option');
-  assert.deepEqual(options().map(row=>row.querySelector('strong').textContent),['Saver','Smart','Ultra'],'No manual mode: Flow always routes.');
-  assert.match(options()[1].textContent,/Matches the model and effort to each message/,'Each mode says what it does.');
-  assert.deepEqual(options().map(row=>row.getAttribute('aria-checked')),['false','false','false']);
-  options()[1].click();await flush();await flush();
+  assert.deepEqual(options().map(row=>row.querySelector('strong').textContent),['Off','Saver','Smart','Ultra'],'Off is choosing yourself.');
+  assert.match(options()[2].textContent,/Matches the model and effort to each message/,'Each mode says what it does.');
+  assert.deepEqual(options().map(row=>row.getAttribute('aria-checked')),['true','false','false','false']);
+  assert.equal(ui.$('agents-handoff').hidden,false,'Choosing yourself, handoff has its own settings.');
+  // Auto heads the model picker, in every view.
+  ui.$('model-picker-button').click();await flush();
+  const autoRows=()=>ui.$('picker-models').querySelectorAll('.auto-choice');
+  assert.deepEqual(autoRows().map(row=>row.dataset.mode),['smart','saver','ultra']);
+  assert.deepEqual(autoRows().map(row=>row.getAttribute('aria-selected')),['false','false','false']);
+  autoRows()[0].click();await flush();await flush();
   assert.deepEqual(choices[0],{mode:'smart',allowApi:false,check:false,executionRevision:0});
-  assert.equal(ui.$('picked-agent').textContent,'Routing');assert.equal(ui.$('picked-model').textContent,'Smart');
+  assert.equal(ui.$('picked-agent').textContent,'Auto');assert.equal(ui.$('picked-model').textContent,'Smart');
   assert(ui.$('model-picker-button').classList.contains('routing'));assert.equal(ui.$('effort-button').hidden,true,'Routing chooses the effort with the model.');
-  ui.$('open-agents').click();ui.$('model-picker-button').click();await flush();
-  assert.equal(ui.$('agents-panel').hidden,false,'The model button opens Routing while it is on.');
+  assert.deepEqual(options().map(row=>row.getAttribute('aria-checked')),['false','false','true','false'],'The Agents panel shows the same choice.');
+  assert.equal(ui.$('agents-handoff').hidden,true,'With routing on, handoff follows its mode.');
+  ui.$('model-picker-button').click();await flush();
+  assert.equal(autoRows().find(row=>row.getAttribute('aria-selected')==='true')?.dataset.mode,'smart','The model button opens the picker on Auto’s mode while it is on.');
+  assert.equal(ui.$('picker-models').querySelectorAll('.model-choice:not(.auto-choice)').filter(row=>row.getAttribute('aria-selected')==='true').length,0,'No model is marked while Auto chooses.');
+  ui.window.relayModelPicker.close();
 
   ui.$('message-input').value='Refactor the payment module into services';ui.fire('message-input','input');
   assert.equal(ui.$('route-preview'),null,'The agent is chosen on Send, so nothing above the box guesses at it.');
@@ -3892,8 +3889,8 @@ test('routing is chosen in the Agents panel’s Routing section, which Flow show
   ui.$('handoff-threshold').value='80';ui.fire('handoff-threshold','change');await flush();
   ui.$('handoff-automatic').checked=true;ui.fire('handoff-automatic','change');await flush();
   assert.deepEqual(handoff,[{threshold:80},{automatic:true}]);
-  ui.window.relayFlow.isOn=()=>false;ui.window.relayFlow.isRouted=()=>false;ui.window.relayFlow.view=()=>'normal';ui.window.dispatchEvent(new UIEvent('relay-flow'));await flush();
-  assert.equal(ui.$('agents-routing').hidden,true,'Back in the normal view the section goes.');
+  assert.deepEqual(options().map(row=>row.querySelector('strong').textContent),['Off','Saver','Smart','Ultra'],'Normal offers Off alongside the Auto modes.');
+  assert.equal(ui.$('agents-routing').hidden,false,'The routing section stays in Agents.');
   ui.$('select-codex').click();await flush();await flush();
   assert.deepEqual(choices.at(-1),{mode:null,executionRevision:0});assert.equal(ui.$('picked-agent').textContent,'Codex','Choosing an agent yourself turns routing off.');
   ui.$('open-git').click();await flush();
@@ -3979,10 +3976,10 @@ test('the search bar at the top finds workspaces, files in every workspace and a
   ui.runTimers();await flush();await flush();
   assert.deepEqual(searches,['sett']);
   assert.deepEqual(results.querySelectorAll('.command-group').map(node=>node.textContent),['Files','Actions']);
-  assert.deepEqual(labels(),['settings.js','Settings','General settings: view and keep awake','Appearance settings: theme and text size','Routing and handoff settings','Testing settings','Phone and remote access settings','Update settings','Alert settings: banners, sounds, the Dock and the menu bar','Voice settings']);
+  assert.deepEqual(labels(),['settings.js','Settings','General settings: keep awake and language','Appearance settings: theme and text size','Routing and handoff settings','Testing settings','Phone and remote access settings','Update settings','Alert settings: banners, sounds, the Dock and the menu bar','Voice settings']);
   assert.match(results.querySelectorAll('.command-result')[0].textContent,/Other workspace · src/);
   search.value='>sett';ui.fire('workspace-search','input');ui.runTimers();await flush();
-  assert.deepEqual(labels(),['Settings','General settings: view and keep awake','Appearance settings: theme and text size','Routing and handoff settings','Testing settings','Phone and remote access settings','Update settings','Alert settings: banners, sounds, the Dock and the menu bar','Voice settings'],'A leading > shows actions only.');assert.deepEqual(searches,['sett'],'Actions-only searches look up no files.');
+  assert.deepEqual(labels(),['Settings','General settings: keep awake and language','Appearance settings: theme and text size','Routing and handoff settings','Testing settings','Phone and remote access settings','Update settings','Alert settings: banners, sounds, the Dock and the menu bar','Voice settings'],'A leading > shows actions only.');assert.deepEqual(searches,['sett'],'Actions-only searches look up no files.');
   search.dispatchEvent(new UIEvent('keydown',{key:'Enter',preventDefault(){}}));
   assert.equal(settings,1);assert.equal(search.value,'','Running a result clears the search.');assert.equal(results.hidden,true);
   search.value='sett';ui.fire('workspace-search','input');ui.runTimers();await flush();await flush();
@@ -4198,20 +4195,6 @@ test('the Git panel separates tracked edits from untracked folders and shows vis
   assert.match(ui.$('git-summary').textContent, /1 untracked folder/);
   assert.equal(ui.$('git-commit-button').textContent, 'Commit');
   assert.equal(ui.$('git-commit-button').disabled, true);
-});
-
-test('Flow Changes card counts tracked files separately from collapsed untracked folders', async () => {
-  const ui = await flowBrowser();
-  const primary = { folderId: 'frontend', name: 'throughline', available: true, branch: 'main', totalChanges: 10, changes: Array.from({ length: 10 }, (_, i) => ({ path: `file-${i + 1}.js`, code: ' M', staged: false, added: 1 })), stagedPaths: [], commits: [] };
-  const secondary = { folderId: 'web', name: 'codeshi-web', available: true, branch: 'main', totalChanges: 1, changes: [{ path: 'launch-video/', code: '??', staged: false, fileCount: 68 }], stagedPaths: [], commits: [] };
-  ui.setIntercept((request, next) => request.path === '/api/git' && request.method === 'GET' ? response({ checkedAt: new Date().toISOString(), repositories: [primary, secondary] }) : next());
-  ui.window.relayFlow.enter(); await flush();
-  await ui.window.relayGit.refresh(); await flush();
-  const card = ui.$('flow-card-changes');
-  assert.equal(card.querySelector('.flow-panel-count').textContent, '10');
-  assert.deepEqual(card.querySelectorAll('.flow-subhead').map(node => node.textContent), ['throughline10', 'Untracked folders1']);
-  assert.deepEqual(card.querySelectorAll('.flow-fold').map(node => node.textContent), ['2 more']);
-  assert.match(card.textContent, /launch-video\/.*codeshi-web.*68 files/);
 });
 
 test('with nothing staged, Commit commits only changed files and leaves untracked folders unstaged unless staged', async () => {
@@ -4716,10 +4699,12 @@ test('a voice conversation keeps listening, sends on a final “send”, adds to
   const stream = () => ui.eventSources.filter(source => source.url.startsWith('/api/voice/stream')).at(-1);
   const starts = () => posts.filter(([action]) => action === 'start').length;
   const pause = async () => { ui.runTimers(); await flush(); };
-  // Conversation belongs to Flow: outside it the microphone dictates, and there is no mode arrow.
-  const flow = on => { ui.$('app-shell').classList.toggle('flow', on); ui.window.dispatchEvent(new UIEvent('relay-flow')); };
+  // Conversation belongs to Normal view: in Plan view the microphone dictates, and there is no mode arrow.
+  const plan = on => { ui.$('app-shell').classList.toggle('plan', on); ui.window.dispatchEvent(new UIEvent('relay-flow')); };
+  assert.match(mic.title, /^Start a voice conversation/); assert.equal(ui.$('voice-mode').hidden, false);
+  plan(true);
   assert.match(mic.title, /^Voice input/); assert.equal(ui.$('voice-mode').hidden, true);
-  flow(true);
+  plan(false);
   assert.match(mic.title, /^Start a voice conversation/); assert.equal(ui.$('voice-mode').hidden, false);
   const choice = mode => [...ui.$('voice-menu').children].find(item => item.dataset.mode === mode);
   assert.equal(choice('conversation').getAttribute('aria-checked'), 'true');
@@ -4790,9 +4775,9 @@ test('a voice conversation keeps listening, sends on a final “send”, adds to
   now += 2500; send('partial', { text: 'Send.' }); await pause();
   assert.equal(ui.requests.filter(request => request.path.endsWith('/messages')).at(-1).body.text, 'one more thing Rename the file.');
 
-  // Leaving Flow ends the conversation.
+  // Entering Plan ends the conversation.
   assert.equal(ui.window.relayVoice.conversation(), true);
-  flow(false);
+  plan(true);
   assert.equal(ui.window.relayVoice.conversation(), false); assert.equal(mic.getAttribute('aria-pressed'), 'false'); assert.equal(ui.$('voice-mode').hidden, true);
 });
 
@@ -5210,14 +5195,14 @@ function alertSettings(ui) {
 }
 
 test('setup ends with Needs you: a chip for each way, Try it, and the status pill', async () => {
-  const ui = await browser({ setup: true, alertsUI: true, desktop: true, savedPreferences: { onboarding: { step: 4 } } }), { posts, saved } = alertSettings(ui), played = [], tried = [];
+  const ui = await browser({ setup: true, alertsUI: true, desktop: true, savedPreferences: { onboarding: { step: 3 } } }), { posts, saved } = alertSettings(ui), played = [], tried = [];
   // A stand-in for Web Audio that records the first note of each sound played: 880 Hz is Needs you.
   ui.window.AudioContext = class { constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; this.notes = 0; }
     createGain() { return { gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
     createOscillator() { return { type: '', frequency: { setValueAtTime: (value, at) => { if (value === 880 && at < 0.1) played.push(['attention', 70]); } }, connect() {}, start() {}, stop() {} }; } };
   ui.window.relayDesktop = { ...ui.window.relayDesktop, tryAlert: async moment => { tried.push(moment); return { panel: false, banner: 'shown', badge: true, bounce: 'when-away' }; }, tryPill: async () => { tried.push('pill'); return true; } };
   ui.$('open-setup').click(); await flush(); await flush();
-  assert.match(ui.$('setup-step-status').textContent, /5 of 5/); assert.match(ui.$('setup-content').textContent, /Know when an agent needs you/);
+  assert.match(ui.$('setup-step-status').textContent, /4 of 4/); assert.match(ui.$('setup-content').textContent, /Know when an agent needs you/);
   assert.deepEqual(ui.document.querySelectorAll('.alert-moment').map(card => card.dataset.moment), ['attention'], 'Only Needs you; the rest is in Settings.');
   const chips = () => ui.document.querySelectorAll('.alert-chip');
   assert.deepEqual(chips().map(chip => [chip.dataset.channel, chip.textContent, chip.getAttribute('aria-pressed')]),
@@ -5693,12 +5678,12 @@ test('Settings has its own pages, keeps Ask a friend separate and opens Accounts
   assert.equal(ui.$('settings').open, true); assert.equal(ui.$('settings-title').textContent, 'Agents & accounts');
 });
 
-test('Settings puts each subject on its own page, switches the view from General and remembers a larger text size', async () => {
+test('Settings puts each subject on its own page and remembers a larger text size', async () => {
   const ui = await browser({ workbench: true, theme: true, flowUI: true, desktop: true });
   const page = name => ui.$('settings-content').querySelectorAll('.settings-page').find(section => section.dataset.page === name);
   const labels = name => page(name).querySelectorAll('.settings-row-label').map(label => label.textContent);
   await ui.window.relaySettings.open('general'); await flush();
-  assert.deepEqual(labels('general'), ['View', 'Export task usage', 'Keep awake']);
+  assert.deepEqual(labels('general'), ['Export task usage', 'Keep awake']);
   assert.deepEqual(labels('appearance'), ['Theme', 'Text size']);
   assert.deepEqual(labels('routing'), ['Offer a handoff near a usage limit', 'Hand off automatically', 'Context limit', 'Custom context limit', 'Task limits']);
   assert.deepEqual(labels('testing'), ['Testing cadence']);
@@ -5722,9 +5707,6 @@ test('Settings puts each subject on its own page, switches the view from General
   assert.equal(ui.document.documentElement.getAttribute('data-ui-size'), 'large'); assert.equal(ui.storage.get('codeshi:text-size'), 'large');
   page('appearance').querySelectorAll('button').find(button => button.textContent === 'Default').click(); await flush();
   assert.equal(ui.document.documentElement.getAttribute('data-ui-size'), null);
-  await ui.window.relaySettings.open('general'); await flush();
-  const view = page('general').querySelectorAll('button').filter(button => ['Normal', 'Flow'].includes(button.textContent));
-  assert.deepEqual(view.map(button => button.getAttribute('aria-pressed')), ['true', 'false']);
 });
 
 test('Settings searches across pages, restores its page on Escape and handles no matches', async () => {
@@ -5860,35 +5842,67 @@ test('Accounts connects through the provider flow, preserves a draft and shows f
   assert.equal(ui.$('settings-error').hidden, false); assert.equal(ui.$('settings-error').textContent, 'Connection unavailable.'); assert.equal(ui.$('settings').open, true);
 });
 
-// Flow mode (#107): just the chat, with plain-language cards either side that read what Codeshi already recorded.
+// Normal-mode cards (#194), Plan view (#162), Auto routing (#107), and Lounge (#14).
 const flowBrowser = options => browser({ insights: true, agentsUI: true, layoutUI: true, rewindUI: true, flowUI: true, modelPickerUI: true, ...options });
-// A card's details are drawn in sections (#194); a name that isn't a section is a whole card.
-const flowText = (ui, id) => ui.$(`flow-card-${({ plans: 'usage', next: 'activity', happened: 'activity', files: 'changes' })[id] || id}`).textContent.replace(/\s+/g, ' ');
-const flowButton = (ui, id, text) => ui.$(`flow-card-${id}`).querySelectorAll('button').find(button => button.textContent === text);
+const appText = ui => ui.$('run-app').textContent.replace(/\s+/g, ' ');
+const appButton = (ui, text) => ui.$('run-app').querySelectorAll('button').find(button => button.textContent === text);
 
 const reviewFixture = () => {
   const service = { id: 'web', name: 'Web app', description: 'Review the frontend', folderId: 'frontend', folderName: 'Frontend', directory: '', command: 'npm run dev', kind: 'service', dependsOn: [], timeoutMs: 60000, ready: { url: 'http://localhost:3000/' } };
   return { plan: { version: 1, revision: 'review-one', path: '.codeshi/preview.json', profiles: [{ id: 'dev', name: 'Development', services: [service], order: ['web'], preview: { service: 'web', url: 'http://localhost:3000/' } }] }, run: null, error: null };
 };
 
-test('Flow project review prepares in the background without changing or sending the chat draft', async () => {
-  const ui = await flowBrowser(), held = deferred(); let value = { plan: null, run: null, error: null };
+test('Normal keeps Activity at the top of the Agents panel and Your app at the top of Run', async () => {
+  const ui = await flowBrowser({ commandsUI: true, boardUI: true }), chat = ui.canonical.get('project-one'); let value = reviewFixture();
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/commands/review') return response(value);
+    if (request.path === '/api/commands/review/start') { value = { ...value, run: { id: 'run-1', profileId: 'dev', revision: 'review-one', status: 'ready', steps: [{ id: 'web', name: 'Web app', status: 'ready', ready: { url: 'http://localhost:3000/' } }], preview: { service: 'web', url: 'http://localhost:3000/' } } }; return response(value.run); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.window.relayAgents.open(); await flush();
+  assert.equal(ui.$('agents-activity').hidden, true, 'A conversation with no run yet has nothing for Activity to say.');
+  Object.assign(chat, { status: 'running', activeRun: { id: 'r1', provider: 'claude', model: 'claude-opus-5-5', phase: 'tool', startedAt: new Date(Date.now() - 65000).toISOString(), plan: { steps: [{ text: 'Read the routes', status: 'done' }, { text: 'Add the status column', status: 'active' }] } } });
+  await ui.window.relayUI.refresh(); await flush();
+  const activity = ui.$('agents-activity');
+  assert.equal(activity.hidden, false); assert.equal(activity.children[0].id, 'normal-card-activity');
+  assert.match(activity.textContent, /Claude/); assert.match(activity.textContent, /Running tools/); assert.match(activity.textContent, /Add the status column/);
+  assert.equal(activity.children[0].dataset.state, 'live');
+  assert.equal(ui.$('flow-card-activity'), null, 'Flow’s own card stays out of Normal.');
+  // Your app leads Run, with the launch map's services and Start.
+  ui.window.relayCommands.open(); await flush(); await ui.window.relayProjectReview.refresh(); await flush();
+  const app = ui.$('run-app');
+  assert.equal(app.hidden, false); assert.equal(app.children[0].id, 'normal-card-app');
+  assert.match(app.textContent, /Your app/); assert.match(app.textContent, /Web app/);
+  app.querySelectorAll('button').find(button => button.textContent === 'Start').click(); await flush(); await flush();
+  assert(ui.requests.some(request => request.path === '/api/commands/review/start'), 'Start runs the launch map from Run.');
+  assert(app.querySelectorAll('button').find(button => button.textContent === 'Open preview'));
+  assert(app.querySelectorAll('button').find(button => button.textContent === 'Launch map'));
+  Object.assign(chat, { status: 'complete', activeRun: null, lastRun: { id: 'r1', provider: 'claude', status: 'complete', endedAt: new Date().toISOString() } });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('open-plan').click(); await flush(); await flush();
+  assert.equal(ui.window.relayFlow.isPlan(), true);
+  assert.equal(ui.$('agents-activity').hidden, true, 'In Plan view Normal cards stay hidden.');
+});
+
+test('project review prepares in the background from Run without changing or sending the chat draft', async () => {
+  const ui = await flowBrowser({ commandsUI: true }), held = deferred(); let value = { plan: null, run: null, error: null };
   ui.setIntercept((request, next) => {
     if (request.path === '/api/commands/review') return response(value);
     if (request.path === '/api/commands/review/prepare') return held.promise;
     return next();
   });
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.$('flow-card-app').hidden, false); assert.ok(flowButton(ui, 'app', 'Set up with an agent'));
+  ui.window.relayCommands.open(); await flush();
+  assert.equal(ui.$('run-app').hidden, false); assert.ok(appButton(ui, 'Set up with an agent'));
   Object.assign(ui.canonical.get('project-one'), { runs: [{ id: 'run-1', provider: 'codex', startedAt: '2026-11-06T09:00:00.000Z', status: 'complete' }], checkpoints: { 'run-1': { files: 2 } } });
   await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-card-app').hidden, false); assert.ok(flowButton(ui, 'app', 'Set up with an agent'));
+  assert.equal(ui.$('run-app').hidden, false); assert.ok(appButton(ui, 'Set up with an agent'));
   ui.$('message-input').value = 'Keep my feedback';
-  flowButton(ui, 'app', 'Set up with an agent').click(); await flush();
+  appButton(ui, 'Set up with an agent').click(); await flush();
   assert.equal(ui.$('message-input').value, 'Keep my feedback');
-  assert.match(flowText(ui, 'app'), /Preparing how to run your app/);
-  assert.equal(ui.$('flow-card-app').querySelector('.flow-panel-state').textContent, 'Preparing');
-  assert.equal(flowButton(ui, 'app', 'Set up with an agent'), undefined, 'Preparation cannot be submitted twice.');
+  assert.match(appText(ui), /Preparing how to run your app/);
+  assert.equal(ui.$('run-app').querySelector('.flow-panel-state').textContent, 'Preparing');
+  assert.equal(appButton(ui, 'Set up with an agent'), undefined, 'Preparation cannot be submitted twice.');
   assert.equal(ui.$('message-input').disabled, false, 'The main composer stays available.');
   const request = ui.requests.find(request => request.path.endsWith('/review/prepare'));
   assert.equal(request.projectId, 'project-one'); assert.equal(request.body.change, '');
@@ -5897,16 +5911,16 @@ test('Flow project review prepares in the background without changing or sending
   assert.equal(ui.requests.filter(request => request.path.endsWith('/review/start')).length, 0);
   value = { ...value, preparation: { id: 'prepare-one', status: 'running' } };
   held.resolve(response(value, 202)); await flush();
-  assert.match(flowText(ui, 'app'), /Preparing how to run your app/);
+  assert.match(appText(ui), /Preparing how to run your app/);
   value = { ...reviewFixture(), preparation: { id: 'prepare-one', status: 'ready' } };
   await ui.window.relayProjectReview.refresh(); await flush();
-  assert.doesNotMatch(flowText(ui, 'app'), /Preparing how to run your app/);
-  assert.match(flowText(ui, 'app'), /Web app/);
+  assert.doesNotMatch(appText(ui), /Preparing how to run your app/);
+  assert.match(appText(ui), /Web app/);
   assert.equal(ui.$('message-input').value, 'Keep my feedback');
 });
 
-test('Flow project review launches a bound profile, opens point-and-tell and prepares map changes in the background', async () => {
-  const ui = await flowBrowser({ previewUI: true }), value = reviewFixture();
+test('project review launches a bound profile, opens point-and-tell and prepares map changes in the background', async () => {
+  const ui = await flowBrowser({ commandsUI: true, previewUI: true }), value = reviewFixture();
   ui.setIntercept((request, next) => {
     if (request.path === '/api/commands/review') return response(value);
     if (request.path === '/api/commands/review/prepare') { value.preparation = { id: 'prepare-update', status: 'running' }; return response(value, 202); }
@@ -5918,14 +5932,14 @@ test('Flow project review launches a bound profile, opens point-and-tell and pre
     if (request.path === '/api/commands/review/stop') { assert.equal(request.body.runId, 'review-run'); value.run.status = 'stopped'; value.run.preview = null; value.run.steps[0].session.status = 'stopped'; return response(value.run); }
     return next();
   });
-  await ui.window.relayProjectReview.refresh(); ui.window.relayFlow.enter(); await flush();
-  const cardButton = text => ui.$('flow-card-app').querySelectorAll('button').find(button => button.textContent === text);
-  assert.ok(cardButton('Start')); assert.equal(ui.$('flow-peek').hidden, true);
+  await ui.window.relayProjectReview.refresh(); ui.window.relayCommands.open(); await flush();
+  const cardButton = text => appButton(ui, text);
+  assert.ok(cardButton('Start'));
   cardButton('Launch map').click(); await flush();
   assert.equal(ui.$('project-review-dialog').open, true); assert.match(ui.$('project-review-dialog').textContent, /npm run dev/);
   ui.$('project-review-dialog').querySelectorAll('button').find(button => button.textContent === 'Start review').click(); await flush();
-  assert.match(flowText(ui, 'app'), /Ready/); assert.equal(cardButton('Start'), undefined); assert.ok(cardButton('Stop'));
-  assert.equal(ui.$('flow-card-app').querySelector('.flow-panel-state').textContent, 'Running'); assert.match(flowText(ui, 'app'), /:3000/);
+  assert.match(appText(ui), /Ready/); assert.equal(cardButton('Start'), undefined); assert.ok(cardButton('Stop'));
+  assert.equal(ui.$('run-app').querySelector('.flow-panel-state').textContent, 'Running'); assert.match(appText(ui), /:3000/);
   cardButton('Open preview').click(); await flush();
   assert.deepEqual(ui.previewOpens, [{ projectId: 'project-one', url: 'http://localhost:3000/' }]);
   await ui.pickInPreview({ projectId: 'project-one', text: 'Change this heading', image: null }); await flush();
@@ -5940,8 +5954,8 @@ test('Flow project review launches a bound profile, opens point-and-tell and pre
   assert.deepEqual(ui.previewCloses, [{ projectId: 'project-one', urls: ['http://localhost:3000/'] }], 'Stopping the review closes its preview window.');
 });
 
-test('Flow project review opens each interface in its own preview window, and Stop review closes only the review’s own (#142)', async () => {
-  const ui = await flowBrowser({ previewUI: true }), value = reviewFixture(), profile = value.plan.profiles[0], [web] = profile.services;
+test('project review opens each interface in its own preview window, and Stop review closes only the review’s own (#142)', async () => {
+  const ui = await flowBrowser({ commandsUI: true, previewUI: true }), value = reviewFixture(), profile = value.plan.profiles[0], [web] = profile.services;
   const admin = { ...web, id: 'admin', name: 'Admin dashboard', command: 'npm run admin', ready: { url: 'http://localhost:4201/' } };
   const api = { ...web, id: 'api', name: 'API', command: 'npm run api', ready: { port: 8000 } };
   const docs = { ...web, id: 'docs', name: 'Docs', command: 'npm run docs', ready: { url: 'http://localhost:4300/' } };
@@ -5957,8 +5971,8 @@ test('Flow project review opens each interface in its own preview window, and St
     if (request.path === '/api/commands/review/stop') { value.run = { ...value.run, status: 'stopped', previews: [], preview: null, steps: value.run.steps.map(step => ({ ...step, session: step.session && { ...step.session, status: 'stopped' } })) }; return response(value.run); }
     return next();
   });
-  await ui.window.relayProjectReview.refresh(); ui.window.relayFlow.enter(); await flush();
-  const cardButton = text => ui.$('flow-card-app').querySelectorAll('button').find(button => button.textContent === text);
+  await ui.window.relayProjectReview.refresh(); ui.window.relayCommands.open(); await flush();
+  const cardButton = text => appButton(ui, text);
   assert.match(cardButton('Open Admin dashboard').title, /preview window and point at what to change/);
   cardButton('Open Web app').click(); await flush();
   cardButton('Open Admin dashboard').click(); await flush();
@@ -5970,30 +5984,28 @@ test('Flow project review opens each interface in its own preview window, and St
   assert.deepEqual(ui.previewCloses, [{ projectId: 'project-one', urls: ['http://localhost:3000/', 'http://localhost:4201/', 'http://127.0.0.1:8000/'] }], 'The review’s own services close; the port another app holds is left alone.');
 });
 
-test('Flow project review ignores a stale workspace response and retains Stop with an invalid changed map', async () => {
-  const ui = await flowBrowser({ moreProjects: true }), value = reviewFixture(), held = deferred(); let waiting = false;
+test('project review ignores a stale workspace response and retains Stop with an invalid changed map', async () => {
+  const ui = await flowBrowser({ commandsUI: true, moreProjects: true }), value = reviewFixture(), held = deferred(); let waiting = false;
   ui.setIntercept((request, next) => {
     if (request.path === '/api/commands/review' && request.projectId === 'project-one') { waiting = true; return held.promise.then(() => response(value)); }
     return next();
   });
   const refreshing = ui.window.relayProjectReview.refresh(); await flush(); assert.equal(waiting, true);
   await ui.switchProject('project-two'); held.resolve(); await refreshing; await flush();
-  ui.window.relayFlow.enter(); await flush(); assert.doesNotMatch(flowText(ui, 'app'), /Development/);
+  ui.window.relayCommands.open(); await flush(); assert.doesNotMatch(appText(ui), /Development/);
   value.error = 'The map is invalid'; value.plan = null;
   value.run = { id: 'existing', revision: 'old', profileId: 'dev', status: 'starting', steps: [] };
   ui.setIntercept((request, next) => request.path === '/api/commands/review' ? response(value) : next());
   await ui.window.relayProjectReview.refresh(); await flush();
-  assert.match(flowText(ui, 'app'), /map is invalid/);
-  assert.equal(ui.$('flow-card-app').querySelectorAll('button').find(button => button.textContent === 'Stop').disabled, false);
+  assert.match(appText(ui), /map is invalid/);
+  assert.equal(appButton(ui, 'Stop').disabled, false);
 });
 
-test('limits stay out of the message box, in Normal and Flow, and stay in Plan usage', async () => {
+test('limits stay out of the message box and stay in Plan usage', async () => {
   for (const file of ['index.html', 'insights.js', 'styles.css']) assert.doesNotMatch(fs.readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), /usage-chip/, `${file} has no usage chip.`);
   const ui = await flowBrowser({ usage: { codex: { provider: 'codex', available: true, windows: [{ id: 'primary', label: '5-hour', usedPercent: 20, resetsAt: null }] } } });
   await ui.window.relayUI.refreshAccounts({ force: true }); await flush();
   assert.match(ui.$('codex-usage').textContent, /80% left/);
-  ui.window.relayFlow.enter(); await flush();
-  assert.match(ui.$('codex-usage').textContent, /80% left/, 'Flow reads the same limits for its cards.');
 });
 
 test('message box controls move to another line instead of shrinking until they overlap', () => {
@@ -6037,167 +6049,31 @@ test('a sent message says how its agent was chosen, so slow or wrong ratings can
   assert.equal(titles[3], 'Smart: A focused change', 'Older messages have nothing to add.');
 });
 
-test('Flow retains observed native compaction counts after the run completes', async () => {
-  const ui = await flowBrowser(), c = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
-  c.lastRun = { id: 'compacted', provider: 'claude', status: 'complete', compactions: 2,
-    contextUsage: { used: 8000, capacity: 200000, estimated: true, observedAt: '2026-11-07T00:00:00Z' } };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(ui.$('flow-status-text').textContent, /Done · ≈8,000 context tokens · context organized 2×/);
-  assert.match(ui.$('flow-status').title, /2 native compaction notifications/);
-});
-
-test('Flow panels keep their places, mark attention, and expose actions without a card dialog (#194)', async () => {
-  const ui = await flowBrowser({ usage: { claude: { available: true, windows: [{ id: 'five', label: '5-hour', usedPercent: 80, resetsAt: new Date(Date.now() + 2 * 3600e3).toISOString() }] } } });
-  const chat = ui.canonical.get('project-one'); let review = { plan: null, run: null, error: null };
-  ui.setIntercept((request, next) => request.path === '/api/commands/review' ? response(review) : next());
-  await ui.window.relayUI.refreshAccounts(); ui.window.relayFlow.enter(); await flush();
-  const sides = () => ['left', 'right'].map(side => ui.$(`flow-${side}-cards`).children.map(card => card.dataset.card));
-  assert.deepEqual(sides(), [['activity', 'tasks', 'usage'], ['changes', 'app']]);
-  const usage = ui.$('flow-card-usage').querySelectorAll('.flow-plan').find(item => item.dataset.provider === 'claude');
-  assert.equal(usage.dataset.level, 'low'); assert.match(usage.textContent, /20% left/);
-  usage.querySelector('button').click(); await flush(); assert.equal(ui.$('usage-dialog').matches(':popover-open'), true); ui.$('usage-dialog').hidePopover();
-  const steps = ['Read', 'Plan', 'Write', 'Test', 'Ship'].map((text, index) => ({ text, status: index < 2 ? 'done' : index === 2 ? 'active' : 'pending' }));
-  Object.assign(chat, { status: 'running', activeRun: { id: 'run-2', provider: 'claude', phase: 'responding', startedAt: new Date(Date.now() - 125000).toISOString(), plan: { steps } }, runs: [{ id: 'run-1', provider: 'codex', startedAt: '2026-11-06T09:00:00.000Z', status: 'complete' }], checkpoints: { 'run-1': { files: 5 } } });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-card-activity').dataset.state, 'live');
-  assert.match(flowText(ui, 'activity'), /Claude.*Writing.*2 of 5/);
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('.flow-step').find(step => step.classList.contains('active')).getAttribute('aria-current'), 'step');
-  assert.equal(flowButton(ui, 'changes', 'Undo last run').disabled, true);
-  assert.equal(ui.$('flow-peek').hidden, true, 'Panel contents are available without opening a card.');
-  review = { plan: null, run: null, error: null, preparation: { id: 'prepare-1', status: 'running', approvals: 1 } };
-  await ui.window.relayProjectReview.refresh(); await flush();
-  assert.equal(ui.$('flow-card-app').dataset.state, 'attention'); assert.match(flowText(ui, 'app'), /Needs you/);
-  assert.deepEqual(sides(), [['activity', 'tasks', 'usage'], ['changes', 'app']], 'Attention does not move the wide panels away from their places.');
-  assert.equal(ui.$('flow-space').querySelector('.flow-layout-option'), null, 'Flow has one layout.');
-});
-
-test('Flow’s workspace name opens the workspace menu, and switching keeps Flow on for the other workspace', async () => {
-  const ui = await flowBrowser({ moreProjects: true, wide: true }), shell = ui.$('app-shell');
-  assert.equal(ui.window.relayUI.commands.flow(), true); await flush();
-  assert.equal(shell.classList.contains('flow'), true);
-  const name = ui.$('flow-brand-workspace');
-  assert.equal(name.hidden, false); assert.equal(name.textContent, 'Example workspace');
-  assert.equal(name.getAttribute('aria-label'), 'Workspace: Example workspace. Switch workspace');
-  name.click(); await flush();
-  const menu = ui.$('workspace-switch-menu');
-  assert.equal(menu.matches(':popover-open'), true); assert.equal(name.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(menu.querySelectorAll('[role="menuitemradio"]').map(item => item.dataset.projectId), ['project-one', 'project-two']);
-  // Pressing the name again closes the menu rather than opening it twice.
-  name.dispatchEvent(new UIEvent('pointerdown')); menu.hidePopover(); name.click(); await flush();
-  assert.equal(menu.matches(':popover-open'), false); assert.equal(name.getAttribute('aria-expanded'), 'false');
-  name.click(); await flush();
-  menu.querySelectorAll('[role="menuitemradio"]')[1].click(); await flush(); await flush();
-  assert.equal(ui.state().projectId, 'project-two');
-  assert.equal(shell.classList.contains('flow'), true, 'Flow stays on in the other workspace.');
-  assert.equal(name.textContent, 'Other workspace');
-});
-
-test('switching workspace in Flow or the Plan shows that workspace, not the side panel last used in Normal as a sheet', async () => {
-  // The side panel a docked Normal view reopens for each workspace. Flow and the Plan show an open panel as a sheet,
-  // so reopening it there covered the chat with Your changes, Your tasks, Workspace context or Your timeline.
+test('switching workspace in the Plan shows that workspace, not the side panel last used in Normal as a sheet', async () => {
+  // The side panel a docked Normal view reopens for each workspace. The Plan shows an open panel as a sheet,
+  // so reopening it there covered the canvas with Your changes, Workspace context or Your timeline.
   for (const panel of ['git', 'brief', 'timeline']) {
     const ui = await flowBrowser({ moreProjects: true, wide: true, boardUI: true, stored: { 'throughline:side-panel': panel } });
     assert.equal(ui.$(`${panel}-panel`).hidden, false, `Normal reopens ${panel}, the side panel last chosen.`);
-    assert.equal(ui.window.relayFlow.enter(), true); await flush(); await flush();
-    assert.equal(ui.window.relayFlow.view(), 'flow'); assert.equal(ui.$(`${panel}-panel`).hidden, true);
+    ui.$('open-plan').click(); await flush(); await flush();
+    assert.equal(ui.window.relayFlow.view(), 'plan'); assert.equal(ui.$(`${panel}-panel`).hidden, true);
     await ui.switchProject('project-two'); await flush();
     assert.equal(ui.state().projectId, 'project-two');
-    assert.equal(ui.$('flow-detail').open, false, `Switching workspace in Flow opens no sheet (${panel}).`);
-    assert.equal(ui.$(`${panel}-panel`).hidden, true);
-    ui.$('open-plan').click(); await flush(); await flush();
-    assert.equal(ui.window.relayFlow.view(), 'plan');
-    await ui.switchProject('project-one'); await flush();
-    assert.equal(ui.state().projectId, 'project-one');
     assert.equal(ui.$('flow-detail').open, false, `Switching workspace in the Plan opens no sheet (${panel}).`);
     assert.equal(ui.$(`${panel}-panel`).hidden, true);
-    // Normal gets back the panel that was open when Flow began.
-    ui.$('view-normal').click(); await flush(); await flush();
+    // Exit Plan gets back the panel that was open when Plan began.
+    ui.$('open-plan').click(); await flush(); await flush();
     assert.equal(ui.window.relayFlow.view(), 'normal');
     assert.equal(ui.$(`${panel}-panel`).hidden, false, `Normal brings ${panel} back.`);
   }
 });
 
-test('Flow mode shows only the chat and its cards, and leaving brings the layout back as it was', async () => {
-  const ui = await flowBrowser({ desktop: true, desktopControls: true }), shell = ui.$('app-shell');
-  ui.window.relayAgents.open(); await flush();
-  assert.equal(ui.$('agents-panel').hidden, false); assert.equal(ui.$('toggle-flow').disabled, false); assert.equal(ui.$('toggle-flow').getAttribute('aria-pressed'), 'false');
-  assert.equal(ui.window.relayUI.commands.flow(), true); await flush();
-  assert.equal(shell.classList.contains('flow'), true);
-  assert.equal(ui.$('agents-panel').hidden, true, 'The side panel steps aside.');
-  // Flow has one layout, with agents, tasks and usage on the left and files and app on the right.
-  assert.equal(shell.classList.contains('flow-cards-left'), false); assert.equal(ui.window.relayFlow.layout, undefined);
-  assert.equal(ui.$('flow-left').hidden, false); assert.equal(ui.$('flow-right').hidden, false); assert.equal(ui.$('flow-strip').hidden, true, 'A wide window keeps the cards at the side.');
-  assert.deepEqual(ui.$('flow-left').children.map(card => card.id), ['flow-status', 'flow-left-cards', 'flow-space'], 'The status line heads the rail, the cards scroll under it and the utility sections stay at the foot.');
-  assert.deepEqual(ui.$('flow-left-cards').children.map(card => card.id), ['flow-card-activity', 'flow-card-tasks', 'flow-card-usage']);
-  assert.deepEqual(ui.$('flow-right-cards').children.map(card => card.id), ['flow-card-changes', 'flow-card-app']);
-  assert.equal(ui.$('flow-left-cards').children.every(card => !card.hidden), true, 'Idle panels keep their labels and direct controls.');
-  assert.equal(ui.$('flow-status').parentNode.id, 'flow-left');
-  assert.equal(ui.$('toggle-flow').getAttribute('aria-pressed'), 'true'); assert.equal(ui.$('flow-status').hidden, false); assert.equal(ui.$('flow-status-text').textContent, 'Ready');
-  assert.equal(ui.$('toggle-flow-label').textContent, 'Flow'); assert.equal(ui.$('view-normal').getAttribute('aria-pressed'), 'false', 'One switch says which view is in use.'); assert.equal(ui.$('flow-brand').hidden, false); assert.equal(ui.$('flow-brand-workspace').textContent, 'Example workspace');
-  assert.equal(ui.$('message-input').placeholder, 'What should we build next?', 'Flow has its own voice in the message box.');
-  assert.equal(ui.$('toggle-sidebar').disabled, true); assert.equal(ui.window.relayLayout.toggleSidebar(), false, 'The sidebar waits until Flow mode is left.');
-  assert.equal(ui.menuStates.at(-1).flow, true, 'The menu bar ticks Flow Mode.');
-  // Approvals, questions and Stop live in the chat, which stays; the toggle is the one way out, and ⌘⇧F is the same command.
-  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'F', ctrlKey: true, shiftKey: true })); await flush();
-  assert.equal(shell.classList.contains('flow'), false);
-  assert.equal(ui.$('agents-panel').hidden, false, 'The side panel that was open comes back.');
-  assert.equal(ui.$('flow-left').hidden, true); assert.equal(ui.$('flow-status').hidden, true); assert.equal(ui.$('toggle-sidebar').disabled, false);
-  assert.equal(shell.classList.contains('flow-cards-left'), false, 'Normal keeps its own layout.');
-  assert.equal(ui.$('toggle-flow-label').textContent, 'Flow'); assert.equal(ui.$('flow-brand').hidden, true); assert.equal(ui.$('message-input').placeholder, 'Describe the task or ask a question…');
-  assert.equal(ui.menuStates.at(-1).flow, false); assert.equal(ui.storage.get('throughline:flow'), 'off');
-  // The choice is remembered per browser, and a workspace is needed for it.
-  const again = await flowBrowser({ stored: { 'throughline:flow': 'on' } });
-  assert.equal(again.$('app-shell').classList.contains('flow'), true, 'Flow mode comes back on the next visit.');
-  const none = await flowBrowser({ empty: true, existing: false, stored: { 'throughline:flow': 'on' } });
-  assert.equal(none.$('app-shell').classList.contains('flow'), false); assert.equal(none.$('toggle-flow').disabled, true); assert.equal(none.window.relayFlow.toggle(), false);
-});
-
-test('Flow plan usage follows the selected model and keeps weekly exhaustion visible beside five-hour allowance', async () => {
-  const ui = await flowBrowser({ wide: true, usage: { claude: { available: true, windows: [
-    { id: 'five', label: '5-hour', usedPercent: 20 }, { id: 'weekly', label: 'Weekly', usedPercent: 40 }, { id: 'opus', label: 'Weekly · Opus', scope: 'opus', usedPercent: 100 },
-  ] } } });
-  await ui.window.relayUI.refreshAccounts(); await ui.window.relayUI.selectAgentModel('claude', 'claude-sonnet');
-  ui.window.relayFlow.enter(); await flush();
-  assert.match(flowText(ui, 'usage'), /Claude\s*60% left\s*Weekly limit\s*5-hour · 80% left/);
-  assert.doesNotMatch(flowText(ui, 'usage'), /Opus/);
-  const row = () => ui.$('flow-card-usage').querySelectorAll('.flow-plan').find(item => item.dataset.provider === 'claude');
-  assert.equal(row().dataset.level, 'ok');
-  const chat = ui.canonical.get('project-one'); chat.models.claude = chat.model = 'claude-opus'; await ui.window.relayUI.refresh(); await flush();
-  assert.match(flowText(ui, 'usage'), /Claude\s*0% left\s*Weekly limit for Opus\s*5-hour · 80% left/);
-  assert.equal(row().querySelector('.flow-usage-row').dataset.level, 'critical'); assert.equal(row().dataset.level, 'critical');
-  assert.equal(ui.$('flow-card-usage').dataset.state, 'attention');
-  assert.match(ui.$('flow-strip').textContent, /Claude 0% left/);
-});
-
-test('Flow Activity shows progress and queue counts, Usage shows binding limits, and Changes offers Undo directly', async () => {
-  const later = hours => new Date(Date.now() + hours * 3600e3).toISOString();
-  const ui = await flowBrowser({ usage: { claude: { available: true, windows: [{ id: 'five', label: '5-hour', usedPercent: 38, resetsAt: later(2) }, { id: 'week', label: 'Weekly', usedPercent: 62, resetsAt: later(50) }] }, codex: { available: true, windows: [{ id: 'week', label: 'Weekly', usedPercent: 92, resetsAt: later(30) }] } } });
-  const chat = ui.canonical.get('project-one'); ui.window.relayFlow.enter(); await flush();
-  Object.assign(chat, { routing: { mode: 'balanced', allowApi: false, check: true }, queue: [{ id: 'q1', text: 'Then write the docs for it', provider: 'codex', mode: 'edit', approvalPolicy: 'ask' }],
-    runs: [{ id: 'run-1', provider: 'claude', startedAt: '2026-11-06T09:00:00.000Z', status: 'complete' }], checkpoints: { 'run-1': { files: 3 } },
-    status: 'running', activeRun: { id: 'run-3', provider: 'codex', startedAt: new Date().toISOString(), plan: { steps: [{ text: 'Read the code', status: 'done' }, { text: 'Write the tests', status: 'active' }, { text: 'Fix the bug', status: 'pending' }] } } });
-  await ui.window.relayUI.refresh(); await ui.window.relayUI.refreshAccounts(); await flush();
-  assert.match(ui.$('flow-status-text').textContent, /^Codex is on “Write the tests” · \d/);
-  assert.match(flowText(ui, 'activity'), /Codex.*Working.*1 of 3.*Read the code.*Write the tests.*Fix the bug.*1 message queued/);
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('.flow-step').map(step => step.className).join('|'), 'flow-step done|flow-step active|flow-step pending');
-  assert.match(flowText(ui, 'usage'), /Claude\s*38% left\s*Weekly limit · resets/);
-  assert.match(flowText(ui, 'usage'), /5-hour · 62% left/); assert.match(flowText(ui, 'usage'), /Codex\s*8% left/);
-  assert.equal(ui.$('flow-card-usage').dataset.state, 'attention'); assert.match(flowText(ui, 'usage'), /Flow moves new work to Claude before Codex runs out/);
-  assert.equal(flowButton(ui, 'changes', 'Undo last run').disabled, true);
-  Object.assign(chat, { status: 'complete', activeRun: null, lastRun: { id: 'run-3', provider: 'codex', status: 'complete', plan: chat.activeRun.plan } });
-  ui.setIntercept((request, next) => request.path === '/api/checkpoints/preview' ? response({ digest: 'd', files: [], run: {}, runId: request.body.target.id }) : next());
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-status-text').textContent, 'Done'); assert.doesNotMatch(flowText(ui, 'activity'), /Read the code/); assert.match(flowText(ui, 'activity'), /1 message queued/);
-  assert.equal(flowButton(ui, 'changes', 'Undo last run').disabled, false); flowButton(ui, 'changes', 'Undo last run').click(); await flush();
-  assert.deepEqual(ui.requests.filter(request => request.path === '/api/checkpoints/preview').map(request => request.body.target), [{ kind: 'run', id: 'run-1' }]);
-});
-
-test('Now’s details explain why Codeshi chose the agent, without an internal run history list (#107, #194)', async () => {
+test('Activity’s details explain why Codeshi chose the agent, without an internal run history list (#107, #194)', async () => {
   const ui = await flowBrowser({ wide: true });
   const chat = ui.canonical.get('project-one');
-  assert.equal(ui.window.relayFlow.enter(), true); await flush();
-  assert.equal(ui.$('flow-card-activity').querySelector('.flow-why'), null, 'Nothing has happened yet.');
+  ui.window.relayAgents.open(); await flush();
+  assert.equal(ui.$('agents-activity').hidden, true);
+  assert.equal(ui.$('agents-activity').querySelector('.flow-why'), null, 'Nothing has happened yet.');
   const at = minutes => new Date(Date.UTC(2026, 10, 11, 9, minutes)).toISOString();
   Object.assign(chat, { runs: [
     { id: 'r0', provider: 'claude', model: 'claude-haiku', relation: 'assessment', startedAt: at(0), endedAt: at(0), status: 'complete' },
@@ -6209,21 +6085,21 @@ test('Now’s details explain why Codeshi chose the agent, without an internal r
   ] });
   await ui.window.relayUI.refresh(); await flush();
   chat.lastRun = chat.runs[4]; await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-card-activity').querySelector('.flow-why').dataset.kind, 'handoff', 'The latest decision shows.');
-  assert.match(ui.$('flow-card-activity').querySelector('.flow-why').textContent, /Took over from Claude.*claude quota is near/);
-  assert.equal(ui.$('flow-card-activity').querySelector('[data-key="earlier-runs"]'), null, 'Run history toggle is omitted.');
-  assert.equal(ui.$('flow-card-activity').querySelector('.flow-happened'), null, 'Past runs accordion is omitted.');
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('.flow-happened-item').length, 0);
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('button').some(button => button.textContent.includes('Run history')), false);
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('button').some(button => button.textContent === 'Timeline'), false, 'Timeline is offered once, in Changes.');
+  assert.equal(ui.$('agents-activity').querySelector('.flow-why').dataset.kind, 'handoff', 'The latest decision shows.');
+  assert.match(ui.$('agents-activity').querySelector('.flow-why').textContent, /Took over from Claude.*claude quota is near/);
+  assert.equal(ui.$('agents-activity').querySelector('[data-key="earlier-runs"]'), null, 'Run history toggle is omitted.');
+  assert.equal(ui.$('agents-activity').querySelector('.flow-happened'), null, 'Past runs accordion is omitted.');
+  assert.equal(ui.$('agents-activity').querySelectorAll('.flow-happened-item').length, 0);
+  assert.equal(ui.$('agents-activity').querySelectorAll('button').some(button => button.textContent.includes('Run history')), false);
+  assert.equal(ui.$('agents-activity').querySelectorAll('button').some(button => button.textContent === 'Timeline'), false, 'Timeline is offered in the sidebar.');
 
   // When an active run has routing, it leads with why that active run was chosen
   chat.status = 'running';
   chat.activeRun = { id: 'r5', provider: 'gemini', routing: { mode: 'smart', tier: 'deep', reason: 'Deep query.' }, startedAt: at(15), endedAt: null, status: 'running' };
   await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-card-activity').querySelector('.flow-why').dataset.kind, 'route');
-  assert.match(ui.$('flow-card-activity').querySelector('.flow-why').textContent, /Chosen for a complex task.*Deep query\./);
-  assert.equal(ui.$('flow-card-activity').querySelector('[data-key="earlier-runs"]'), null);
+  assert.equal(ui.$('agents-activity').querySelector('.flow-why').dataset.kind, 'route');
+  assert.match(ui.$('agents-activity').querySelector('.flow-why').textContent, /Chosen for a complex task.*Deep query\./);
+  assert.equal(ui.$('agents-activity').querySelector('[data-key="earlier-runs"]'), null);
 
   // Manual run has no .flow-why
   chat.status = 'running';
@@ -6231,169 +6107,28 @@ test('Now’s details explain why Codeshi chose the agent, without an internal r
   chat.runs = [{ id: 'r6', provider: 'gemini', startedAt: at(16), endedAt: null, status: 'running' }];
   delete chat.lastRun;
   await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-card-activity').querySelector('.flow-why'), null, 'Manual run without routing has no reason banner.');
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('button').length, 0);
+  assert.equal(ui.$('agents-activity').querySelector('.flow-why'), null, 'Manual run without routing has no reason banner.');
+  assert.equal(ui.$('agents-activity').querySelectorAll('button').length, 0);
 });
 
-test('Flow mode card polish: extra task indicators, multi-window quota glance, and active agent highlighting (#136)', async () => {
-  const later = hours => new Date(Date.now() + hours * 3600e3).toISOString();
-  const ui = await flowBrowser({
-    usage: {
-      claude: { available: true, windows: [{ id: 'five', label: '5-hour', usedPercent: 40, resetsAt: later(3) }, { id: 'week', label: 'Weekly', usedPercent: 60, resetsAt: later(50) }] },
-      codex: { available: true, windows: [{ id: 'week', label: 'Weekly', usedPercent: 80, resetsAt: later(40) }] },
-    },
-  });
-  const chat = ui.canonical.get('project-one');
-  await ui.window.relayUI.refreshAccounts(); await flush();
-  ui.window.relayFlow.enter(); await flush();
-
-  // 1. Extra tasks with running indicator and unclipped title
-  const runningTask = { id: 'task-extra-1', title: 'Refactor background indexing engine', folderName: 'core', status: 'running', conversationId: 'lane-task-1' };
-  chat.parallelTasks = [runningTask];
-  await ui.window.relayUI.refresh(); await flush();
-  const taskEl = ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(el => el.dataset.taskId === runningTask.id);
-  assert(taskEl, 'Running extra task row exists in Tasks side by side');
-  assert.equal(taskEl.querySelector('.task-row').dataset.state, 'working', 'A running task uses the shared working icon.');
-  assert.match(flowText(ui, 'tasks'), /Refactor background indexing engine\s*Working/, 'Extra task shows unclipped title and its Working status');
-  assert.equal(ui.$('flow-card-tasks').dataset.state, 'live');
-
-  // 2. Active agent highlighting on plans card and status bar
-  chat.status = 'running';
-  chat.activeRun = { id: 'run-active', provider: 'claude', startedAt: new Date().toISOString() };
-  await ui.window.relayUI.refresh(); await flush();
-  let claudePlan = ui.$('flow-card-usage').querySelectorAll('.flow-plan').find(row => row.dataset.provider === 'claude');
-  assert(claudePlan, 'Claude plan item exists');
-  assert(claudePlan.classList.contains('flow-plan-active'), 'Executing agent has .flow-plan-active');
-  assert(claudePlan.querySelector('.flow-plan-working-badge'), 'Executing agent has Working badge');
-  assert.equal(ui.$('flow-status').dataset.provider, 'claude', 'Status bar tracks active provider');
-  const currentWork = ui.$('flow-card-activity').querySelector('.flow-now');
-  assert(currentWork, 'Executing task without steps renders prominent .flow-current-work card');
-  assert.equal(currentWork.dataset.tone, 'live');
-  assert.equal(currentWork.querySelector('.flow-plan-working-badge'), null, 'Current work shows no working badge');
-  assert.equal(currentWork.querySelector('.task-row-meta'), null, 'Current work shows no agent status or timer');
-
-  // 3. Limits in overlay window instead of expanding inline in card
-  const allLimitsBtn = claudePlan.querySelector('.flow-usage-row');
-  assert(allLimitsBtn, 'All limits button exists in card');
-  assert.match(allLimitsBtn.getAttribute('aria-label'), /Show all its limits/);
-  allLimitsBtn.click(); await flush();
-  assert.equal(ui.$('usage-dialog').matches(':popover-open'), true, 'Opens limits overlay window');
-  assert.equal(ui.$('flow-card-usage').querySelector('.flow-plan-windows'), null, 'Cards avoid expanding multi-window lists directly in the rail');
-
-  // 4. Clean status copy for idle quota stop and continuation prompt filtering
-  chat.status = 'incomplete';
-  chat.activeRun = null;
-  chat.lastRun = { id: 'run-last', provider: 'claude', status: 'failed', errorCategory: 'quota' };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('flow-status-text').textContent, 'Stopped at a usage limit');
-
-  // Draft continuation prompt does not produce synthetic error
-  chat.routing = { mode: 'smart' };
-  await ui.window.relayUI.refresh(); await flush();
-});
-
-test('Flow turns routing on with Smart by default, keeps mode changes in Agent settings, and turns routing off on leaving', async () => {
-  const ui = await flowBrowser(), chat = ui.canonical.get('project-one');
-  const bodies = [];
-  ui.setIntercept((request, next) => { if (request.path.endsWith('/routing')) { bodies.push(request.body); chat.routing = request.body.mode ? { mode: request.body.mode, allowApi: request.body.allowApi, check: request.body.check } : null; return response(clone(chat)); } return next(); });
-  await ui.window.relayUI.refreshAccounts(); await flush();
-  assert.equal(chat.routing, undefined, 'The normal view has no routing.');
-  ui.window.relayFlow.enter(); await flush();
-  assert.deepEqual(chat.routing, { mode: 'smart', allowApi: false, check: false }, 'Entering Flow turns routing on, Smart at first: Flow has no manual mode.');
-  assert.equal(bodies.at(-1).executionRevision, 0, 'The routing change carries the new-work policy revision.');
-  // The mode is chosen and shown in the message box's model picker, not repeated on a card (#194).
-  assert.doesNotMatch(ui.$('flow-left').textContent, /Smart|Routing/);
-  ui.window.relayAgents.open(); await flush();
-  assert.equal(ui.$('agents-routing').hidden, false); assert.equal(ui.$('agents-routing-note').hidden, true);
-  const ultra = ui.$('routing-options').querySelectorAll('.routing-option').find(row => row.dataset.mode === 'ultra');
-  ultra.click(); await flush();
-  assert.deepEqual(chat.routing, { mode: 'ultra', allowApi: false, check: false }, 'Agent settings change the mode without changing billing or tests.');
-  ui.$('flow-detail-close').click(); await flush();
-  ui.$('model-picker-button').click(); await flush();
-  assert.equal(ui.$('flow-detail').open, true, 'Clicking Routing from the chat field opens the overlay dialog.');
-  assert.equal(ui.$('agents-routing').classList.contains('flash'), false, 'Clicking Routing from the chat field does not highlight the section in the overlay dialog.');
-  ui.$('flow-detail-close').click(); await flush();
-  ui.window.relayFlow.leave(); await flush();
-  assert.equal(chat.routing, null, 'Leaving Flow turns routing off: the normal view picks by hand.');
-  assert.equal(ui.$('agents-routing').hidden, true); assert.equal(ui.$('agents-routing-note').hidden, false);
-  ui.window.relayFlow.enter(); await flush();
-  assert.deepEqual(chat.routing, { mode: 'ultra', allowApi: false, check: false }, 'Flow remembers the mode this workspace used last.');
-  const fresh = await flowBrowser();
-  fresh.canonical.get('project-one').routing = { mode: 'saver', allowApi: false, check: false };
-  await fresh.window.relayUI.refresh(); await flush();
-  assert.equal(fresh.canonical.get('project-one').routing, null, 'Routing found on outside Flow is turned off at the next idle moment.');
-});
-
-test('moving between the Plan and Flow while the shown conversation runs waits to turn routing on, with no error', async () => {
-  const ui = await flowBrowser(), chat = ui.canonical.get('project-one'), bodies = [];
+test('Normal repairs legacy Flow task authority saved without routing', async () => {
+  const ui = await flowBrowser(), chat = ui.canonical.get('project-one'), changes = [];
+  chat.execution = { defaults: { mode: 'normal', revision: 4 }, active: { taskId: 'previous-task', mode: 'flow', revision: 2 } };
+  chat.routing = null;
   ui.setIntercept((request, next) => {
-    if (!request.path.endsWith('/routing')) return next();
-    bodies.push(request.body);
-    if (chat.activeRun) return response({ error: 'Stop the current run before changing how agents are chosen.' }, 409);
-    chat.routing = request.body.mode ? { mode: request.body.mode, allowApi: request.body.allowApi, check: request.body.check } : null;
-    return response(clone(chat));
+    if (request.path.endsWith('/routing') && request.body.mode === null) {
+      changes.push(request.body);
+      chat.routing = null;
+      chat.execution = { defaults: { mode: 'normal', revision: 5 }, active: { taskId: 'previous-task', mode: 'normal', revision: 3 } };
+      return response(clone(chat));
+    }
+    return next();
   });
-  ui.window.relayFlow.enter(); await flush();
-  ui.$('open-plan').click(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'plan');
-  // A Plan card's task runs without routing of its own.
-  Object.assign(chat, { routing: null, status: 'running', activeRun: { id: 'card-run', provider: 'claude', startedAt: new Date().toISOString() } });
   await ui.window.relayUI.refresh(); await flush();
-  bodies.length = 0;
-  ui.window.relayFlow.enter(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
-  assert.deepEqual(bodies, [], 'Routing is not changed while the conversation runs.');
-  assert.doesNotMatch(ui.$('notice-text').textContent, /could not turn routing on/);
-  Object.assign(chat, { status: 'complete', activeRun: null, lastRun: { id: 'card-run', provider: 'claude', status: 'complete' } });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.deepEqual(chat.routing, { mode: 'smart', allowApi: false, check: false }, 'Routing is turned on once the run ends.');
+  assert.deepEqual(changes, [{ mode: null, executionRevision: 4 }], 'Normal explicitly releases previous task authority saved without routing.');
 });
 
-test('leaving Flow restores manual task control and repairs saved Flow authority without routing', async () => {
-  for (const alreadyOutside of [false, true]) {
-    const ui = await flowBrowser(), chat = ui.canonical.get('project-one'), changes = [];
-    if (!alreadyOutside) { ui.window.relayFlow.enter(); await flush(); }
-    chat.execution = { defaults: { mode: 'normal', revision: 4 }, active: { taskId: 'previous-task', mode: 'flow', revision: 2 } };
-    chat.routing = alreadyOutside ? null : { mode: 'smart' };
-    ui.setIntercept((request, next) => {
-      if (request.path.endsWith('/routing') && request.body.mode === null) {
-        changes.push(request.body);
-        chat.routing = null;
-        chat.execution = { defaults: { mode: 'normal', revision: 5 }, active: { taskId: 'previous-task', mode: 'normal', revision: 3 } };
-        return response(clone(chat));
-      }
-      return next();
-    });
-    await ui.window.relayUI.refresh(); await flush();
-    if (!alreadyOutside) { ui.window.relayFlow.leave(); await flush(); }
-    assert.deepEqual(changes, [{ mode: null, executionRevision: 4 }], 'Normal explicitly releases previous task authority even if routing was already off.');
-    assert.equal(ui.$('app-shell').classList.contains('flow'), false);
-    assert.equal(ui.$('agents-routing').hidden, true);
-  }
-});
-
-test('a narrow window keeps the Flow panels out of the chat as chips, and one opens at a time', async () => {
-  const ui = await flowBrowser({ wide: true }), chat = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
-  Object.assign(chat, { queue: [{ id: 'q1', text: 'Next thing', provider: 'codex', mode: 'edit', approvalPolicy: 'ask' }] });
-  await ui.window.relayUI.refresh(); await flush();
-  // Every media query matches in this fixture, so both rails become the chip strip.
-  assert.equal(ui.$('flow-left').hidden, true); assert.equal(ui.$('flow-right').hidden, true); assert.equal(ui.$('flow-strip').hidden, false);
-  assert.equal(ui.$('flow-strip').children[0].id, 'flow-status');
-  const chip = id => ui.$('flow-strip').querySelectorAll('.flow-chip').find(item => item.dataset.card === id);
-  chip('activity').click(); await flush();
-  assert.equal(ui.$('flow-peek-body').children[0].id, 'flow-card-activity'); assert.equal(ui.$('flow-peek-title').textContent, 'Activity');
-  assert.ok(ui.document.activeElement === ui.$('flow-peek-close')); assert.match(ui.$('flow-peek-body').textContent, /1 message queued/);
-  assert.equal(chip('activity').getAttribute('aria-pressed'), 'true');
-  chip('app').click(); await flush();
-  assert.equal(ui.$('flow-peek-body').children[0].id, 'flow-card-app');
-  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'Escape' })); await flush();
-  assert.equal(ui.$('flow-peek').hidden, true); assert.equal(ui.$('flow-card-app').parentNode.id, 'flow-right-cards');
-  assert.equal(ui.window.relayFlow.cards().length, 5);
-  assert.equal(ui.document.activeElement?.dataset.card || ui.document.activeElement?.id || ui.document.activeElement?.tagName, 'app', 'Closing returns focus to the selected chip.');
-});
-
-test('Smart results are off by default, kept out of Flow, and open in a dialog from Settings › Experimental when enabled (#139, #190)', async () => {
+test('Smart results are off by default and open in a dialog from Settings › Experimental when enabled (#139, #190)', async () => {
   const at = minute => new Date(Date.UTC(2026, 10, 5) + minute * 60000).toISOString();
   const task = (n, group, seconds) => ({ id: `task-${n}`, startedAt: at(n), endedAt: at(n + 1), status: 'complete', verification: 'passed', routing: group === 'manual' ? null : { mode: group, policy: 1 }, taskClass: { kind: 'change', size: 'standard' }, contextPolicy: 'task',
     models: [{ provider: 'codex', model: 'gpt-5', effort: 'low', role: 'builder' }], billing: ['subscription'], apiEstimateUSD: { total: null, runs: 0, billedRuns: 0 }, workingMs: seconds * 1000,
@@ -6413,12 +6148,9 @@ test('Smart results are off by default, kept out of Flow, and open in a dialog f
   });
   await ui.window.relayExperimental.reload(); await flush();
 
-  // Off by default: not in Flow, not fetched on Flow entry, and View Smart results is hidden in Settings.
+  // Off by default: nothing fetched automatically, and View Smart results is hidden in Settings.
   assert.equal(ui.window.relayExperimental.enabled('smartResults'), false);
-  assert.equal(ui.$('flow-card-results'), null);
-  ui.window.relayFlow.enter(); await flush();
   assert.equal(asked.length, 0, 'Nothing is fetched while Smart results is off.');
-  ui.window.relayFlow.leave(); await flush();
 
   await ui.window.relaySettings.open('experimental'); await flush();
   assert.equal(ui.$('settings-experimental-smartResults').checked, false);
@@ -6490,13 +6222,14 @@ test('Smart results ask for the selected workspace, and a failure is said with a
   assert.match(freshBody(), /1 task/);
 });
 
-test('Flow details use a dismissible sheet and restore the workbench when leaving', async () => {
-  const ui = await flowBrowser();
+test('Plan details use a dismissible sheet and restore the workbench when leaving', async () => {
+  const ui = await flowBrowser({ boardUI: true });
   Object.assign(ui.canonical.get('project-one'), { runs: [{ id: 'run-1', provider: 'codex', startedAt: '2026-11-06T09:00:00.000Z', status: 'complete' }], checkpoints: { 'run-1': { files: 2 } } });
   await ui.window.relayUI.refresh();
-  ui.window.relayFlow.enter(); await flush();
-  const openAgents = ui.$('model-picker-button');
-  openAgents.focus(); openAgents.click(); await flush();
+  ui.window.relayFlow.plan(); await flush();
+  // In Plan view, Agents opens in #flow-detail rather than a docked side panel.
+  const openAgents = ui.$('message-input');
+  openAgents.focus(); ui.window.relayAgents.open(); await flush();
   assert.equal(ui.$('flow-detail').open, true);
   assert.equal(ui.$('agents-panel').parentNode.id, 'flow-detail-body', 'Agents no longer opens the docked sidebar.');
   assert.equal(ui.$('flow-detail-title').textContent, 'Your agents');
@@ -6505,15 +6238,14 @@ test('Flow details use a dismissible sheet and restore the workbench when leavin
   assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('agents-panel').hidden, true);
   assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell'); assert.equal(ui.document.activeElement, openAgents);
 
-  const timeline = ui.$('flow-card-changes').querySelectorAll('button').find(button => /^Timeline:/.test(button.getAttribute('aria-label') || ''));
-  timeline.focus(); timeline.click(); await flush();
+  const openTimeline = ui.$('open-plan');
+  openTimeline.focus(); ui.window.relayTimeline.open(); await flush();
   assert.equal(ui.$('flow-detail-title').textContent, 'Your timeline');
   assert.equal(ui.$('timeline-panel').parentNode.id, 'flow-detail-body');
   assert(ui.requests.some(request => request.path === '/api/checkpoints'));
   ui.$('flow-detail').dispatchEvent(new UIEvent('cancel')); await flush();
   assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('timeline-panel').hidden, true);
-  assert.equal(ui.$('flow-peek').hidden, true, 'Wide panels need no intermediate card dialog.');
-  assert.ok(ui.document.activeElement === timeline, 'Closing returns to the direct action.');
+  assert.ok(ui.document.activeElement === openTimeline, 'Closing returns focus to the triggering element.');
 
   ui.window.relayAgents.open(); await flush();
   ui.window.relayTimeline.open(); await flush();
@@ -6524,15 +6256,15 @@ test('Flow details use a dismissible sheet and restore the workbench when leavin
   assert.equal(ui.$('flow-detail').open, false, 'Clicking the backdrop dismisses details.');
   ui.window.relayTimeline.open(); await flush();
   ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('timeline-panel').hidden, true, 'A Flow detail never leaks into the normal layout.');
+  assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('timeline-panel').hidden, true, 'A Plan sheet detail never leaks into the normal layout.');
   ui.window.relayAgents.open(); await flush();
   assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('agents-panel').hidden, false);
   assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell', 'Normal mode still opens the normal panel.');
 });
 
-test('a Flow sheet opened right after another stays open when the first one\'s close event arrives late', async () => {
-  const ui = await flowBrowser();
-  ui.window.relayFlow.enter(); await flush();
+test('a Plan sheet opened right after another stays open when the first one\'s close event arrives late', async () => {
+  const ui = await flowBrowser({ boardUI: true });
+  ui.window.relayFlow.plan(); await flush();
   ui.window.relayAgents.open(); await flush();
   assert.equal(ui.$('flow-detail').open, true);
   // Browsers fire this after a task, so it can arrive once the next sheet is already showing.
@@ -6544,227 +6276,24 @@ test('a Flow sheet opened right after another stays open when the first one\'s c
   assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell');
 });
 
-test('Flow separates its utilities across the rails and excludes shell tools until leaving', async () => {
-  const ui = await flowBrowser({ commandsUI: true, terminalUI: true, theme: true });
-  const phone = ui.$('connect-phone'), originalParent = phone.parentNode;
-  ui.window.relayPanel.show('run'); await flush();
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(phone.closest('.flow-utility')?.id, 'flow-connect');
-  assert.equal(ui.$('relay-settings').closest('.flow-utility')?.id, 'flow-space');
-  assert.equal(ui.$('flow-status').parentNode.id, 'flow-left');
-  assert.equal(ui.$('appearance-options').closest('.flow-utility')?.id, 'flow-space');
-  assert.equal(ui.window.relayPanel.isOpen(), false);
-  const buttons = ['activity', 'tasks', 'changes', 'app', 'usage'].flatMap(id => ui.$(`flow-card-${id}`).querySelectorAll('button').map(button => button.textContent));
-  assert.equal(buttons.some(text => text === 'Run commands' || text === 'Terminal'), false);
-  assert.equal(ui.window.relayUI.commands.terminal(), false);
-  ui.window.relayPanel.show('run'); ui.window.relayTerminal.open();
-  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'j', ctrlKey: true }));
-  ui.document.dispatchEvent(new UIEvent('keydown', { key: '`', ctrlKey: true }));
-  ui.document.dispatchEvent(new UIEvent('keydown', { key: '~', code: 'Backquote', ctrlKey: true, shiftKey: true }));
-  await flush();
-  assert.equal(ui.window.relayPanel.isOpen(), false, 'Menu actions and shortcuts cannot open shell tools in Flow.');
-  assert.equal(ui.requests.some(request => request.path === '/api/terminal/start'), false, 'The new-shell shortcut creates no hidden session.');
-  for (const text of ['>terminal', '>Run: your dev']) {
-    ui.$('workspace-search').value = text; ui.fire('workspace-search', 'input'); await flush();
-    assert.equal(ui.$('command-results').textContent.includes('Terminal'), false);
-    assert.equal(ui.$('command-results').textContent.includes('Run: your dev'), false);
-  }
-  ui.$('appearance-options').querySelectorAll('[data-appearance]').find(button => button.dataset.appearance === 'light').click(); await flush();
-  assert.equal(ui.document.documentElement.getAttribute('data-theme'), 'light', 'Theme controls stay functional in the separate rail.');
-  ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.window.relayPanel.isOpen('run'), true, 'The workbench tool that was open before Flow returns.');
-  assert.equal(phone.parentNode, originalParent, 'The live phone control returns to its original location.');
-  assert.equal(ui.$('relay-settings').closest('.flow-utility'), null);
-});
-
-test('dismissing Flow details in a narrow window returns to its originating card', async () => {
-  const ui = await flowBrowser({ wide: true });
-  Object.assign(ui.canonical.get('project-one'), { runs: [{ id: 'run-1', provider: 'codex', startedAt: '2026-11-06T09:00:00.000Z', status: 'complete' }], checkpoints: { 'run-1': { files: 2 } } });
-  await ui.window.relayUI.refresh();
-  ui.window.relayFlow.enter(); await flush();
-  ui.window.relayFlow.peek('changes'); await flush();
-  const timeline = ui.$('flow-card-changes').querySelectorAll('button').find(button => /^Timeline:/.test(button.getAttribute('aria-label') || ''));
-  timeline.focus(); timeline.click(); await flush();
-  assert.equal(ui.$('flow-detail').open, true); assert.equal(ui.$('flow-peek').hidden, true);
-  ui.$('flow-detail-close').click(); await flush();
-  assert.equal(ui.$('flow-peek').hidden, false);
-  assert.equal(ui.$('flow-peek-body').children[0].id, 'flow-card-changes');
-  assert.ok(ui.document.activeElement === timeline, 'Keyboard focus returns to the visible originating action.');
-  timeline.click(); await flush();
-  ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.$('flow-peek').hidden, true, 'Leaving Flow does not reopen its narrow card.');
-  assert.equal(ui.$('flow-detail').open, false);
-});
-
-
-test('narrow Flow keeps appearance, settings and phone access reachable through Your space', async () => {
-  const ui = await flowBrowser({ wide: true });
-  ui.window.relayFlow.enter(); await flush();
-  ui.$('flow-strip').querySelectorAll('.flow-chip').find(button => button.textContent === 'Your space').click(); await flush();
-  assert.equal(ui.$('flow-peek').hidden, false);
-  assert.equal(ui.$('connect-phone').closest('.flow-preferences') !== null, true);
-  assert.equal(ui.$('relay-settings').closest('.flow-preferences') !== null, true);
-  ui.$('flow-peek-close').click(); await flush();
-  assert.equal(ui.$('flow-peek').hidden, true);
-  assert.equal(ui.$('flow-space').parentNode.id, 'flow-left');
-  assert.equal(ui.$('flow-connect').parentNode.id, 'flow-right', 'The connection controls return to the right rail.');
-});
-
-
-test('Flow blocks entering and leaving while workspace work is active without changing settings', async () => {
-  const ui = await flowBrowser({ desktop: true, desktopControls: true }), chat = ui.canonical.get('project-one');
-  Object.assign(chat, { status: 'running', activeRun: { id: 'busy', provider: 'codex' } });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('toggle-flow').disabled, true); assert.equal(ui.menuStates.at(-1).flowLocked, true);
-  assert.equal(ui.window.relayUI.commands.flow(), false); assert.equal(ui.window.relayFlow.enter(), false);
-  assert.equal(ui.$('app-shell').classList.contains('flow'), false);
-  assert.match(ui.$('toggle-flow').title, /Finish or stop workspace work/);
-  Object.assign(chat, { status: 'complete', activeRun: null });
-  await ui.window.relayUI.refresh(); await flush();
-  ui.window.relayFlow.enter(); await flush();
-  Object.assign(chat, { status: 'running', activeRun: { id: 'flow-busy', provider: 'claude' } });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.window.relayFlow.leave(), false); assert.equal(ui.$('app-shell').classList.contains('flow'), true);
-  assert.equal(ui.storage.get('throughline:flow'), 'on');
-  Object.assign(chat, { status: 'complete', activeRun: null });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('toggle-flow').disabled, false);
-  ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.$('app-shell').classList.contains('flow'), false);
-  assert.equal(ui.requests.some(request => request.method === 'POST' && /handoff|tasks|messages/.test(request.path)), false, 'Changing views never starts work.');
-});
-
-test('Flow checks other tasks, review/check phases, continuation waits and unpaused queues', async () => {
-  const ui = await flowBrowser(), chat = ui.canonical.get('project-one');
-  const activities = [
-    { parallelTasks: [{ id: 'other', title: 'Other work', status: 'running' }] },
-    { reviews: [{ id: 'review', status: 'running' }] },
-    { runs: [{ id: 'check', check: { status: 'running' } }] },
-    { resume: { providers: ['codex'], mode: 'read', approvalPolicy: 'ask' } },
-    { queue: [{ id: 'q', text: 'Next work' }] },
-    { parallelTasks: [{ id: 'waiting', status: 'waiting', held: false }] },
-  ];
-  for (const activity of activities) {
-    Object.assign(chat, { parallelTasks: [], reviews: [], runs: [], resume: null, queue: [], ...activity });
-    await ui.window.relayUI.refresh(); await flush();
-    assert.equal(ui.window.relayFlow.enter(), false, JSON.stringify(activity));
-  }
-  Object.assign(chat, { parallelTasks: [], reviews: [], runs: [], resume: null, queue: [{ id: 'q', text: 'Paused work' }], queuePaused: true });
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.window.relayFlow.enter(), true); await flush();
-  assert.equal(ui.window.relayFlow.isOn(), true, 'A deliberately paused queue allows choosing a view.');
-});
-
-test('Flow refuses stale idle state and failed activity checks', async () => {
-  const ui = await flowBrowser();
-  ui.setIntercept((request, next) => request.path === '/api/status' ? response({ runningConversationId: null, workspaceActivity: { busy: true, reviewing: 1 } }) : next());
-  assert.equal(ui.window.relayFlow.enter(), true); await flush();
-  assert.equal(ui.window.relayFlow.isOn(), false, 'An unseen workspace reviewer blocks switching.');
-  assert.notEqual(ui.storage.get('throughline:flow'), 'on');
-  ui.setIntercept((request, next) => request.path === '/api/status' ? response({ error: 'Activity unavailable' }, 503) : next());
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.window.relayFlow.isOn(), false, 'Failed checks never assume the workspace is idle.');
-  assert.match(ui.$('notice-text').textContent, /Could not check workspace activity/);
-});
-
-test('Flow keeps waiting tasks and completed task threads reachable while view changes are locked', async () => {
-  const ui = await flowBrowser(), chat = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
-  const waiting = { id: 'aaaaaaaa-0000-4000-8000-000000000001', title: 'Docs', folderName: 'website', status: 'waiting', reason: 'Another task is working.' };
-  const complete = { id: 'bbbbbbbb-0000-4000-8000-000000000002', title: 'Search', folderName: 'website', status: 'complete', conversationId: 'lane-search' };
-  chat.parallelTasks = [waiting, complete];
-  ui.setIntercept((request, next) => {
-    if (request.path === '/api/conversation' && request.params.task === complete.id) return response({ ...chat, id: complete.conversationId, task: complete, resume: { providers: ['codex'], mode: 'read', approvalPolicy: 'ask' } });
-    if (request.path === `/api/tasks/${waiting.id}/discard`) { chat.parallelTasks = [complete]; return response({}); }
-    return next();
-  });
-  await ui.window.relayUI.refresh(); await flush();
-  const action = text => ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(item => item.textContent.includes(text))?.querySelector('button') || ui.$('flow-card-tasks').querySelectorAll('button').find(button => button.textContent === text);
-  assert.equal(ui.window.relayFlow.leave(), false);
-  assert.match(flowText(ui, 'tasks'), /Waiting to start/);
-  assert.match(flowText(ui, 'tasks'), /Workspace chat.*Docs.*Waiting to start.*Another task is working\..*Search/, 'Tasks beside the chat are listed with how they stand.');
-  action('Docs').click(); await flush();
-  assert.match(ui.$('task-banner').textContent, /website · Waiting/);
-  ui.$('task-banner').querySelectorAll('button').find(button => button.textContent === 'Cancel').click(); await flush();
-  assert(ui.requests.some(request => request.path === `/api/tasks/${waiting.id}/discard`));
-  assert.equal(ui.requests.some(request => request.path === `/api/tasks/${waiting.id}/start`), false, 'Opening waiting work never starts it.');
-  action('Search').click(); await flush();
-  assert.equal(ui.state().taskId, complete.id);
-  assert.equal(ui.window.relayFlow.leave(), false, 'The task’s reset wait stays protected and reachable.');
-  assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(row => row.dataset.taskId === complete.id).getAttribute('aria-current'), 'true');
-  action('Workspace chat').click(); await flush();
-  assert.equal(ui.state().taskId, null);
-  assert.equal(ui.$('task-banner').hidden, true, 'Returning clears the selected task banner.');
-});
-
-test('Flow rechecks activity during its animation and serializes view changes', async () => {
-  const ui = await flowBrowser(), chat = ui.canonical.get('project-one'), animations = [];
-  ui.$('flow-veil').animate = () => { const animation = {}; animations.push(animation); return animation; };
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(animations.length, 1); assert.equal(ui.window.relayFlow.enter(), false, 'A second transition cannot overlap the first.');
-  Object.assign(chat, { status: 'running', activeRun: { id: 'started-during-fade', provider: 'codex' } });
-  await ui.window.relayUI.refresh(); await flush();
-  animations[0].onfinish(); animations[1].onfinish(); await flush();
-  assert.equal(ui.window.relayFlow.isOn(), false); assert.equal(ui.$('app-shell').classList.contains('flow'), false);
-  assert.notEqual(ui.storage.get('throughline:flow'), 'on', 'An aborted transition does not persist the requested view.');
-});
-
-test('the Flow header spans the window, with the brand beside the window controls and the view switch at the far right, and says nothing about a preview', async () => {
-  // The page keeps the order the header's grid places: the seal and the word, then search, then the view switch last.
+test('the Plan header spans the window, with the brand beside the window controls and the Plan button at the far right, and says nothing about a preview', async () => {
+  // The page keeps the order the header's grid places: the seal and the word, then search, then the Plan button last.
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8'), start = html.indexOf('<header id="conversation-header"'), header = html.slice(start, html.indexOf('</header>', start));
   const at = marker => header.indexOf(marker);
-  assert(at('id="flow-brand"') >= 0 && at('id="flow-brand"') < at('class="command-bar"') && at('class="command-bar"') < at('id="view-switch"'), 'Brand, then search, then the view switch.');
-  const actions = header.slice(at('class="header-actions"'), at('id="header-menu"')), switcher = actions.slice(actions.indexOf('id="view-switch"'));
-  assert(switcher.indexOf('id="view-normal"') < switcher.indexOf('id="toggle-flow"') && switcher.indexOf('id="toggle-flow"') < switcher.indexOf('id="open-plan"'), 'Normal, Flow, then Plan.');
-  assert.equal(actions.lastIndexOf('<button'), actions.indexOf('<button id="open-plan"'), 'The view switch is the last control, at the far right.');
+  assert(at('id="flow-brand"') >= 0 && at('id="flow-brand"') < at('class="command-bar"') && at('class="command-bar"') < at('id="open-plan"'), 'Brand, then search, then the Plan button.');
+  const actions = header.slice(at('class="header-actions"'), at('id="header-menu"'));
+  assert(!actions.includes('id="view-switch"') && !actions.includes('id="view-normal"') && !actions.includes('id="toggle-flow"'), 'Only the Plan button sits at the right.');
+  assert.equal(actions.lastIndexOf('<button'), actions.indexOf('<button id="open-plan"'), 'The Plan button is the last control, at the far right.');
   assert.doesNotMatch(header, /preview/i);
-  // In Flow the header moves from the chat column to the top of the shell, and leaving puts it back where it was.
-  const ui = await flowBrowser({ desktop: true, desktopControls: true }), node = ui.$('conversation-header'), home = node.parentNode, index = home.children.indexOf(node);
-  ui.window.relayFlow.enter(); await flush();
+  // In Plan the header moves from the chat column to the top of the shell, and leaving puts it back where it was.
+  const ui = await flowBrowser({ boardUI: true, desktop: true, desktopControls: true }), node = ui.$('conversation-header'), home = node.parentNode, index = home.children.indexOf(node);
+  ui.window.relayFlow.plan(); await flush();
   assert.equal(node.parentNode.id, 'app-shell', 'The header leaves the chat column and spans the window.');
-  assert.equal(ui.$('flow-about'), null); assert.equal(ui.$('flow-space').querySelector('.flow-feedback'), null);
-  for (const id of ['flow-brand', 'flow-left', 'flow-right']) assert.doesNotMatch(ui.$(id).textContent, /preview|feedback/i, `${id} has no preview or feedback wording.`);
-  assert.doesNotMatch(ui.$('toggle-flow').title, /preview/i);
+  assert.equal(ui.$('flow-brand').hidden, false);
+  assert.doesNotMatch(ui.$('flow-brand').textContent, /preview|feedback/i, 'flow-brand has no preview or feedback wording.');
   ui.window.relayFlow.leave(); await flush();
   assert.equal(node.parentNode, home); assert.equal(home.children.indexOf(node), index, 'The header goes back where it was.');
-  assert.doesNotMatch(ui.$('toggle-flow').title, /preview/i);
-});
-
-test('Remote access in Flow opens a Flow sheet with the pairing controls instead of Settings', async () => {
-  const ui = await flowBrowser({ workbench: true }), polls = [];
-  const state = { enabled: false, interfaces: [{ name: 'Wi-Fi', address: '192.168.1.10' }], devices: [], remote: { configured: true, enabled: false, devices: [] } };
-  let fail = null;
-  ui.setIntercept((request, next) => {
-    if (request.path !== '/api/phone') return next();
-    if (request.method === 'POST') { if (fail) return response({ error: fail }, 503); if (request.body.action === 'start') state.enabled = true; }
-    return response(state);
-  });
-  vm.runInNewContext(fs.readFileSync(new URL('../public/phone-access.js', import.meta.url), 'utf8'), { window: ui.window, document: ui.document, requestAnimationFrame: fn => fn(), setInterval: fn => polls.push(fn) });
-  ui.window.relayFlow.enter(); await flush();
-  const entry = ui.$('connect-phone'); entry.focus(); entry.click(); await flush();
-  assert.equal(ui.$('flow-detail').open, true); assert.equal(ui.$('settings').open, false, 'Settings stays closed.');
-  assert.equal(ui.$('flow-detail-title').textContent, 'Remote access');
-  const sheet = ui.$('flow-detail-body'), button = text => sheet.querySelectorAll('button').find(item => item.textContent === text);
-  assert.equal(ui.labelledInput('Connection').value, 'local');
-  assert(button('Enable same-Wi-Fi access'), 'The pairing controls are the same as in Settings.');
-  button('Enable same-Wi-Fi access').click(); await flush();
-  assert.deepEqual(ui.requests.filter(request => request.path === '/api/phone' && request.method === 'POST').map(request => request.body), [{ action: 'start', address: '192.168.1.10' }]);
-  assert(button('Turn off'), 'The sheet redraws with the new state.');
-  assert.equal(ui.$('connect-phone-label').textContent, 'Remote access on', 'The entry in the rail follows.');
-  fail = 'Pairing is unavailable.';
-  button('Show QR code').click(); await flush();
-  assert.match(ui.$('notice-text').textContent, /Pairing is unavailable/, 'A failed action is reported in Flow, not in the closed Settings dialog.');
-  assert.equal(ui.$('settings-error').hidden, true);
-  ui.$('flow-detail-close').click(); await flush();
-  assert.equal(ui.$('flow-detail').open, false); assert.equal(sheet.children.length, 0); assert.equal(ui.document.activeElement, entry);
-  // Status polls keep the rail entry current after the sheet closes; outside Flow the entry opens Settings as before.
-  state.devices.push({ id: 'pending-phone', name: 'Phone', code: '123456', state: 'pending' });
-  polls[0](); await flush();
-  assert.equal(ui.$('connect-phone-count').textContent, '1'); assert.equal(ui.$('flow-detail').open, false);
-  ui.window.relayFlow.leave(); await flush();
-  entry.click(); await flush();
-  assert.equal(ui.$('settings').open, true); assert.equal(ui.$('flow-detail').open, false);
-  assert.match(ui.$('settings-content').textContent, /Same-Wi-Fi access is on/, 'Settings still has the section.');
+  assert.equal(ui.$('flow-brand').hidden, true);
 });
 
 // Older Antigravity runtimes still use the folder-task fallback (#116).
@@ -6818,7 +6347,7 @@ test('Gemini without additional-folder support asks which folder, then runs the 
   assert.equal(ui.requests.filter(request => request.method === 'POST' && /\/messages$/.test(request.path) && request.body.provider === 'codex').length, 1);
 });
 
-test('Antigravity with additional-folder support sends in the workspace chat and remains eligible for Flow routing', async () => {
+test('Antigravity with additional-folder support sends in the workspace chat and remains eligible for Auto routing', async () => {
   const ui = await browser({ providers: { gemini: { available: true } }, agentsUI: true, flowUI: true, layoutUI: true }), chat = ui.canonical.get('project-one');
   const account = { installed: true, available: true, authenticated: true, authMode: 'google-oauth', source: 'antigravity-acp', capabilities: { additionalDirectories: true, readOnly: 'unavailable' }, billingSource: 'subscription', usage: 'unknown' };
   ui.setIntercept((request, next) => request.path === '/api/providers/gemini/account' ? response(account) : next());
@@ -6830,8 +6359,6 @@ test('Antigravity with additional-folder support sends in the workspace chat and
   assert.equal(ui.requests.filter(request => request.method === 'POST' && /\/messages$/.test(request.path) && request.body.provider === 'gemini').length, 1);
   assert.equal(ui.requests.some(request => request.path === '/api/tasks'), false);
   assert.equal(ui.state().taskId, null, 'The conversation stays in the workspace chat.');
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.window.relayFlow.isOn(), true);
   let candidates;
   ui.window.relayRouting = { route(input) { candidates = input.candidates; return { error: 'Inspect candidates only' }; } };
   chat.routing = { mode: 'balanced' };
@@ -6858,9 +6385,8 @@ test('Antigravity with additional-folder support sends in the workspace chat and
   project.folders = original;
 });
 
-test('Flow shows deferred automatic tests without treating them as verified', async () => {
+test('chat shows deferred automatic tests without treating them as verified', async () => {
   const ui = await flowBrowser({ workbench: true }), chat = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
   chat.routing = { mode: 'balanced', check: true };
   await ui.window.relayUI.refresh(); await flush();
   ui.state().status.verificationCadence = 'review-first';
@@ -6872,11 +6398,9 @@ test('Flow shows deferred automatic tests without treating them as verified', as
 });
 
 
-test('Review first lives in Settings › Testing, not on a Flow card (#194)', async () => {
+test('Review first lives in Settings › Testing (#194)', async () => {
   const ui = await flowBrowser({ workbench: true });
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.$('flow-testing-toggle'), null, 'Flow repeats no setting that Settings already holds.');
-  ui.window.relayFlow.leave(); await flush();
+  assert.equal(ui.$('flow-testing-toggle'), null);
   await ui.window.relaySettings.open('general'); await flush();
   const cadence = ui.$('settings-testing-cadence');
   cadence.value = 'review-first'; ui.fire('settings-testing-cadence', 'change'); await flush(); await flush();
@@ -6885,27 +6409,17 @@ test('Review first lives in Settings › Testing, not on a Flow card (#194)', as
   assert.equal(ui.requests.some(request => request.method === 'POST' && /\/(messages|continue)$/.test(request.path)), false);
 });
 
-test('Flow Lounge (#14): toggles ambient break mode, animates side cards, and auto-recedes on attention or completion', async () => {
-  // Centred keeps a rail on each side (#194), so both slide out for the Lounge.
-  const ui = await flowBrowser({ desktop: true, stored: { 'throughline:flow-layout': 'centred' } });
-  // In normal view Lounge is hidden
-  assert.equal(ui.$('toggle-flow-lounge').hidden, true);
-
-  // Enter Flow mode
-  ui.window.relayFlow.enter(); await flush();
+test('Flow Lounge (#14): toggles ambient break mode in Normal view and auto-recedes on attention or completion', async () => {
+  const ui = await flowBrowser({ desktop: true, boardUI: true });
   assert.equal(ui.$('toggle-flow-lounge').hidden, false);
   assert.equal(ui.$('toggle-flow-lounge').getAttribute('aria-pressed'), 'false');
   assert.equal(ui.$('flow-lounge-left').hidden, true);
 
-  // Click Lounge to activate
+  // Click Lounge to activate in Normal view
   ui.$('toggle-flow-lounge').click(); await flush();
   assert.equal(ui.window.relayFlowLounge.isActive(), true);
   assert.equal(ui.$('app-shell').classList.contains('flow-lounge'), true);
   assert.equal(ui.$('toggle-flow-lounge').getAttribute('aria-pressed'), 'true');
-  assert.equal(ui.$('flow-left').hidden, true);
-  assert.equal(ui.$('flow-right').hidden, true);
-  assert.equal(ui.$('flow-left').classList.contains('flow-slide-out-left'), true);
-  assert.equal(ui.$('flow-right').classList.contains('flow-slide-out-right'), true);
   assert.equal(ui.$('flow-lounge-left').hidden, false);
   assert.equal(ui.$('flow-lounge-left').classList.contains('flow-slide-in-left'), true);
 
@@ -6926,7 +6440,7 @@ test('Flow Lounge (#14): toggles ambient break mode, animates side cards, and au
   const ambient = ui.$('flow-lounge-ambient');
   assert.equal(ambient.parentNode, ui.$('flow-lounge-home'));
   assert.equal(ui.$('flow-lounge-home').children[ui.$('flow-lounge-home').children.indexOf(ambient) + 1].className, 'flow-lounge-grid', 'The bar sits right above the grid, so an open activity does not carry it.');
-  assert.equal(ui.$('flow-card-lounge-quote').parentNode, ambient); assert.equal(ambient.querySelectorAll('.flow-weather-options').length, 0, 'The weather is chosen in Your space, not in the Lounge.');
+  assert.equal(ui.$('flow-card-lounge-quote').parentNode, ambient); assert.equal(ui.$('flow-weather').parentNode, ambient, 'Weather sits beside the quote in the Lounge ambient bar.');
   assert.match(ui.$('flow-card-lounge-quote').textContent, /“.+”/);
 
   // Choosing a tile fills the stage with that one activity; All activities goes back to the grid.
@@ -6985,8 +6499,8 @@ test('Flow Lounge (#14): toggles ambient break mode, animates side cards, and au
   tile('typing').click();
   assert.deepEqual(shown(), ['typing']); assert.equal(ui.window.relayFlowLounge.current(), 'typing');
 
-  // Switch weather mode to Snow and back to Rain from Your space, with an activity still open.
-  assert.equal(ui.$('flow-weather').closest('.flow-utility')?.id, 'flow-space');
+  // Switch weather mode to Snow and back to Rain from the ambient bar, with an activity still open.
+  assert.equal(ui.$('flow-weather').parentNode, ambient);
   const weatherTabs = ui.$('flow-weather').querySelectorAll('.flow-weather-option');
   const snowTab = weatherTabs.find(t => t.getAttribute('data-mode') === 'snow');
   assert(snowTab, 'Snow weather tab is available');
@@ -7010,21 +6524,14 @@ test('Flow Lounge (#14): toggles ambient break mode, animates side cards, and au
   assert.equal(ui.window.relayFlowLounge.isReceded(), true);
   assert.equal(ui.$('app-shell').classList.contains('flow-lounge'), false);
   assert.equal(ui.$('toggle-flow-lounge').classList.contains('flow-lounge-receded'), true);
-  assert.equal(ui.$('flow-left').hidden, false);
-  assert.equal(ui.$('flow-right').hidden, false);
-  assert.equal(ui.$('flow-left').classList.contains('flow-slide-out-left'), false);
-  assert.equal(ui.$('flow-right').classList.contains('flow-slide-out-right'), false);
-  assert.equal(ui.$('flow-left').classList.contains('flow-slide-in-left'), true);
-  assert.equal(ui.$('flow-right').classList.contains('flow-slide-in-right'), true);
   assert.equal(ui.$('flow-lounge-left').hidden, true);
+  assert.equal(ui.$('flow-lounge-left').classList.contains('flow-slide-out-left'), true);
 
   // Approvals resolved: click Lounge button resumes
   c.pendingApprovals = [];
   ui.$('toggle-flow-lounge').click(); await flush();
   assert.equal(ui.window.relayFlowLounge.isActive(), true);
   assert.equal(ui.$('app-shell').classList.contains('flow-lounge'), true);
-  assert.equal(ui.$('flow-left').hidden, true);
-  assert.equal(ui.$('flow-right').hidden, true);
   assert.equal(ui.$('flow-lounge-left').classList.contains('flow-slide-in-left'), true);
   assert.equal(ui.window.relayFlowLounge.current(), 'typing', 'Coming back finds the activity that was open.');
 
@@ -7032,22 +6539,25 @@ test('Flow Lounge (#14): toggles ambient break mode, animates side cards, and au
   ui.$('toggle-flow-lounge').click(); await flush();
   assert.equal(ui.window.relayFlowLounge.isActive(), false);
   assert.equal(ui.$('app-shell').classList.contains('flow-lounge'), false);
-  assert.equal(ui.$('flow-left').hidden, false);
-  assert.equal(ui.$('flow-right').hidden, false);
-  assert.equal(ui.$('flow-left').classList.contains('flow-slide-out-left'), false);
-  assert.equal(ui.$('flow-right').classList.contains('flow-slide-out-right'), false);
-  assert.equal(ui.$('flow-left').classList.contains('flow-slide-in-left'), true);
-  assert.equal(ui.$('flow-right').classList.contains('flow-slide-in-right'), true);
+  assert.equal(ui.$('flow-lounge-left').hidden, true);
   assert.equal(ui.$('flow-lounge-left').classList.contains('flow-slide-out-left'), true);
 
-  // Leaving Flow mode hides the Lounge toggle
+  // Changing view to Plan closes an open Lounge and hides its toggle; returning to Normal restores it.
+  ui.$('toggle-flow-lounge').click(); await flush();
+  assert.equal(ui.window.relayFlowLounge.isActive(), true);
+  ui.window.relayFlow.plan(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'plan');
+  assert.equal(ui.window.relayFlowLounge.isActive(), false, 'Opening the Plan closes the Lounge.');
+  assert.equal(ui.$('app-shell').classList.contains('flow-lounge'), false);
+  assert.equal(ui.$('toggle-flow-lounge').hidden, true, 'The Plan has its own canvas, so it has no Lounge.');
   ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.$('toggle-flow-lounge').hidden, true);
+  assert.equal(ui.$('toggle-flow-lounge').hidden, false);
+  ui.$('toggle-flow-lounge').click(); await flush();
+  assert.equal(ui.window.relayFlowLounge.isActive(), true, 'The Lounge reopens in Normal.');
 });
 
 test('Flow Lounge puzzles: Codle, 2048, Minesweeper, Sudoku, Pairs and Fifteen play from their boards and keep still between moves', async () => {
   const ui = await flowBrowser({ desktop: true });
-  ui.window.relayFlow.enter(); await flush();
   ui.$('toggle-flow-lounge').click(); await flush();
   const lounge = ui.window.relayFlowLounge;
   const card = id => ui.$('flow-card-lounge-' + id);
@@ -7511,250 +7021,6 @@ test('Normal reset controls wait only for the chosen task agent, while Flow may 
   }
 });
 
-test('Flow card feedback: unclipped tasks, active agent parity, binding windows and expandable quota (#107)', async () => {
-  const later = hours => new Date(Date.now() + hours * 3600e3).toISOString();
-  const ui = await flowBrowser({
-    providers: { gemini: { available: true } },
-    authenticated: { codex: true, claude: true, gemini: true },
-    usage: {
-      claude: { available: true, fetchedAt: Date.now() - 120000, windows: [
-        { id: "five", label: "5-hour", usedPercent: 30, resetsAt: later(3) },
-        { id: "weekly", label: "Weekly", usedPercent: 75, resetsAt: later(48) },
-        { id: "opus", label: "Weekly · Opus", scope: "opus", usedPercent: 95, resetsAt: later(48) }
-      ] },
-      codex: { available: true, fetchedAt: Date.now() - 60000, windows: [
-        { id: "week", label: "Weekly", usedPercent: 88, resetsAt: later(24) }
-      ] },
-      gemini: { available: true, windows: [] }
-    }
-  });
-  const chat = ui.canonical.get("project-one");
-  await ui.window.relayUI.refreshAccounts(); await flush();
-  ui.window.relayFlow.enter(); await flush();
-
-  // 1. Simultaneous tasks with active agent highlighting parity across main and separate tasks
-  chat.status = "running";
-  chat.activeRun = { id: "run-main", provider: "codex", phase: "tool", startedAt: new Date().toISOString(), plan: { steps: [{ text: "Index files", status: "active" }] } };
-  const parallelRunning = {
-    id: "task-lane-1",
-    title: "Refactor backend API endpoints with comprehensive schema verification",
-    folderName: "backend",
-    status: "running",
-    runningProvider: "claude",
-    runningStep: "Update controller validations",
-    runningPhase: "tool",
-    conversationId: "lane-backend-1"
-  };
-  chat.parallelTasks = [parallelRunning];
-  await ui.window.relayUI.refresh(); await flush();
-
-  // Both Codex (main run) and Claude (separate task) are highlighted
-  const plansCard = ui.$("flow-card-usage");
-  const codexPlan = plansCard.querySelectorAll(".flow-plan").find(p => p.dataset.provider === "codex");
-  const claudePlan = plansCard.querySelectorAll(".flow-plan").find(p => p.dataset.provider === "claude");
-  const geminiPlan = plansCard.querySelectorAll(".flow-plan").find(p => p.dataset.provider === "gemini");
-
-  assert(codexPlan.classList.contains("flow-plan-active"), "Main running agent Codex has .flow-plan-active");
-  assert(codexPlan.querySelector(".flow-plan-working-badge"), "Codex shows Working badge");
-  assert(claudePlan.classList.contains("flow-plan-active"), "Separate lane running agent Claude has .flow-plan-active");
-  assert(claudePlan.querySelector(".flow-plan-working-badge"), "Claude shows Working badge");
-  assert.equal(geminiPlan.classList.contains("flow-plan-active"), false, "Idle agent Gemini does not have .flow-plan-active");
-  assert.equal(geminiPlan.querySelector(".flow-plan-working-badge"), null, "Idle agent Gemini has no Working badge");
-
-  // Tasks side by side card has unclipped task title, recorded lane activity and clear Open task action button
-  const tasksCard = ui.$("flow-card-tasks");
-  const taskRow = tasksCard.querySelectorAll(".flow-task").find(el => el.dataset.taskId === parallelRunning.id);
-  assert(taskRow, "Task row rendered");
-  assert.equal(taskRow.querySelector('.task-row').dataset.state, 'working');
-  const titleEl = taskRow.querySelector(".task-row-title");
-  assert.equal(titleEl.textContent, "Refactor backend API endpoints with comprehensive schema verification", "Task title is unclipped");
-  assert.match(taskRow.querySelector(".task-row-meta").textContent, /on “Update controller validations”/, "Recorded lane activity is visible");
-  assert(taskRow.querySelector(".task-row-icon"), "Lane uses the shared task-state icon");
-  const openBtn = taskRow.querySelector(".flow-task-row");
-  assert.equal(openBtn.tagName, "BUTTON");
-  assert(openBtn, "The whole row is the button that switches to the task");
-  assert.match(openBtn.getAttribute("aria-label"), /Switch to “Refactor backend API/, "Accessible aria label exists");
-
-  // 2. Handoff moves the working mark
-  chat.activeRun = { id: "run-handoff", provider: "gemini", phase: "responding", startedAt: new Date().toISOString() };
-  await ui.window.relayUI.refresh(); await flush();
-  const planFor = provider => plansCard.querySelectorAll(".flow-plan").find(p => p.dataset.provider === provider);
-  assert.equal(planFor("codex").classList.contains("flow-plan-active"), false, "Codex loses active mark after handoff");
-  assert(planFor("gemini").classList.contains("flow-plan-active"), "Gemini gains active mark after handoff");
-  assert(planFor("claude").classList.contains("flow-plan-active"), "Claude retains active mark while its lane runs");
-
-  // 3. Finish, failure, and Stop clear working marks
-  chat.status = "interrupted";
-  chat.activeRun = null;
-  parallelRunning.status = "complete";
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(planFor("codex").classList.contains("flow-plan-active"), false, "Marks cleared on stop");
-  assert.equal(planFor("claude").classList.contains("flow-plan-active"), false, "Lane marks cleared on complete");
-  assert.equal(planFor("gemini").classList.contains("flow-plan-active"), false);
-  assert.equal(plansCard.querySelectorAll(".flow-plan-working-badge").length, 0, "No working badges remain");
-
-  // 4. Now's line: distinguishes routing assessor, reviewer, a handoff waiting for you and a reset wait (#194)
-  // A) Routing assessor
-  chat.status = "running";
-  chat.activeRun = { id: "run-assess", provider: "claude", purpose: "routing", phase: "probing", startedAt: new Date().toISOString() };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(ui.$("flow-status-text").textContent, /Routing assessor: Claude is checking usage/);
-  assert.match(flowText(ui, "activity"), /Choosing an agent.*Claude is checking usage/);
-
-  // B) Reviewer
-  chat.activeRun = { id: "run-rev", provider: "codex", purpose: "review", phase: "tool", startedAt: new Date().toISOString() };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(ui.$("flow-status-text").textContent, /Reviewer: Codex is reviewing changes/);
-  assert.match(flowText(ui, "activity"), /Codex.*Reviewing the changes/);
-
-  // B2) Flow moves a routed task by itself (#12), so an offer left while it works waits for you: on the card and in the
-  // conversation, whether it needs charges accepted or its agent was pinned with automatic handoff off.
-  chat.activeRun = { id: "run-work", provider: "codex", phase: "tool", startedAt: new Date().toISOString() };
-  chat.handoffOffer = { id: "offer-api", runId: "run-work", from: { provider: "codex", usedPercent: 91.6, window: "5-hour" }, to: { provider: "claude", model: null, mode: "edit", approvalPolicy: "ask", billingSource: "api", usedPercent: 20 }, task: "Build the feature" };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(flowText(ui, "activity"), /Codex has used 92% of its limit\. Hand off to Claude and accept its charges in the chat\./);
-  assert.equal(ui.$("flow-card-activity").dataset.state, "attention", "A handoff that waits for you marks the card.");
-  assert.equal(ui.$("handoff-offer").hidden, false);
-  chat.handoffOffer = { ...chat.handoffOffer, id: "offer-pinned", to: { ...chat.handoffOffer.to, billingSource: "subscription" } };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(flowText(ui, "activity"), /Hand off to Claude in the chat\./);
-  assert.equal(ui.$("handoff-offer").hidden, false, "A subscription offer in Flow is shown too: Flow only leaves one when it needs you.");
-  chat.handoffOffer = null;
-
-  // C) Wait reason
-  chat.status = "incomplete";
-  chat.activeRun = null;
-  chat.resume = { providers: ["claude"], resetsAt: later(2) };
-  await ui.window.relayUI.refresh(); await flush();
-  assert.match(flowText(ui, "activity"), /Waiting for Claude’s limit.*Resets/);
-
-  // D) Idle composer
-  delete chat.resume;
-  chat.status = "complete";
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$("flow-card-activity").querySelector(".flow-now"), null, "The idle panel has no obsolete run details.");
-
-  // 5. Plan items do not render detailed windows and freshness section
-  assert.strictEqual(claudePlan.querySelector(".flow-plan-details"), null, "Claude plan does not have detailed windows breakdown");
-  assert.strictEqual(geminiPlan.querySelector(".flow-plan-details"), null, "Gemini plan does not have detailed windows breakdown");
-});
-
-test('Tasks side by side in Flow shows agent-created tasks, approvals, copy state, and start/review/close actions without manual task creation (#88, #107, #194)', async () => {
-  const ui = await flowBrowser({ tasksUI: true }), chat = ui.canonical.get('project-one');
-  const project = ui.state().projects.find(item => item.id === 'project-one');
-  const allFolders = clone(project.folders);
-  const [firstFolder, secondFolder] = allFolders;
-  const calls = [];
-  const running = { id: 'aaaaaaaa-0000-4000-8000-000000000001', title: 'Add promo codes', folderName: firstFolder.name, folderId: firstFolder.id, status: 'running', mode: 'direct', approvals: 2, runningProvider: 'codex', runningStep: 'Add discount validation', conversationId: 'lane-a', hasWorktree: false };
-  const copy = { id: 'bbbbbbbb-0000-4000-8000-000000000002', title: 'Fix the tray', folderName: secondFolder.displayName || secondFolder.name, folderId: secondFolder.id, status: 'complete', mode: 'worktree', approvals: 0, conversationId: 'lane-b', hasWorktree: true };
-  const held = { id: 'cccccccc-0000-4000-8000-000000000003', title: 'Update the docs', folderName: firstFolder.name, folderId: firstFolder.id, status: 'waiting', held: true, reason: 'Codeshi restarted. Start it when you’re ready.', approvals: 0, hasWorktree: false };
-  const merged = { id: 'dddddddd-0000-4000-8000-000000000004', title: 'Clean old cache', folderName: firstFolder.name, folderId: firstFolder.id, status: 'integrated', integration: { files: 2 }, approvals: 0, conversationId: 'lane-d', hasWorktree: false };
-  const reviewData = { digest: 'digest-1', conflicts: 0, folder: secondFolder.displayName || secondFolder.name, canCheck: true, testCommand: 'npm test', check: null, files: [{ path: 'tray.js', change: 'update', added: 2, removed: 1, status: 'clean', diff: '+x' }] };
-  ui.setIntercept((request, next) => {
-    if (request.path === '/api/tasks/plan') { calls.push({ path: request.path, body: clone(request.body) }); return response({ mode: 'worktree', reason: 'It works in its own copy.', uncommitted: 1 }); }
-    if (request.path === '/api/conversation' && request.params.task) { calls.push({ path: request.path, task: request.params.task }); return response({ ...chat, id: 'lane-b', status: 'complete', messages: [{ id: 'm-lane', role: 'user', text: 'Tray work', seq: 1 }], cursor: 1, task: copy, parallelTasks: chat.parallelTasks, checkpoints: {} }); }
-    const action = request.path.match(/^\/api\/tasks\/([\da-f-]+)\/(\w+)$/);
-    if (action) {
-      calls.push({ path: request.path, id: action[1], action: action[2] });
-      if (action[2] === 'review') return response(reviewData);
-      if (action[2] === 'start') { held.status = 'running'; held.held = false; return response({}); }
-      if (action[2] === 'close') { chat.parallelTasks = chat.parallelTasks.filter(t => t.id !== action[1]); return response({}); }
-      return response({});
-    }
-    return next();
-  });
-
-  // In Flow, Tasks shows None when empty and still lets you start a standalone task beside the workspace chat.
-  project.folders = [firstFolder];
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-task').length, 0);
-  assert.ok(ui.$('flow-new-task') || ui.$('flow-card-tasks').querySelector('[data-key="new-task-foot"]'), 'Flow offers New task.');
-  assert.match(flowText(ui, 'tasks'), /None/);
-  await ui.window.relayTaskThreads.open(firstFolder.id); await flush();
-  assert.ok(ui.state().taskDraft, 'A standalone task draft opens in Flow.');
-  await ui.window.relayTaskThreads.select?.(null); await flush();
-
-  // Multi-folder + side-by-side tasks: live step, approval badge, Review pill, held Start, ended Close, and switching.
-  project.folders = allFolders;
-  chat.parallelTasks = [running, copy, held, merged];
-  await ui.window.relayUI.refresh(); await flush();
-  const card = ui.$('flow-card-tasks');
-  assert.equal(ui.$('flow-card-tasks').querySelector('.flow-panel-count').textContent, '4');
-  assert.equal(ui.$('flow-card-tasks').dataset.state, 'attention');
-
-  const mainRow = () => card.querySelectorAll('.flow-task').find(el => el.dataset.role === 'main');
-  const row = id => card.querySelectorAll('.flow-task').find(el => el.dataset.taskId === id);
-  assert.equal(mainRow().getAttribute('aria-current'), 'true');
-  assert.equal(row(running.id).querySelector('.flow-task-badge').textContent, '2');
-  assert.match(row(running.id).querySelector('.task-row-meta').textContent, /on “Add discount validation”/);
-  assert.equal(row(copy.id).querySelector('.task-row').dataset.state, 'review');
-  assert.match(row(copy.id).querySelector('.task-row-meta').textContent, /Ready to review/);
-  assert.match(row(held.id).textContent, /Paused.*Codeshi restarted/);
-  assert.equal(row(merged.id).querySelector('.task-row').dataset.state, 'finished'); assert.equal(row(merged.id).querySelector('.task-row-meta'), null, 'Finished tasks use one line.');
-
-  // Start held task, Review & merge worktree task, Open task thread, and Close ended task.
-  row(held.id).querySelectorAll('button').find(b => b.textContent === 'Start').click(); await flush();
-  assert(calls.some(c => c.id === held.id && c.action === 'start'));
-
-  row(copy.id).querySelectorAll('button').find(b => b.textContent === 'Review & merge').click(); await flush();
-  assert(calls.some(c => c.id === copy.id && c.action === 'review'));
-  assert.equal(ui.$('task-merge-dialog').open, true);
-  ui.$('task-merge-close').click(); await flush();
-
-  row(copy.id).querySelector('.flow-task-row').click(); await flush();
-  assert.equal(ui.state().taskId, copy.id);
-  assert.equal(row(copy.id).getAttribute('aria-current'), 'true');
-  assert.doesNotMatch(row(copy.id).textContent, /You’re here/);
-  mainRow().querySelector('button').click(); await flush();
-  assert.equal(ui.state().taskId, null);
-
-  // Close only takes a task off the list for good, so the button says so and asks first.
-  const removeButton = () => row(merged.id).querySelectorAll('button').find(b => /^Remove from list:/.test(b.getAttribute('aria-label') || ''));
-  let removeAsked = []; ui.window.confirm = text => { removeAsked.push(text); return false; };
-  removeButton().click(); await flush();
-  assert.equal(removeAsked.length, 1); assert.match(removeAsked[0], /from the task list\?[\s\S]*won’t be able to open its chat again/);
-  assert(!calls.some(c => c.id === merged.id && c.action === 'close'), 'Saying no keeps the task.');
-  ui.window.confirm = text => { removeAsked.push(text); return true; };
-  removeButton().click(); await flush();
-  assert(calls.some(c => c.id === merged.id && c.action === 'close'));
-  assert.equal(row(merged.id), undefined);
-
-  // Task limits opens the task limits dialog.
-  card.querySelectorAll('button').find(b => /^Task limits:/.test(b.getAttribute('aria-label') || '')).click(); await flush();
-  assert.equal(ui.$('limits-dialog').open, true);
-  ui.$('limits-cancel').click(); await flush();
-});
-
-test('Now’s chip follows the tasks beside the chat, and choosing a task from its details closes them, in a narrow window (#88, #107, #194)', async () => {
-  const ui = await flowBrowser({ wide: true }), chat = ui.canonical.get('project-one');
-  const folder = ui.state().projects[0].folders[0];
-  const taskA = { id: 'eeeeeeee-0000-4000-8000-000000000005', title: 'Audit routes', folderName: folder.name, folderId: folder.id, status: 'running', approvals: 1, conversationId: 'lane-audit' };
-  const taskB = { id: 'ffffffff-0000-4000-8000-000000000006', title: 'Write summary', folderName: folder.name, folderId: folder.id, status: 'complete', approvals: 0, conversationId: 'lane-summary' };
-  chat.parallelTasks = [taskA, taskB];
-  ui.setIntercept((request, next) => {
-    if (request.path === '/api/conversation' && request.params.task === taskB.id) return response({ ...chat, id: taskB.conversationId, status: 'complete', task: taskB, parallelTasks: chat.parallelTasks, checkpoints: {} });
-    return next();
-  });
-  ui.window.relayFlow.enter(); await flush();
-  const nowChip = () => ui.$('flow-strip').querySelectorAll('.flow-chip').find(chip => chip.dataset.card === 'tasks');
-  assert.equal(nowChip().textContent, 'Tasks · 1 needs you'); assert.equal(nowChip().dataset.attention, 'true');
-
-  taskA.approvals = 0;
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(nowChip().textContent, 'Tasks · 1 working'); assert.equal(nowChip().dataset.attention, 'false');
-
-  nowChip().click(); await flush();
-  assert.equal(ui.$('flow-peek').hidden, false);
-  assert.equal(ui.$('flow-peek-body').children[0].id, 'flow-card-tasks');
-  ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(el => el.dataset.taskId === taskB.id).querySelector('button').click(); await flush();
-  assert.equal(ui.state().taskId, taskB.id);
-  assert.equal(ui.$('flow-peek').hidden, true, 'Opening a task from the details closes them.');
-
-  taskA.status = 'complete';
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(nowChip().textContent, 'Tasks · 2', 'The chip retains all reachable tasks after work ends.');
-});
-
 // Orchestrate (#12): one read-only run plans a message as steps, and the plan opens from the Plan button in the top bar.
 const orchestrateBrowser = options => flowBrowser({ orchestrationUI: true, boardUI: true, ...options });
 const planAt = '2026-11-08T10:00:00.000Z';
@@ -7816,8 +7082,8 @@ test('Orchestrate is available in Normal mode: toggle arms planning, the Plan bu
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /data-panel="plan"|id="plan-panel"|id="orchestrate-toggle"|id="orchestrate-armed"/);
   assert.match(html, /id="composer"[\s\S]*id="plan-context"[\s\S]*id="message-input"/); assert.doesNotMatch(html, /id="board-compose"|id="plan-ask"|id="plan-tabs"/, 'Drafting has one place: the message box in the Plan view.');
-  // One Plan (#162): one Plan button, in the view switch beside Normal and Flow at the right of the header.
-  assert(html.indexOf('id="open-plan"') > html.indexOf('id="view-switch"') && !html.includes('id="open-board"') && html.indexOf('id="open-plan"') > html.indexOf('class="command-bar"'), 'One Plan button sits in the view switch.');
+  // One Plan (#162): one Plan button at the right of the header.
+  assert(!html.includes('id="view-switch"') && !html.includes('id="view-normal"') && !html.includes('id="open-board"') && html.indexOf('id="open-plan"') > html.indexOf('class="command-bar"'), 'One Plan button sits at the right of the header.');
   // The button speaks for the Plan's cards; a plan made before them shows in its own card.
   assert.deepEqual([ui.$('open-plan').disabled, ui.$('open-plan').dataset.state], [false, 'none']);
   const row = await expandStep(ui, 0);
@@ -7835,10 +7101,10 @@ test('Orchestrate is available in Normal mode: toggle arms planning, the Plan bu
   assert.equal(ui.$('open-plan').dataset.state, 'none');
   page.taskDraft = null; ui.window.relayOrchestration.render();
   assert.equal(ui.$('orchestration-card').hidden, false); assert.equal(ui.$('orchestration-save').hidden, false, 'The edit is still unsaved.');
-  ui.window.relayFlow.enter(); await flush();
+  ui.window.relayAgents.open(); await flush();
   await ui.window.relayUI.setTask('parallel'); await flush();
   assert.equal(ui.state().taskId, 'parallel'); assert.equal(ui.$('orchestration-card').hidden, true);
-  assert.doesNotMatch(flowText(ui, 'next'), /A plan of|waiting for the plan/);
+  assert.doesNotMatch(ui.$('agents-activity').textContent, /A plan of|waiting for the plan/);
   await ui.window.relayUI.setTask(null); await flush();
   assert.equal(ui.$('orchestration-card').hidden, false);
   assert.equal(stepRows(ui)[0].querySelector('.orchestration-step-title').value, 'Add the items route', 'Back in the main conversation, the unsaved edit is still there.');
@@ -7866,9 +7132,8 @@ test('a reply written as a draft plan outside Draft cards says so, folds its JSO
   assert.equal(action().textContent, 'Open the Plan', 'Once added, the reply opens the Plan instead of adding them again.');
 });
 
-test('In Flow, one read-only run plans the message with the deepest work the mode allows, and the thread and What’s next follow it', async () => {
+test('In Normal, one read-only run plans the message with the deepest work the mode allows, and the thread and Activity follow it', async () => {
   const ui = await orchestrateBrowser(), conversation = ui.canonical.get('project-one'), { sends } = planRoutes(ui, conversation);
-  ui.window.relayFlow.enter(); await flush();
   conversation.routing = { mode: 'smart', allowApi: false, check: true }; await ui.window.relayUI.refresh(); await flush();
   ui.$('message-input').value = 'Something I was writing'; ui.fire('message-input', 'input');
   // Draft with an agent on the Plan says who drafts, as the message box is set.
@@ -7897,16 +7162,18 @@ test('In Flow, one read-only run plans the message with the deepest work the mod
   assert.equal(ui.$('board-drafts').querySelectorAll('button').find(button => button.textContent === 'Stop')?.getAttribute('aria-label'), 'Stop drafting cards');
   await openCompose(ui);
   assert(composeBody(ui).textContent.includes('An agent is drafting cards now.'));
-  ui.$('toggle-flow').click(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow', 'Flow’s button leaves the Plan for Flow.');
+  ui.$('open-plan').click(); await flush();
+  ui.window.relayAgents.open(); await flush();
+  const activityText = () => ui.$('agents-activity').textContent.replace(/\s+/g, ' ');
+  assert.equal(ui.window.relayFlow.view(), 'normal', 'Exit Plan leaves the Plan for Normal.');
   assert.equal(label(), 'Orchestrate · planning the steps');
   assert.match(ui.$('messages').querySelector('#message-plan-reply').querySelector('.message-text').textContent, /^Planning the steps…/);
   assert.equal(ui.$('orchestration-title').textContent, 'Plan · Planning…');
   assert.equal(ui.$('orchestration-status').textContent, 'Codex · gpt-6.1-sol is planning the steps, read-only. Nothing from this plan runs until you approve it.');
   assert.equal(ui.$('orchestration-queue').textContent, '1 queued message waits until you approve or discard this plan.');
   assert.deepEqual(['orchestration-discard', 'orchestration-again', 'orchestration-write'].map(id => ui.$(id).hidden), [true, true, true], 'A plan being made is stopped with Stop, like any run.');
-  assert.match(flowText(ui, 'next'), /Drafting a plan.*Its cards show on the Plan when they’re ready/);
-  assert.match(flowText(ui, 'next'), /1 message queued after this/);
+  assert.match(activityText(), /Drafting a plan.*Its cards show on the Plan when they’re ready/);
+  assert.match(activityText(), /1 message queued after this/);
   assert.deepEqual([ui.$('open-plan').dataset.state, ui.$('open-plan-state').textContent], ['planning', 'Planning…']);
 
   // The plan arrives.
@@ -7919,13 +7186,13 @@ test('In Flow, one read-only run plans the message with the deepest work the mod
   assert.equal(reply.querySelector('details').querySelector('pre').textContent, JSON.stringify({ summary: 'Route, then page.', steps: planSteps() }));
   assert.equal(ui.$('orchestration-card').hidden, false);
   assert.equal(reply.querySelectorAll('button').find(button => button.textContent === 'View plan')?.textContent, 'View plan', 'The planner’s message opens the plan.');
-  assert.match(flowText(ui, 'next'), /A plan of 2 steps is waiting\. Nothing from it runs until you approve it\.Open plan/);
-  assert.doesNotMatch(flowText(ui, 'next'), /Describe what you want/);
+  assert.match(activityText(), /A plan of 2 steps is waiting\. Nothing from it runs until you approve it\.Open plan/);
+  assert.doesNotMatch(activityText(), /Describe what you want/);
   assert.equal(ui.$('continuation').hidden, true);
   // A change to the plan alone, saved from another window, shows there too.
   Object.assign(conversation.orchestrations[0], { steps: planSteps().slice(0, 1), revision: 2 });
   await ui.window.relayUI.refresh(); await flush();
-  assert.match(flowText(ui, 'next'), /A plan of 1 step is waiting\./);
+  assert.match(activityText(), /A plan of 1 step is waiting\./);
   // A reply that wasn't a plan.
   Object.assign(conversation.orchestrations[0], { status: 'unstructured', summary: 'The planner’s reply could not be read as a plan.', steps: [] });
   conversation.queue = [];
@@ -7935,28 +7202,14 @@ test('In Flow, one read-only run plans the message with the deepest work the mod
   assert.ok(buttons.includes('Try again') && !buttons.includes('View plan'), 'A plan that wasn’t taken offers to try again, not an empty plan to view.');
   assert.equal(ui.$('orchestration-title').textContent, 'Plan · Not ready');
   // It shows on the Plan, beside the cards you have, not in an empty plan window.
-  assert.match(flowText(ui, 'next'), /drafted cards couldn’t be used, so nothing was added to the Plan\. Draft again or dismiss it there\.Open the Plan/);
-  assert.doesNotMatch(flowText(ui, 'next'), /Open plan/);
+  assert.match(activityText(), /drafted cards couldn’t be used, so nothing was added to the Plan\. Draft again or dismiss it there\.Open the Plan/);
+  assert.doesNotMatch(activityText(), /Open plan/);
   assert.equal(ui.$('orchestration-queue').hidden, true);
   assert.equal(ui.$('open-plan').dataset.state, 'none', 'The Plan button speaks for the Plan’s cards; this plan made none.');
 });
 
-test('In a narrow window, Now’s chip says when a plan is being made, waits or isn’t ready', async () => {
-  const ui = await orchestrateBrowser({ wide: true }), conversation = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
-  Object.assign(conversation, { routing: { mode: 'smart', allowApi: false, check: false }, queue: [{ id: 'q1', text: 'Next thing', provider: 'codex', mode: 'edit', approvalPolicy: 'ask' }] });
-  await ui.window.relayUI.refresh(); await flush();
-  const chip = () => ui.$('flow-strip').querySelectorAll('.flow-chip').find(item => /^Activity: /.test(item.getAttribute('aria-label'))).textContent;
-  assert.match(chip(), /1 message queued/);
-  for (const [status, text] of [['planning', /Drafting a plan/], ['draft', /A plan of 2 steps is waiting/], ['failed', /drafted cards couldn’t be used/], ['discarded', /1 message queued/]]) {
-    conversation.orchestrations = [draftPlan({ status })]; await ui.window.relayUI.refresh(); await flush();
-    assert.match(chip(), text, status);
-  }
-});
-
 test('The plan card shows each step as one row that opens to edit it, with the worst case and the actions pinned below the steps', async () => {
   const ui = await orchestrateBrowser(), conversation = ui.canonical.get('project-one'), { actions } = planRoutes(ui, conversation);
-  ui.window.relayFlow.enter(); await flush();
   Object.assign(conversation, { routing: { mode: 'smart', allowApi: false, check: true }, orchestrations: [draftPlan()] });
   await ui.window.relayUI.refresh(); await flush();
   const rows = () => stepRows(ui), error = () => ui.$('orchestration-error');
@@ -8088,7 +7341,6 @@ test('The plan card shows each step as one row that opens to edit it, with the w
 
 test('Plan again plans the same message and files again, never Continue, and a plan with unsaved edits is replaced only when you say so', async () => {
   const ui = await orchestrateBrowser(), conversation = ui.canonical.get('project-one'), { actions, sends } = planRoutes(ui, conversation, { lost: 1 });
-  ui.window.relayFlow.enter(); await flush();
   const attachment = { id: 'file-1', name: 'sketch.png', kind: 'image', type: 'image/png', size: 10 };
   Object.assign(conversation, { routing: { mode: 'smart', allowApi: false, check: false }, status: 'incomplete', lastRun: { id: 'plan-1', provider: 'codex', purpose: 'plan', status: 'failed', errorCategory: 'quota' },
     orchestrations: [draftPlan({ status: 'failed', summary: 'Codex reached a usage limit while planning.', steps: [], revision: 0 })] });
@@ -8136,7 +7388,6 @@ test('Draft with an agent drafts only from the main conversation with a connecte
   const ui = await orchestrateBrowser(), sends = [];
   ui.setIntercept((request, next) => { if (request.path.endsWith('/messages')) { sends.push(clone(request.body)); return response({ runId: 'run-1', requestId: request.body.requestId }, 202); }
     return planBoardRoute(request) || next(); });
-  ui.window.relayFlow.enter(); await flush();
   ui.canonical.get('project-one').routing = { mode: 'smart', allowApi: false, check: false }; await ui.window.relayUI.refresh(); await flush();
   await openCompose(ui);
   ui.$('message-input').value = 'Build a safe checkout flow'; ui.fire('message-input', 'input');
@@ -8162,7 +7413,6 @@ test('Draft with an agent drafts only from the main conversation with a connecte
 
 test('Continue after a stop is never planned, and Draft with an agent waits until the stopped work is settled', async () => {
   const ui = await orchestrateBrowser(), conversation = ui.canonical.get('project-one');
-  ui.window.relayFlow.enter(); await flush();
   Object.assign(conversation, { routing: { mode: 'smart', allowApi: false, check: false }, status: 'incomplete', lastRun: { provider: 'codex', errorCategory: 'quota' } });
   await ui.window.relayUI.refresh(); await flush();
   ui.$('message-input').value = 'Plan the next part'; ui.fire('message-input', 'input');
@@ -8181,7 +7431,6 @@ test('Orchestrate plans only with an agent that has a read-only mode: Gemini CLI
     return planBoardRoute(request) || next();
   });
   await ui.window.relayUI.selectProject('project-two'); await flush();
-  ui.window.relayFlow.enter(); await flush();
   ui.canonical.get('project-two').routing = { mode: 'smart', allowApi: false, check: false }; await ui.window.relayUI.refresh(); await flush();
   assert.equal(ui.window.relayUI.routeFor('Add a list of saved items', 0, null, { plan: true })?.provider, 'gemini', 'Gemini CLI reads with restricted tools, so it can plan.');
   account = { installed: true, available: true, authenticated: true, authMode: 'google-oauth', source: 'antigravity-acp', capabilities: { additionalDirectories: true, readOnly: 'unavailable' }, billingSource: 'subscription', usage: 'unknown' };
@@ -8296,7 +7545,7 @@ test('The Plan view shows a plan as a chart and an outline, edits the same draft
 // Run as tasks (#108): a saved plan runs with exactly the agents its rows show, then the card follows each step's task.
 test('Run as tasks sends the agents the plan shows, then the card follows each step and closes as one plan', async () => {
   const ui = await orchestrateBrowser(), conversation = ui.canonical.get('project-one'), { actions } = planRoutes(ui, conversation);
-  ui.window.relayFlow.enter(); await flush();
+  ui.window.relayPlanView.open(); await flush();
   Object.assign(conversation, { routing: { mode: 'smart', allowApi: false, check: false }, orchestrations: [draftPlan()] });
   await ui.window.relayUI.refresh(); await flush();
   const run = ui.$('orchestration-run'), ids = conversation.orchestrations[0].steps.map(step => step.id);
@@ -8436,7 +7685,7 @@ test('a restore can also rewind the conversation, and folded messages show as on
 });
 
 test('Settings, the composer and the model picker use the interface language, and General offers each language with a catalog (#27)', async () => {
-  const messages = { 'Keep awake': 'Mantener activo', View: 'Vista', Send: 'Enviar', 'Describe the task or ask a question…': 'Describe la tarea o haz una pregunta…', Language: 'Idioma',
+  const messages = { 'Keep awake': 'Mantener activo', Send: 'Enviar', 'Describe the task or ask a question…': 'Describe la tarea o haz una pregunta…', Language: 'Idioma',
     'Same as the computer ({language})': 'Igual que el ordenador ({language})', 'Use {agent} for your next message': 'Usar {agent} para el próximo mensaje', 'When something happens': 'Cuando pasa algo' };
   const ui = await browser({ workbench: true, desktop: true, alertsUI: true, locale: { language: 'es', messages } });
   const languages = [{ id: 'en', name: 'English', direction: 'ltr' }, { id: 'es', name: 'Español', direction: 'ltr' }];
@@ -8452,7 +7701,7 @@ test('Settings, the composer and the model picker use the interface language, an
   await ui.window.relaySettings.open('general'); await flush();
   const page = name => ui.$('settings-content').querySelectorAll('.settings-page').find(section => section.dataset.page === name);
   const labels = name => page(name).querySelectorAll('.settings-row-label').map(label => label.textContent);
-  assert.deepEqual(labels('general'), ['Vista', 'Export task usage', 'Mantener activo', 'Idioma'], 'A text without a translation stays English.');
+  assert.deepEqual(labels('general'), ['Export task usage', 'Mantener activo', 'Idioma'], 'A text without a translation stays English.');
   assert(page('alerts').querySelectorAll('h3').some(heading => heading.textContent === 'Cuando pasa algo'), 'Pages other modules draw are translated too.');
   // Following the computer names the language that gives; each language is listed by its own name.
   const select = ui.$('settings-language');
@@ -8765,8 +8014,8 @@ assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('open-plan-st
   action('Add card').click(); await flush();
   const made = posted.at(-1);
   assert.equal(made.path, '/api/board/cards'); assert.deepEqual([made.body.title, made.body.column, made.body.agent], ['Write the changelog', 'backlog', null]);
-  ui.$('view-normal').click(); await flush();
-  assert.equal(ui.window.relayBoard.isOpen(), false, 'Normal leaves the Plan.');
+  ui.$('open-plan').click(); await flush();
+  assert.equal(ui.window.relayBoard.isOpen(), false, 'Exit Plan leaves the Plan.');
 });
 
 // The Plan chat (#162): the Plan view's own conversation, apart from the Workspace chat, with each card's task beside it.
@@ -8827,19 +8076,10 @@ test('the Plan view shows the Plan chat, not the Workspace chat, lists each card
   assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.state().taskId, null);
 });
 
-test('a Plan’s work stays in the Plan: one line in Normal and Flow opens Run, which lists what started, and Draft keeps the Plan chat (#191)', async () => {
+test('a Plan’s work stays in the Plan: one line in Normal opens Run, which lists what started, and Draft keeps the Plan chat (#191)', async () => {
   const ui = await flowBrowser({ boardUI: true, wide: true }), state = planChatBrowserRoutes(ui);
   const chat = ui.canonical.get('project-one'), base = state.cards[0];
-  // Flow lists the Plan as one row, which opens Run, here on the card in Review.
   chat.parallelTasks.find(task => task.id === 'card-task').cardColumn = 'review';
-  await ui.window.relayUI.refresh(); await flush();
-  ui.window.relayFlow.enter(); await flush(); await flush();
-  const flowRows = ui.$('flow-card-tasks').querySelectorAll('.flow-task');
-  assert.doesNotMatch(flowRows.map(row => row.textContent).join(' '), /Cart page/, 'A card’s task isn’t listed in Flow.');
-  flowRows.find(row => row.dataset.taskId === 'plan').querySelector('button').click(); await flush(); await flush(); await flush();
-  assert.equal(ui.window.relayBoard.isOpen(), true); assert.equal(ui.$('board-view').dataset.mode, 'run'); assert.equal(ui.state().taskId, 'card-task');
-  ui.window.relayFlow.leave(); await flush(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.state().taskId, null);
   // A card working that waits for an approval, and one that was stopped.
   chat.parallelTasks.push({ id: 'work-task', title: 'Checkout form', status: 'running', approvals: 1, conversationId: 'work-lane', folderId: 'one', folderName: 'one', mode: 'direct', board: { cardId: 'c3' }, cardColumn: 'doing' });
   state.cards.push({ ...base, id: 'c3', title: 'Checkout form', column: 'doing', order: 2, taskState: { id: 'work-task', status: 'running', conversationId: 'work-lane', provider: 'codex', model: null, approvals: 1 } },
@@ -9056,7 +8296,7 @@ test('in the Plan view the chat’s message box sends the Plan and the open card
   assert.equal(sends.at(-1).orchestrate, true, 'No mode switch is needed to request changes.');
   assert.deepEqual(chips(), ['Cart page×'], 'The selected card returns for the next message.');
   // Leaving the Plan leaves the message box as it always was.
-  ui.$('view-normal').click(); await flush();
+  ui.$('open-plan').click(); await flush();
   assert.equal(line.hidden, true); assert.equal(ui.$('composer').classList.contains('plan-asking'), false);
   assert.equal(ui.$('message-input').placeholder, 'Describe the task or ask a question…');
   const css = fs.readFileSync(new URL('../public/board.css', import.meta.url), 'utf8');
@@ -9065,7 +8305,7 @@ test('in the Plan view the chat’s message box sends the Plan and the open card
   assert.match(css, /\.plan-context-chips\s*\{[^}]*flex:\s*1 1 0/, 'The chips container shrinks so the card title truncates instead of wrapping the mode switch.');
 });
 
-test('the Plan is a view beside Normal and Flow: the chat stays on its right, the workspace menu switches workspace, and Esc never leaves it (#162)', async () => {
+test('the Plan is a view beside Normal: the chat stays on its right, the workspace menu switches workspace, and Esc never leaves it (#162)', async () => {
   const ui = await browser({ boardUI: true, layoutUI: true, wide: true, moreProjects: true }), asked = [], shell = ui.$('app-shell');
   const card = (id, title) => ({ id, title, column: 'backlog', notes: '', priority: 'normal', agent: null, folderId: null, dependsOn: [], checks: [], revision: 1, order: 1, attempts: [] });
   const boards = { 'project-one': [card('a0000000-0000-4000-8000-000000000001', 'Card in the first workspace')], 'project-two': [card('a0000000-0000-4000-8000-000000000002', 'Card in the other workspace')] };
@@ -9075,11 +8315,13 @@ test('the Plan is a view beside Normal and Flow: the chat stays on its right, th
   });
   await ui.window.relayUI.refresh(); await flush();
   assert.equal(ui.$('board-view').tagName, 'SECTION', 'The Plan is part of the window, not a dialog over it.');
-  assert.deepEqual(['view-normal', 'toggle-flow', 'open-plan'].map(id => ui.$(id).getAttribute('aria-pressed')), ['true', 'false', 'false']);
+  assert.equal(ui.$('open-plan').getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.$('open-plan-label').textContent, 'Plan');
   ui.$('open-plan').click(); await flush();
   const titles = () => ui.$('board-columns').querySelectorAll('.board-card').map(item => item.textContent).join(' ');
   assert.equal(shell.classList.contains('plan'), true); assert.equal(ui.$('board-view').hidden, false); assert.equal(ui.window.relayFlow.view(), 'plan');
-  assert.deepEqual(['view-normal', 'toggle-flow', 'open-plan'].map(id => ui.$(id).getAttribute('aria-pressed')), ['false', 'false', 'true']);
+  assert.equal(ui.$('open-plan').getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.$('open-plan-label').textContent, 'Exit Plan');
   assert.equal(ui.$('conversation-header').parentNode.id, 'app-shell', 'The header spans the window, as in Flow.');
   assert.equal(ui.$('flow-brand').hidden, false); assert.equal(ui.$('flow-brand-workspace').textContent, 'Example workspace', 'The workspace’s name sits beside the Plan’s.');
   assert.equal(ui.$('toggle-sidebar').disabled, true, 'The sidebar waits for Normal.');
@@ -9121,36 +8363,32 @@ test('the Plan is a view beside Normal and Flow: the chat stays on its right, th
   // ⌘K goes to the search, which the Plan leaves in view.
   assert.equal(ui.window.relayUI.commands['filter-workspaces'](), true); await flush();
   assert.equal(ui.document.activeElement?.id, 'workspace-search');
-  // The Plan comes back after a restart, and Normal leaves it.
+  // The Plan comes back after a restart, and Exit Plan leaves it.
   assert.equal(ui.storage.get('throughline:view'), 'plan');
   const again = await browser({ boardUI: true, wide: true, stored: { 'throughline:view': 'plan' } }); await flush();
   assert.equal(again.$('app-shell').classList.contains('plan'), true, 'The Plan comes back on the next visit.');
-  ui.$('view-normal').click(); await flush();
+  assert.equal(again.$('open-plan-label').textContent, 'Exit Plan');
+  ui.$('open-plan').click(); await flush();
   assert.equal(shell.classList.contains('plan'), false); assert.equal(ui.$('board-view').hidden, true); assert.equal(ui.window.relayFlow.view(), 'normal');
+  assert.equal(ui.$('open-plan-label').textContent, 'Plan');
   assert.equal(ui.$('conversation-header').parentNode.id === 'app-shell', false, 'The header goes back to the chat column.');
   assert.equal(ui.storage.get('throughline:view'), 'chat');
 });
 
-test('the Plan keeps routing as it was: from Flow it stays on and needs no idle workspace, and Normal turns it off', async () => {
+test('the Plan keeps Auto routing across view switches without waiting for an idle workspace', async () => {
   const ui = await flowBrowser({ boardUI: true, wide: true }), chat = ui.canonical.get('project-one'), shell = ui.$('app-shell');
-  assert.equal(ui.window.relayFlow.enter(), true); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.isRouted(), true); assert.equal(shell.classList.contains('flow'), true);
-  // A running task would keep Flow from changing routing, but the Plan doesn't change it.
+  chat.routing = { mode: 'smart', allowApi: false, check: false };
+  await ui.window.relayUI.refresh(); await flush();
+  assert.equal(ui.window.relayFlow.isRouted(), true);
   Object.assign(chat, { status: 'running', activeRun: { id: 'run-1', provider: 'codex', mode: 'read', startedAt: new Date().toISOString() } });
   await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.$('open-plan').disabled, false); assert.equal(ui.$('view-normal').disabled, true, 'Normal would turn routing off, so it waits.');
+  assert.equal(ui.$('open-plan').disabled, false);
   ui.$('open-plan').click(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'plan'); assert.equal(ui.window.relayFlow.isRouted(), true, 'Routing stays on in a Plan opened from Flow.');
-  assert.equal(shell.classList.contains('flow'), false); assert.equal(ui.$('flow-left').hidden, true, 'Flow’s cards step aside.');
-  assert.equal(ui.window.relayFlow.isOn(), false);
-  assert.equal(ui.$('toggle-flow').disabled, false, 'Back to Flow keeps routing, so it needn’t wait.');
-  ui.$('toggle-flow').click(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
-  Object.assign(chat, { status: 'idle', activeRun: null }); await ui.window.relayUI.refresh(); await flush();
-  ui.$('open-plan').click(); await flush();
-  ui.$('view-normal').click(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.window.relayFlow.isRouted(), false);
-  assert.equal(ui.storage.get('throughline:flow'), 'off');
+  assert.equal(ui.window.relayFlow.view(), 'plan'); assert.equal(ui.window.relayFlow.isRouted(), true, 'Routing stays on in the Plan.');
+  assert.equal(shell.classList.contains('plan'), true);
+  assert.equal(ui.$('open-plan').disabled, false, 'Exit Plan stays enabled to return without waiting.');
+  ui.$('open-plan').click(); await flush(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'normal'); assert.equal(ui.window.relayFlow.isRouted(), true, 'Auto stays on in Normal.');
 });
 
 test('the board’s canvas places cards by dragging, draws arrows for waits, and undoes both (#97)', async () => {
@@ -9556,19 +8794,16 @@ test('each message starts with a heading, so a screen reader can move from messa
   assert.equal(thread.getAttribute('role'),'heading');assert.equal(thread.getAttribute('aria-level'),'3');assert.match(thread.textContent,/Codex/);
 });
 
-test('entering and leaving Flow from the keyboard keeps focus on the button pressed (#26)',async()=>{
-  const ui=await flowBrowser({desktop:true,desktopControls:true}),toggle=ui.$('toggle-flow'),shell=ui.$('app-shell');
-  // A browser takes focus off an element that moves; Flow moves the header that holds the button.
+test('entering and leaving Plan from the keyboard keeps focus on the button pressed (#26)',async()=>{
+  const ui=await flowBrowser({boardUI:true,desktop:true,desktopControls:true}),plan=ui.$('open-plan'),shell=ui.$('app-shell');
+  // A browser takes focus off an element that moves; Plan moves the header that holds the button.
   for(const host of [shell,ui.$('conversation-header').parentNode]){const insert=host.insertBefore.bind(host);host.insertBefore=(child,before)=>{if(child.contains?.(ui.document.activeElement))ui.document.activeElement=ui.document.body;return insert(child,before);};}
-  toggle.focus();toggle.click();
-  assert.equal(toggle.disabled,false,'The button stays focusable while the view is checked.');assert.equal(toggle.getAttribute('aria-disabled'),'true');
-  await flush();
-  assert.equal(shell.classList.contains('flow'),true);assert.equal(toggle.getAttribute('aria-disabled'),'false');
-  assert.equal(ui.document.activeElement,toggle,'Focus is still on the button after the header moves.');
-  toggle.click();await flush();
-  assert.equal(shell.classList.contains('flow'),true,'Flow’s button doesn’t leave Flow; Normal does.');
-  const normal=ui.$('view-normal');normal.focus();normal.click();await flush();
-  assert.equal(shell.classList.contains('flow'),false);assert.equal(ui.document.activeElement?.id,'view-normal','Focus stays on Normal after the header moves back.');
+  plan.focus();plan.click();await flush();
+  assert.equal(shell.classList.contains('plan'),true);
+  assert.equal(ui.$('open-plan-label').textContent,'Exit Plan');
+  assert.equal(ui.document.activeElement,plan,'Focus stays on Plan after the header moves.');
+  plan.click();await flush();
+  assert.equal(shell.classList.contains('plan'),false);assert.equal(ui.$('open-plan-label').textContent,'Plan');assert.equal(ui.document.activeElement,plan,'Focus stays on Exit Plan after the header moves back.');
 });
 
 // One Plan (#162): one Plan button, an agent's drafted cards to accept or discard, the Outline by group, and Auto.
@@ -10272,69 +9507,11 @@ test('on the Canvas a retry or a handoff is marked beside the card it happened o
   assert.doesNotMatch(row(ids.search).querySelector('.board-outline-meta').textContent, /retried/, 'A running card says it once, in its live line.');
 });
 
-test('in Flow, Tasks side by side groups Plan cards and Plan chat into one Plan row that opens Plan view and never shows Plan threads inside Flow (#162)', async () => {
-  const ui = await flowBrowser({ boardUI: true, tasksUI: true, wide: true });
-  planChatBrowserRoutes(ui);
-  const chat = ui.canonical.get('project-one');
-  const folder = ui.state().projects[0].folders[0];
-  const planTask = chat.parallelTasks.find(t => t.id === 'plan-chat');
-  const cardTask = chat.parallelTasks.find(t => t.id === 'card-task');
-  const ownTask = { id: 'own-task', title: 'Run linter', folderName: folder.name, folderId: folder.id, status: 'complete', approvals: 0, conversationId: 'own-lane', mode: 'worktree' };
-  chat.parallelTasks = [planTask, cardTask, ownTask];
-  await ui.window.relayUI.refresh(); await flush();
-
-  // Hide Plan chat first, then enter Flow while idle (so routed stays on across Flow <-> Plan).
-  ui.window.relayFlow.enter(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
-  ui.$('open-plan').click(); await flush(); await flush(); await flush();
-  ui.$('plan-chat-hide').click(); await flush();
-  assert.equal(ui.$('app-shell').classList.contains('plan-chat-hidden'), true);
-  ui.window.relayFlow.setView('flow'); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
-  assert.equal(ui.state().taskId, null, 'Leaving Plan into Flow returns to Workspace chat.');
-
-  // Plan chat and a Plan card become active with approvals while in Flow.
-  planTask.status = 'running'; planTask.approvals = 1;
-  cardTask.status = 'running'; cardTask.cardColumn = 'doing'; cardTask.approvals = 1;
-  await ui.window.relayUI.refresh(); await flush();
-
-  const card = ui.$('flow-card-tasks');
-  const row = id => card.querySelectorAll('.flow-task').find(el => el.dataset.taskId === id);
-  assert.ok(row('own-task'), 'Ordinary folder tasks still show in Flow.');
-  assert.equal(row('plan-chat'), undefined, 'Plan chat never renders as a standalone Flow task row.');
-  assert.equal(row('card-task'), undefined, 'Plan card tasks never render as standalone Flow task rows.');
-  const planRow = row('plan');
-  assert.ok(planRow, 'A single Plan row represents active Plan work and approvals.');
-  assert.equal(planRow.querySelector('.flow-task-badge').textContent, '2');
-
-  // Clicking the Plan row opens Plan view, unhides Plan chat, and switches to plan-chat (which has an approval).
-  planRow.querySelector('.flow-task-row').click(); await flush(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'plan');
-  assert.equal(ui.window.relayBoard.isOpen(), true);
-  assert.equal(ui.$('app-shell').classList.contains('plan-chat-hidden'), false);
-  assert.equal(ui.state().taskId, 'plan-chat');
-  assert.equal(ui.$('task-banner').hidden, true);
-
-  // When only a Plan card task needs attention, clicking the Plan row from Flow opens Plan view on that card task.
-  ui.window.relayFlow.setView('flow'); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
-  assert.equal(ui.state().taskId, null);
-  planTask.approvals = 0; planTask.status = 'complete';
-  await ui.window.relayUI.refresh(); await flush();
-  assert.equal(row('plan').querySelector('.flow-task-badge').textContent, '1');
-  row('plan').querySelector('.flow-task-row').click(); await flush(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'plan');
-  assert.equal(ui.window.relayBoard.isOpen(), true);
-  assert.equal(ui.state().taskId, 'card-task');
-  assert.equal(ui.$('app-shell').classList.contains('plan-chat-hidden'), false);
-});
-
-test('selecting a Plan card task or plan-chat notification from Flow opens Plan view and leaving restores Workspace chat (#162)', async () => {
+test('selecting a Plan card task or plan-chat notification from Normal opens Plan view and leaving restores Workspace chat (#162)', async () => {
   const ui = await flowBrowser({ boardUI: true, tasksUI: true, wide: true });
   planChatBrowserRoutes(ui);
   await ui.window.relayUI.refresh(); await flush();
-  ui.window.relayFlow.enter(); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
+  assert.equal(ui.window.relayFlow.view(), 'normal');
 
   const chat = ui.canonical.get('project-one');
   const cardTask = chat.parallelTasks.find(t => t.id === 'card-task');
@@ -10348,12 +9525,12 @@ test('selecting a Plan card task or plan-chat notification from Flow opens Plan 
   assert.equal(ui.window.relayBoard.isOpen(), true);
   assert.equal(ui.state().taskId, 'card-task');
 
-  // Returning to Flow clears the Plan card thread so Flow shows Workspace chat, not the card task.
-  ui.window.relayFlow.setView('flow'); await flush(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
+  // Returning to Normal clears the Plan card thread so Normal shows Workspace chat, not the card task.
+  ui.window.relayFlow.setView('normal'); await flush(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'normal');
   assert.equal(ui.state().taskId, null);
 
-  // Selecting plan-chat via relayTaskThreads.select from Flow opens Plan view on plan-chat.
+  // Selecting plan-chat via relayTaskThreads.select from Normal opens Plan view on plan-chat.
   const selected = await ui.window.relayTaskThreads.select('plan-chat'); await flush(); await flush(); await flush();
   assert.equal(selected, true);
   assert.equal(ui.window.relayFlow.view(), 'plan');
@@ -10502,7 +9679,7 @@ test('clicking a task worktree file link or changed file in chat opens its previ
   assert.match(ui.$('notice-text').textContent, /Only files inside this workspace can be opened/);
 });
 
-test('Flow split-into-parts managed tasks stay out of Plan row, Task lanes, and outside Flow', async () => {
+test('split-into-parts managed tasks show in Normal split progress and Agents Activity, stay out of Plan row and sidebar tasks, and hide in Plan', async () => {
   const ui = await flowBrowser({ boardUI: true, tasksUI: true, wide: true, splitUI: true });
   planChatBrowserRoutes(ui);
   const chat = ui.canonical.get('project-one');
@@ -10511,13 +9688,11 @@ test('Flow split-into-parts managed tasks stay out of Plan row, Task lanes, and 
   chat.splitProposal = { id: 'prop-1', request: { text: 'Do both' }, parts: [{ title: 'Part 1', instructions: 'One' }, { title: 'Part 2', instructions: 'Two' }] };
   await ui.window.relayUI.refresh(); await flush();
 
-  // Normal view hides #split-progress and #split-offer.
+  // Normal view shows #split-progress while a split run is working, and leaves #split-offer hidden unless shown.
   assert.equal(ui.window.relayFlow.view(), 'normal');
-  assert.equal(ui.$('split-progress').hidden, true);
+  assert.equal(ui.$('split-progress').hidden, false);
   assert.equal(ui.$('split-offer').hidden, true);
 
-  // Enter Flow while idle, then split parts start running.
-  ui.window.relayFlow.enter(); await flush(); await flush();
   const splitTasks = [
     { id: 'split-t1', title: 'Promo helper', folderName: folder.name, folderId: folder.id, status: 'running', runningProvider: 'claude', managed: true, splitId: 'split-1', board: { boardId: 'b1', cardId: 'c-1' }, cardColumn: 'doing', conversationId: 'conv-s1', approvals: 0 },
     { id: 'split-t2', title: 'Checkout UI', folderName: folder.name, folderId: folder.id, status: 'running', runningProvider: 'codex', managed: true, splitId: 'split-1', board: { boardId: 'b1', cardId: 'c-2' }, cardColumn: 'doing', conversationId: 'conv-s2', approvals: 0 },
@@ -10534,44 +9709,32 @@ test('Flow split-into-parts managed tasks stay out of Plan row, Task lanes, and 
     return next();
   });
   await ui.window.relayUI.refresh(); await flush();
-  assert.equal(ui.window.relayFlow.view(), 'flow');
+  ui.window.relayAgents.open(); await flush();
+  const activityText = () => ui.$('agents-activity').textContent.replace(/\s+/g, ' ');
   assert.equal(ui.$('split-progress').hidden, false);
-  assert.equal(ui.$('split-offer').hidden, true, 'Flow never shows split-into-Plan-cards offers.');
-  assert.match(ui.$('flow-status-text').textContent, /2 parts side by side/);
-  assert.doesNotMatch(ui.$('flow-status-text').textContent, /Task lane/);
-  assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-task').find(el => el.dataset.taskId === 'plan'), undefined);
-  assert.doesNotMatch(flowText(ui, 'activity'), /task working/, 'Flow’s own parts are not counted as tasks beside the chat.');
-  // Activity carries the steps (what and how each part is being done, plus Stop); Tasks lists only openable part chats.
-  assert.equal(ui.$('flow-card-tasks').querySelectorAll('.flow-split').length, 0);
-  const taskRows = ui.$('flow-card-tasks').querySelectorAll('.flow-task');
-  assert.deepEqual(taskRows.map(el => el.dataset.taskId || el.dataset.role), ['main', 'split-t1', 'split-t2'], 'Tasks lists only openable chats, not waiting parts without a conversation.');
-  assert.match(taskRows[1].textContent, /Promo helper.*Working.*Claude/);
-  const activityParts = ui.$('flow-card-activity').querySelectorAll('.flow-split-step-item');
+  assert.equal(ui.$('split-offer').hidden, true);
+  assert.equal(ui.$('task-list').querySelector('.task-row-plan'), null);
+  assert.doesNotMatch(ui.$('task-list').textContent, /Promo helper|Checkout UI/, 'Managed split parts stay out of the sidebar task list.');
+  assert.doesNotMatch(activityText(), /task working/, 'Managed split parts are not counted as tasks beside the chat.');
+  const activityParts = ui.$('agents-activity').querySelectorAll('.flow-split-step-item');
   assert.deepEqual(activityParts.map(el => el.querySelector('.flow-split-step-title').textContent), ['Promo helper', 'Checkout UI', 'Review of the combined result']);
   assert.match(activityParts[0].textContent, /Claude/);
-  // Each part in Activity shows its size, which is why it got its model; parts side by side get no step headings.
   assert.deepEqual(activityParts.map(el => el.querySelector('.flow-split-size')?.textContent || ''), ['Complex', 'Small', '']);
-  assert.equal(ui.$('flow-card-activity').querySelectorAll('.flow-split-step').length, 0);
+  assert.equal(ui.$('agents-activity').querySelectorAll('.flow-split-step').length, 0);
   assert.match(activityParts[2].textContent, /After every part/);
-  assert.match(flowText(ui, 'activity'), /2 parts side by side/);
-  assert.doesNotMatch(flowText(ui, 'activity'), /above the message box/);
-  assert.match(ui.$('flow-card-activity').querySelector('.flow-panel-foot').textContent, /Stop/);
-  taskRows[2].querySelector('button').click(); await flush();
-  assert.equal(ui.state().taskId, 'split-t2', 'A part in Tasks opens its chat to watch it.');
-  assert.deepEqual(ui.$('flow-card-tasks').querySelectorAll('.flow-task').map(el => el.dataset.taskId || el.dataset.role), ['main', 'split-t1', 'split-t2'], 'Tasks keeps all openable part chats listed so you can switch between them.');
-  ui.window.relayUI.setTask(null); await flush(); await flush();
+  assert.match(activityText(), /2 parts side by side/);
+  assert.match(ui.$('agents-activity').querySelector('.flow-panel-foot').textContent, /Stop/);
 
   // Parts that wait for one another are steps in Activity, numbered in order, each waiting for the step before it.
   chat.splitRuns[0].shape = [{ tier: 'deep', dependsOn: [] }, { tier: 'standard', dependsOn: [1] }];
   splitTasks[1].status = 'waiting'; splitTasks[1].reason = 'Waiting for “Promo helper”.'; delete splitTasks[1].conversationId;
   splitTasks[0].runningStep = 'Writing helper tests';
   await ui.window.relayUI.refresh(); await flush();
-  const chained = ui.$('flow-card-activity').querySelectorAll('.flow-split-step-item');
-  assert.match(flowText(ui, 'activity'), /2 steps, one after another.*Step 1 of 2/);
+  const chained = ui.$('agents-activity').querySelectorAll('.flow-split-step-item');
+  assert.match(activityText(), /2 steps, one after another.*Step 1 of 2/);
   assert.match(chained[0].textContent, /Writing helper tests/);
   assert.deepEqual(chained.map(el => el.querySelector('.flow-split-num')?.textContent || ''), ['1', '2', '']);
   assert.match(chained[1].textContent, /After step 1/);
-  assert.deepEqual(ui.$('flow-card-tasks').querySelectorAll('.flow-task').map(el => el.dataset.taskId || el.dataset.role), ['main', 'split-t1']);
   assert.match(ui.$('split-progress-summary').textContent, /Step 1 of 2/);
   // Two parts side by side, then one: the steps get headings in Activity.
   chat.splitRuns[0].cards = ['c-1', 'c-2', 'c-3'];
@@ -10579,34 +9742,35 @@ test('Flow split-into-parts managed tasks stay out of Plan row, Task lanes, and 
   splitTasks[1].status = 'running'; splitTasks[1].conversationId = 'conv-s2'; delete splitTasks[1].reason;
   splitTasks.splice(2, 0, { id: 'split-t3', title: 'Docs', folderName: folder.name, folderId: folder.id, status: 'waiting', reason: 'Waiting for “Checkout UI”.', provider: 'claude', managed: true, splitId: 'split-1', board: { boardId: 'b1', cardId: 'c-3' }, cardColumn: 'ready', conversationId: 'conv-s3', approvals: 0 });
   await ui.window.relayUI.refresh(); await flush();
-  assert.deepEqual(ui.$('flow-card-activity').querySelectorAll('.flow-split-step').map(el => el.textContent), ['Step 12 side by side', 'Step 2', 'Thenchecked together']);
-  assert.match(flowText(ui, 'activity'), /3 parts in 2 steps/);
+  assert.deepEqual(ui.$('agents-activity').querySelectorAll('.flow-split-step').map(el => el.textContent), ['Step 12 side by side', 'Step 2', 'Thenchecked together']);
+  assert.match(activityText(), /3 parts in 2 steps/);
   splitTasks.splice(2, 1); chat.splitRuns[0].cards = ['c-1', 'c-2']; chat.splitRuns[0].shape = [{ tier: 'deep', dependsOn: [] }, { tier: 'light', dependsOn: [] }];
   delete splitTasks[0].runningStep;
   await ui.window.relayUI.refresh(); await flush();
 
-  // Opening a managed split part inside Flow, then switching to Plan or Normal, hides split UI and exits the managed part.
+  // Opening a managed split part in Normal, then switching to Plan, hides split UI and selects plan-chat; returning to Normal shows workspace chat.
   ui.$('split-progress-toggle').click(); await flush();
   ui.$('split-progress-list').querySelector('.split-progress-open').click(); await flush();
   assert.equal(ui.state().taskId, 'split-t1');
+  assert.equal(ui.$('split-progress').hidden, true);
   ui.window.relayFlow.setView('plan'); await flush(); await flush();
   assert.equal(ui.window.relayFlow.view(), 'plan');
   assert.equal(ui.$('split-progress').hidden, true);
   assert.equal(ui.$('split-offer').hidden, true);
   assert.equal(ui.state().taskId, 'plan-chat');
 
-  // Back in Flow, opening a managed split part and then leaving Flow for Normal returns to Workspace chat.
-  ui.window.relayFlow.setView('flow'); await flush(); await flush();
-  ui.$('split-progress-toggle').click(); await flush();
-  ui.$('split-progress-list').querySelector('.split-progress-open').click(); await flush();
-  assert.equal(ui.state().taskId, 'split-t1');
-  for (const t of chat.parallelTasks) t.status = 'complete';
-  await ui.window.relayUI.refresh(); await flush();
   ui.window.relayFlow.setView('normal'); await flush(); await flush();
   assert.equal(ui.window.relayFlow.view(), 'normal');
+  assert.equal(ui.state().taskId, 'split-t1');
+  assert.equal(ui.$('split-progress').hidden, true);
+  await ui.window.relayUI.setTask(null); await flush();
+  assert.equal(ui.state().taskId, null);
+  assert.equal(ui.$('split-progress').hidden, false);
+  for (const t of chat.parallelTasks) t.status = 'complete';
+  chat.splitRuns[0].status = 'complete';
+  await ui.window.relayUI.refresh(); await flush();
   assert.equal(ui.$('split-progress').hidden, true);
   assert.equal(ui.$('split-offer').hidden, true);
-  assert.equal(ui.state().taskId, null);
 });
 
 test('Smart results reloads for the selected mode and resets across workspace switches (#190)', async () => {
@@ -10636,7 +9800,7 @@ test('Smart results reloads for the selected mode and resets across workspace sw
   assert.match(ui.$('results-dialog-body').textContent, /Show the 0 tasks/);
 });
 
-test('Tasks side by side is experimental: marked in Normal and Flow, and turning it off hides its entry points', async () => {
+test('Tasks side by side is experimental: marked in Normal, and turning it off hides its entry points', async () => {
   const ui = await flowBrowser({ experimentalUI: true, workbench: true });
   const first = ui.state().projects[0].folders[0];
   let experimental = { remote: true, plan: true, review: true, smartResults: true, tasks: true };
@@ -10650,14 +9814,10 @@ test('Tasks side by side is experimental: marked in Normal and Flow, and turning
   });
   await ui.window.relayExperimental.reload(); await flush();
 
-  // Normal mode sidebar and Flow card both show the Experimental subtitle.
+  // Normal mode sidebar shows the Experimental subtitle.
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="toggle-tasks"[\s\S]*?data-experimental-mark[\s\S]*?<\/button>/);
   assert.equal(ui.$('task-section').hidden, false);
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.$('flow-card-tasks-title').querySelector('.experimental-badge').textContent, 'Experimental');
-  assert.ok(ui.$('flow-new-task'), 'Flow offers New task while Tasks side by side is on.');
-  ui.window.relayFlow.leave(); await flush();
 
   // Settings › Experimental includes the toggle for Tasks side by side.
   await ui.window.relaySettings.open('experimental'); await flush();
@@ -10685,11 +9845,6 @@ test('Tasks side by side is experimental: marked in Normal and Flow, and turning
   await ui.window.relayTaskThreads.open(first.id); await flush();
   assert.equal(ui.state().taskDraft, null);
   assert.match(ui.$('notice-text').textContent, /Settings › Experimental/);
-
-  // Flow leaves out the tasks section when off.
-  ui.window.relayFlow.enter(); await flush();
-  assert.equal(ui.$('flow-new-task'), null);
-  assert.equal(ui.$('flow-card-tasks').hidden, true);
 });
 
 test("approving a pending request keeps focus on Stop, Stop leaves it in the message box, an unchanged Plan status line isn’t read out again, Escape closes an open Plan card from outside #board-view, and worktree file counts override stale no-change chips (#162)", async () => {
@@ -11398,10 +10553,11 @@ test('a narrow chat column turns lanes into strips that open over the page (#203
   assert(lane(ui).classList.contains('overlay'), 'The lane opens over the page.');
 });
 
-test('Flow has no sidebar, so its workspace menu pins a workspace beside this one or opens it in a new window (#203)', async () => {
-  const ui = await flowBrowser({ moreProjects: true, wide: true, desktop: true, windows: {}, lanesUI: true });
+test('Plan has no sidebar, so its workspace menu pins a workspace beside this one or opens it in a new window (#203)', async () => {
+  const ui = await flowBrowser({ boardUI: true, moreProjects: true, wide: true, desktop: true, windows: {}, lanesUI: true });
   laneRoutes(ui);
-  assert.equal(ui.window.relayUI.commands.flow(), true); await flush();
+  ui.$('open-plan').click(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'plan');
   const name = ui.$('flow-brand-workspace'), menu = () => ui.$('workspace-switch-menu');
   const actions = id => { const row = menu().querySelectorAll('.workspace-switch-row').find(item => item.querySelector('.workspace-switch-item').dataset.projectId === id); return row.querySelectorAll('.workspace-switch-action'); };
   const find = (id, kind) => actions(id).find(button => button.classList.contains(kind));
@@ -11412,8 +10568,12 @@ test('Flow has no sidebar, so its workspace menu pins a workspace beside this on
   find('project-two', 'pin').click(); await flush();
   assert.equal(menu().matches(':popover-open'), false, 'The menu closes.');
   assert.deepEqual(JSON.parse(ui.storage.get('codeshi:lanes:main')), ['project-two']);
-  assert(lane(ui), 'The lane shows beside Flow.');
-  assert.equal(ui.state().projectId, 'project-one', 'Flow stays on this workspace.');
+  const strip = ui.document.querySelector('.lane-strip');
+  assert(strip, 'The pinned workspace shows as a strip beside Plan.');
+  assert.equal(strip.querySelector('.lane-strip-name').textContent, 'Other workspace');
+  strip.click(); await flush();
+  assert(lane(ui)?.classList.contains('overlay'), 'Clicking the strip opens the lane over Plan.');
+  assert.equal(ui.state().projectId, 'project-one', 'Plan stays on this workspace.');
   name.click(); await flush();
   assert.equal(find('project-two', 'pin'), undefined);
   find('project-two', 'pinned').click(); await flush();

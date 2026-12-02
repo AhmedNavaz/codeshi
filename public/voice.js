@@ -29,8 +29,8 @@
   const voiceRuns = new Set();
   const save = patch => { prefs = { ...prefs, ...patch }; try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch { /* A preference for this device only. */ } };
   const shortcut = mac ? '⌥⌘V' : 'Ctrl+Alt+V';
-  // Conversation is a Flow mode: the choice is kept, and applies while Flow is on.
-  const flowing = () => Boolean(shell?.classList.contains('flow'));
+  // Conversation is kept and applies outside the Plan.
+  const flowing = () => !shell?.classList.contains('plan');
   const handsFree = () => prefs.mode === 'conversation' && flowing();
 
   // The status line above the message box: what voice is doing, and how to stop it.
@@ -423,7 +423,7 @@
   };
   button.addEventListener('click', toggle);
 
-  // The arrow beside the microphone in Flow: dictation or conversation, without opening Settings.
+  // The arrow beside the microphone: dictation or conversation, without opening Settings.
   const MODES = [['dictation', 'Dictation', 'Speak, then send it yourself'], ['conversation', 'Conversation', 'Hands-free: say “send” to send']];
   function setMode(mode) {
     if (mode === prefs.mode) return;
@@ -446,7 +446,7 @@
     modeMenu.replaceChildren(...items, settings);
     if (modeButton) modeButton.title = `Voice mode: ${chosen === 'conversation' ? 'Conversation' : 'Dictation'}`;
   }
-  // Leaving Flow ends a conversation; what is in the message box stays.
+  // Entering the Plan ends a conversation; what is in the message box stays.
   window.addEventListener('relay-flow', () => { if (talk && !flowing()) endConversation(); render(); });
   document.addEventListener('keydown', event => {
     if (event.code === 'KeyV' && event.altKey && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && !event.shiftKey) { if (support?.supported) { event.preventDefault(); toggle(); } return; }
@@ -483,7 +483,7 @@
         : t('Speak a message with {shortcut} or the microphone in the message box. Speech is recognized on this PC by Windows’ offline speech recognition and the audio never leaves it; what you say appears in the message box for you to review.', { shortcut }));
       const denied = [support.speech, support.microphone].includes('denied');
       kit.row(input, { label: t('Permissions'), description: permissions(support) + (denied ? ' ' + (mac ? t('To allow it, open System Settings › Privacy & Security, then Speech Recognition and Microphone, and turn on Codeshi Speech.') : t('To allow it, open Settings › Privacy & security › Microphone, and turn on microphone access and “Let desktop apps access your microphone”.')) : ''), keywords: 'microphone speech recognition privacy' });
-      kit.select(input, { label: t('Mode'), description: prefs.mode === 'conversation' ? t('Hands-free, in Flow: {shortcut} starts a conversation that keeps listening until you say “stop listening”, press Esc or click the microphone. Say “send” at the end to send. Listening pauses while Codeshi speaks. Outside Flow the microphone dictates.', { shortcut }) : t('What you say goes into the message box, and you send it. In Flow, the arrow beside the microphone also changes this.'), keywords: 'voice dictation conversation hands-free', options: [['dictation', t('Dictation')], ['conversation', t('Conversation')]], value: prefs.mode === 'conversation' ? 'conversation' : 'dictation', onChange: value => { save({ mode: value }); render(); } });
+      kit.select(input, { label: t('Mode'), description: prefs.mode === 'conversation' ? t('Hands-free: {shortcut} starts a conversation that keeps listening until you say “stop listening”, press Esc or click the microphone. Say “send” at the end to send. Listening pauses while Codeshi speaks. In the Plan the microphone dictates.', { shortcut }) : t('What you say goes into the message box, and you send it. The arrow beside the microphone also changes this.'), keywords: 'voice dictation conversation hands-free', options: [['dictation', t('Dictation')], ['conversation', t('Conversation')]], value: prefs.mode === 'conversation' ? 'conversation' : 'dictation', onChange: value => { save({ mode: value }); render(); } });
       if (prefs.mode === 'conversation') {
         kit.toggle(input, { label: t('Send after a pause'), description: t('Sends after 2 seconds of silence, without saying “send”.'), keywords: 'voice conversation automatic send silence', checked: prefs.pauseSend, onChange: value => save({ pauseSend: value }) });
         kit.select(input, { label: t('While the agent works'), description: t('Where a message you send by voice goes during a run. Approvals are read out; say “approve”, then “yes, approve”, or “deny”.'), keywords: 'voice conversation queue add to run approvals', options: [['add', t('Add it to the run when the agent allows, otherwise queue')], ['queue', t('Queue it for after the run')]], value: prefs.whileWorking === 'queue' ? 'queue' : 'add', onChange: value => save({ whileWorking: value }) });

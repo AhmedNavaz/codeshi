@@ -1475,7 +1475,7 @@ export class Board {
     const defaults = scheduled ? { ...this.main.execution.defaults(c), routingMode: flow.routingMode } : this.main.execution.defaults(c), who = new Map();
     const routed = scheduled || (Boolean(c.routing) && defaults.automation?.routing === true);
     const flowRun = scheduled || (routed && source === 'board' && !parent), limits = shared === undefined ? null : sharedLimits(shared);
-    if (limits && !flowRun) throw fail('One limit for the whole run is for Flow’s Run Ready. Turn Flow on to use it.', 400);
+    if (limits && !flowRun) throw fail('One limit for the whole run is for Flow’s Run Ready. Turn Flow on, or choose Auto in the model picker, to use it.', 400);
     for (const card of chosen) {
       const name = `“${card.title}”`;
       if (card.draft) throw fail(`An agent drafted ${name}. Accept it before running it.`);

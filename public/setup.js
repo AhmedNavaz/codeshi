@@ -1,12 +1,11 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id), api = window.relayUI, dialog = $('setup-dialog'), desktop = window.relayDesktop;
-  // First run: a welcome, five short steps and a summary, then the app. The workspace comes first, so everything after
-  // it is about a real project: then the way you want to work (Normal or Flow), the agents, your defaults, and how
-  // Codeshi tells you that an agent needs you or is done.
+  // First run: a welcome, four short steps and a summary, then the app. The workspace comes first, so everything after
+  // it is about a real project: then the agents, your defaults, and how Codeshi tells you that an agent needs you or is done.
   // Existing profiles open normally after updates. The step number is saved so setup can resume.
-  const steps = ['Workspace', 'Working style', 'Agents', 'Defaults', 'Alerts'], titles = ['Start with your workspace', 'Choose your working style', 'Connect your agents', 'Make it yours', 'Know when an agent needs you'], last = steps.length - 1;
-  const STEP = { workspace: 0, style: 1, agents: 2, defaults: 3, alerts: 4 };
+  const steps = ['Workspace', 'Agents', 'Defaults', 'Alerts'], titles = ['Start with your workspace', 'Connect your agents', 'Make it yours', 'Know when an agent needs you'], last = steps.length - 1;
+  const STEP = { workspace: 0, agents: 1, defaults: 2, alerts: 3 };
   const installGuides = { claude: 'https://code.claude.com/docs/en/overview', codex: 'https://github.com/openai/codex', gemini: 'https://antigravity.google/docs/install' };
   const node = (tag, text, cls) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (cls) el.className = cls; return el; };
   const button = (text, fn, cls = 'secondary-button') => { const el = node('button', text, cls); el.type = 'button'; el.addEventListener('click', () => perform(fn)); return el; };
@@ -32,7 +31,7 @@
   // the rebuild, so focus returns to the same control.
   function focusKey(el) {
     if (!el || !['BUTTON','SUMMARY'].includes(el.tagName) || !(el.closest('#setup-content') || el.closest('#setup-steps'))) return '';
-    const data = el.dataset || {}, provider = el.closest('.setup-agent')?.dataset.provider || '', choice = data.view || data.mode || data.appearance || data.channel || '';
+    const data = el.dataset || {}, provider = el.closest('.setup-agent')?.dataset.provider || '', choice = data.mode || data.appearance || data.channel || '';
     return [el.className,choice,provider,choice || el.className === 'setup-agent-select' ? '' : el.textContent].join('|');
   }
   function refocus(key, host) {
@@ -56,15 +55,7 @@
   function reveal() { const shell = document.querySelector('.app-shell'); shell?.classList.remove('app-reveal'); shell?.classList.add('app-reveal'); }
   function leave() { dialog.close(); reveal(); }
   async function dismiss() { await save({dismissed:true}); leave(); }
-  // The working style chosen in setup is the view Codeshi opens in. Flow needs a workspace, so without one it is
-  // remembered and Flow opens with the first workspace.
-  function applyView() {
-    try { localStorage.setItem('throughline:flow', draft.view === 'flow' ? 'on' : 'off'); } catch { /* A convenience only. */ }
-    const flow = window.relayFlow;
-    if (!flow || !api.getState().projectId) return;
-    if (draft.view === 'flow' && !flow.isOn?.()) flow.enter?.(); else if (draft.view !== 'flow' && flow.isOn?.()) flow.leave?.();
-  }
-  async function complete() { await save({completed:true}); leave(); if (!reviewing) applyView(); }
+  async function complete() { await save({completed:true}); leave(); }
   async function openLink(url) { if (desktop) await desktop.openExternal(url); else window.open(url,'_blank','noopener,noreferrer'); }
   function show(name) {
     screen = name; dialog.dataset.screen = name; shownStep = -1;
@@ -89,13 +80,12 @@
       const summary = node('ul',undefined,'onboarding-summary');
       const item = (done, title, text) => { const row = node('li',undefined,done ? 'done' : 'todo'); row.append(node('strong',title),node('span',text)); summary.append(row); };
       item(count > 0,count ? (created ? `${created} is ready` : `${count} workspace${count === 1 ? ' is' : 's are'} ready`) : 'No workspace yet',count ? 'Your conversation is waiting.' : 'Choose your project folders from the sidebar.');
-      item(true,draft.view === 'flow' ? 'You start in Flow' : 'You start in Normal',draft.view === 'flow' ? 'Codeshi chooses the agent and model for each message.' : 'You choose the agent, model and effort for each message.');
-      item(connected,draft.view === 'flow' ? `${providerName(draft.provider)} is connected` : `${providerName(draft.provider)} starts the conversation`,connected ? 'Connected with your own account.' : 'Connect it in Settings before your first message.');
+      item(connected,`${providerName(draft.provider)} starts the conversation`,connected ? 'Connected with your own account.' : 'Connect it in Settings before your first message.');
       const heard = alertNames();
       if (heard) item(heard.length > 0,heard.length ? `When an agent needs you: ${heard.join(', ')}` : 'No alerts when an agent needs you',heard.length ? 'While you’re in another app. More in Settings › Alerts.' : 'Turn them on in Settings › Alerts.');
       item(true,{light:'Light theme',dark:'Dark theme',graphite:'Graphite theme'}[window.relayTheme?.preference()] || 'System theme',draft.mode === 'read' ? 'New workspaces start read only.' : 'Agents can edit files in your workspaces.');
       const open = button('Open Codeshi',()=>complete(),'primary-button onboarding-cta');
-      host.append(node('p','You can change any of this later in Settings, and switch between Normal and Flow at any time.','onboarding-tagline'),summary,open); open.focus();
+      host.append(node('p','You can change any of this later in Settings.','onboarding-tagline'),summary,open); open.focus();
     }
   }
   function renderStep() {
@@ -107,7 +97,6 @@
     $('close-setup').textContent = reviewing ? 'Close' : 'Skip for now';
     const heading = node('h2',titles[step],'onboarding-step-title'); heading.tabIndex = -1; host.append(heading);
     if (step === STEP.workspace) workspace(host,version);
-    if (step === STEP.style) workingStyle(host);
     if (step === STEP.agents) agents(host);
     if (step === STEP.defaults) preferencesStep(host,version);
     if (step === STEP.alerts) alertsStep(host,version);
@@ -115,9 +104,7 @@
   }
   function agents(host) {
     connectionSignature = connectionState();
-    host.append(node('p',draft.view === 'flow'
-      ? `Codeshi works with Claude Code, Codex and Gemini on ${computer}, signed in with your own accounts. In Flow, Codeshi chooses the agent for each message from the ones you connect, so connect every account you have.`
-      : `Codeshi works with Claude Code, Codex and Gemini on ${computer}, signed in with your own accounts. Choose which one starts the conversation; you can switch at any time without losing the thread.`,'setup-description'));
+    host.append(node('p',`Codeshi works with Claude Code, Codex and Gemini on ${computer}, signed in with your own accounts. Choose which one starts the conversation, or switch to Auto in the message box at any time without losing the thread.`,'setup-description'));
     const cards = node('div',undefined,'setup-agent-grid'); host.append(cards);
     for (const provider of ['claude','codex','gemini']) {
       const account = api.getState().accounts?.[provider], check = api.getState().accountChecks?.[provider], selected = draft.provider === provider, plan = account?.planType || account?.subscriptionType;
@@ -293,40 +280,6 @@
     if (!count) host.append(node('p','You can also skip this and add folders later from the sidebar.','setup-footnote'));
     // Moving from another computer (#160): a Codeshi backup brings its workspaces, conversations and settings.
     if (!count && window.relayBackup) { const line = node('p',undefined,'setup-footnote'), link = node('button','Import a Codeshi backup','text-link'); link.type='button'; link.addEventListener('click',()=>window.relayBackup.open('import')); line.append('Moving from another computer? ',link,'.'); host.append(line); }
-  }
-  // Normal and Flow side by side: a small picture of each layout and three short lines, so the choice reads at a glance.
-  const STYLES = [
-    ['normal','Normal','Full control',['You choose the agent and model','Every panel: Git, terminal, tasks','Asks before switching agents']],
-    ['flow','Flow','Outcome first',['Codeshi chooses the agent and model','Just the chat, with simple cards','Switches agents itself near a limit']],
-  ];
-  // The layout in miniature: Normal has the sidebar, the chat over a terminal, and a side panel; Flow has the chat between two columns of cards.
-  function styleArt(value) {
-    const art = node('span',undefined,'setup-style-art ' + value), part = (cls,bars) => { const el = node('i',undefined,cls); for (let n = 0; n < bars; n++) el.append(node('b')); return el; };
-    art.setAttribute('aria-hidden','true');
-    const chat = part('art-chat',3); chat.append(node('em'));
-    if (value === 'flow') art.append(part('art-cards',2),chat,part('art-cards',2));
-    else { const main = node('span',undefined,'art-main'); main.append(chat,part('art-terminal',2)); art.append(part('art-rail',4),main,part('art-panel',3)); }
-    return art;
-  }
-  function workingStyle(host) {
-    host.append(node('p','Two ways to work with the same agents and the same conversation. Pick the one to start with.','setup-description'));
-    const grid = node('div',undefined,'setup-style-grid'); grid.setAttribute('role','radiogroup'); grid.setAttribute('aria-label','Working style');
-    for (const [value,label,tagline,points] of STYLES) {
-      const card = button('',()=>{draft.view=value;render();},'setup-style'); card.dataset.view = value;
-      card.setAttribute('role','radio'); card.setAttribute('aria-checked',String(draft.view === value)); card.tabIndex = draft.view === value ? 0 : -1;
-      const head = node('span',undefined,'setup-style-head'), names = node('span',undefined,'setup-style-names'), check = node('i',undefined,'setup-style-check'); check.setAttribute('aria-hidden','true');
-      names.append(node('strong',label),node('span',tagline,'setup-style-tagline')); head.append(names,check);
-      const list = node('span',undefined,'setup-style-points');
-      for (const text of points) list.append(node('span',text));
-      card.append(styleArt(value),head,list); grid.append(card);
-    }
-    // Arrow keys move between the two, as in any radio group.
-    grid.addEventListener('keydown',event=>{
-      if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
-      event.preventDefault(); draft.view = draft.view === 'flow' ? 'normal' : 'flow'; render();
-      document.querySelector(`.setup-style[data-view="${draft.view}"]`)?.focus();
-    });
-    host.append(grid,node('p','You can switch at any time with the Flow button in the header, or in Settings › General.','setup-footnote'));
   }
   async function open({review = false} = {}) {
     await ready; draft = {view:'normal',...preferences.defaults}; alertState = null; alertError = ''; error();

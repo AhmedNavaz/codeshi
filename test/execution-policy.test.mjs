@@ -219,6 +219,27 @@ test('desktop and encrypted phone API share revision checks, policy state and ta
   env.release(); await run.done; assert.equal(env.captures().length, 1);
 });
 
+test('a phone changing routing or the agent in a long conversation gets the short form back', { skip: scriptCLIs }, async t => {
+  const env = setup(t); await env.broker.close();
+  const app = createRelayServer({ workspace: env.workspace, dataRoot: path.join(env.root, 'app'), bins: env.bins });
+  env.addCloser(() => app.close({ force: true })); await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const project = app.registry.list()[0], c = app.registry.mainConversation(project.id), id = c.id, broker = app.registry.broker(project.id);
+  // About 2 MB of replies, more than one remote access packet carries.
+  for (let index = 0; index < 100; index++) broker.record(broker.get(id), { type: 'message', message: { id: `long-${index}`, role: index % 2 ? 'assistant' : 'user', text: 'x'.repeat(20000), provider: 'codex', createdAt: new Date().toISOString() } });
+  const bridge = { handle: (req, res) => app.server.emit('request', req, res), local: () => ({ port: app.server.address().port }) };
+  const phone = (action, body) => phoneRemoteRequest(bridge, { method: 'POST', path: `/api/conversations/${id}/${action}?projectId=${project.id}`, body });
+  const routing = await phone('routing', { mode: 'saver', executionRevision: broker.execution.defaults(broker.get(id)).revision });
+  assert.equal(routing.status, 200); assert.equal(routing.body.routing.mode, 'saver'); assert.equal(routing.body.messages.length, 40); assert.equal(routing.body.earlier, 60);
+  assert.equal(broker.get(id).routing.mode, 'saver');
+  const off = await phone('routing', { mode: null, executionRevision: routing.body.executionRevision });
+  assert.equal(off.status, 200); assert.equal(off.body.routing, null);
+  const settings = await phone('provider', { provider: 'claude', mode: 'edit', approvalPolicy: 'ask' });
+  assert.equal(settings.status, 200); assert.equal(settings.body.provider, 'claude'); assert.equal(settings.body.messages.length, 40);
+  // The computer's own window still gets the whole conversation.
+  const desktop = await fetch(`http://127.0.0.1:${app.server.address().port}/api/conversations/${id}/provider?projectId=${project.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AI-Relay': '1' }, body: JSON.stringify({ provider: 'codex', mode: 'edit', approvalPolicy: 'ask' }) });
+  assert.equal(desktop.status, 200); assert.equal((await desktop.json()).messages.filter(message => message.id.startsWith('long-')).length, 100);
+});
+
 test('the phone\'s short conversation carries the execution revision where the phone page and app read it', { skip: scriptCLIs }, async t => {
   const env = setup(t); await env.broker.close();
   const app = createRelayServer({ workspace: env.workspace, dataRoot: path.join(env.root, 'app'), bins: env.bins });

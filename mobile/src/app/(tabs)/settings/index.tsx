@@ -3,9 +3,9 @@
 import Constants from 'expo-constants';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { ConnectionBanner } from '@/components/screen';
+import { ConnectionBanner, TAB_BAR_CLEARANCE } from '@/components/screen';
 import { AgentMark, Group, Icon, Row } from '@/components/ui';
 import { relay } from '@/relay/connection';
 import { AGENTS, agentName, type Provider } from '@/relay/types';
@@ -23,16 +23,23 @@ export default function Settings() {
   const colors = useColors();
   const { choice, choose } = useTheme();
   const {
-    providers, accounts, usage, loadAgents,
+    projects, providers, accounts, usage, loadAgents,
     notifications, setNotifications,
     liveActivity, liveActivityRemote, setLiveActivity,
     ongoingStatus, setOngoingStatus,
   } = useCodeshi();
   const [pushBusy, setPushBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const state = useRelay();
   const router = useRouter();
-  useFocusEffect(useCallback(() => { loadAgents(null); }, [loadAgents]));
-  const agents = AGENTS.filter(provider => providers[provider]?.available);
+  const firstProjectId = projects?.[0]?.id ?? null;
+  useFocusEffect(useCallback(() => { loadAgents(firstProjectId); }, [loadAgents, firstProjectId]));
+  const agents = AGENTS.filter(provider => providers[provider]?.available || accounts[provider]?.available || accounts[provider]?.installed);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try { await loadAgents(firstProjectId, true); } finally { setRefreshing(false); }
+  };
 
   const disconnect = () => (state.demo
     ? Alert.alert('Leave the demo?', 'You’ll be back at Connect to Codeshi, and what you did in the demo is forgotten.', [
@@ -74,13 +81,22 @@ export default function Settings() {
             : 'Off';
 
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={{ paddingTop: 8, paddingBottom: 40 }}>
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      style={{ backgroundColor: colors.bg }}
+      contentContainerStyle={{ paddingTop: 8, paddingBottom: TAB_BAR_CLEARANCE }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.muted} />}
+    >
       <ConnectionBanner />
 
       <Group title="Agents & usage" footer="Sign in or add agents in Codeshi on your computer.">
         {agents.length ? agents.map((provider, index) => {
           const account = accounts[provider], used = usedPercent(provider as Provider, accounts, usage);
-          const detail = account?.authenticated === false ? 'Signed out' : account?.billingSource === 'api' ? 'API billing' : account?.authenticated ? 'Signed in' : 'Checking…';
+          const detail = account?.authenticated === false ? 'Signed out'
+            : account?.authenticated === true ? (account.billingSource === 'api' ? 'API billing' : 'Signed in')
+            : account?.errorCategory ? 'Couldn’t check'
+            : account?.authenticated === 'unknown' ? 'Not verified'
+            : 'Checking…';
           return <Row key={provider} title={agentName(provider)} detail={detail} side={used === null ? undefined : `${Math.round(used)}% used`} leading={<AgentMark provider={provider} size={10} />} last={index === agents.length - 1} />;
         }) : <Row title="Checking agents…" detail="Claude Code, Codex and Gemini on your computer." last />}
       </Group>
@@ -155,8 +171,10 @@ export default function Settings() {
           title="Connection"
           icon="antenna.radiowaves.left.and.right"
           tint={state.online ? 'success' : 'danger'}
-          side={state.demo ? 'Demo' : state.phase === 'active' ? (state.online ? (state.direct ? 'Direct Wi-Fi' : 'Relay') : 'Reconnecting') : 'Connecting'}
-          detail={state.demo || state.phase !== 'active' || !state.online ? undefined : state.direct ? 'Direct encrypted link on your local Wi-Fi' : 'Encrypted via relay · switches to Direct Wi-Fi automatically on your home network'}
+          side={state.demo ? 'Demo' : state.phase === 'active' ? (state.online ? (state.wifiOnly ? 'Same Wi-Fi' : state.direct ? 'Direct Wi-Fi' : 'Relay') : 'Reconnecting') : 'Connecting'}
+          detail={state.demo || state.phase !== 'active' ? undefined
+            : state.wifiOnly ? (state.online ? 'Encrypted link on this Wi-Fi only · ends when Same Wi-Fi access is turned off on your computer' : 'Rejoin the Wi-Fi your computer is on')
+            : !state.online ? undefined : state.direct ? 'Direct encrypted link on your local Wi-Fi' : 'Encrypted via relay · switches to Direct Wi-Fi automatically on your home network'}
         />
         <Row
           title="Face ID"

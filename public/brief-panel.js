@@ -114,7 +114,7 @@
     if (projectId !== lastProject) {
       lastProject = projectId;
       if (!projectId) setOpen(false, null, false);
-      else if (panel.hidden && read() === 'brief' && !['flow', 'plan'].includes(window.relayFlow?.view?.()) && window.matchMedia?.('(min-width: 1101px)').matches) setOpen(true, null, false);
+      else if (panel.hidden && read() === 'brief' && window.relayFlow?.view?.() !== 'plan' && window.matchMedia?.('(min-width: 1101px)').matches) setOpen(true, null, false);
     }
     load();
   });

@@ -14,8 +14,6 @@
     const menu = {
       workspace: Boolean(state.projectId), running: api.isRunning(), agent: state.provider, codex: usable('select-codex'), claude: usable('select-claude'), gemini: usable('select-gemini'),
       continue: offered ? state.continuationProvider || state.provider : null, files: !$('explorer').hidden && !$('file-tree').hidden, git: !$('git-panel').hidden, terminal: Boolean(window.relayTerminal?.isOpen?.() || ($('terminal-panel') && !$('terminal-panel').hidden)),
-      flow: Boolean($('app-shell')?.classList.contains('flow')),
-      flowLocked: Boolean(window.relayFlow?.isLocked?.() || api.isRunning()),
       imports: usable('open-import'), export: usable('open-export'),
       // The menu takes names of up to 120 characters, the longest a workspace can be renamed to.
       workspaces: api.filteredProjects().slice(0, 9).map(project => ({ name: project.name.slice(0, 120) || 'Workspace', current: project.id === state.projectId })),

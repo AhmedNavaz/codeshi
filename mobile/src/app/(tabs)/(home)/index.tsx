@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
-import { ConnectionBanner } from '@/components/screen';
+import { ConnectionBanner, TAB_BAR_CLEARANCE } from '@/components/screen';
 import { AgentMark, Button, Card, Empty, Icon, IconTile, Orb, Pill, Section, StatTile } from '@/components/ui';
 import { api } from '@/relay/connection';
 import { L } from '@/relay/logic';
@@ -108,7 +108,7 @@ export default function Home() {
   const openNeed = (item: Need) => router.push(item.kind === 'review' && item.taskId ? { pathname: '/workspace/[id]/review', params: { id: item.projectId, task: item.taskId } } : { pathname: '/workspace/[id]', params: item.taskId ? { id: item.projectId, task: item.taskId } : { id: item.projectId } });
 
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={{ paddingTop: 8, paddingBottom: 120 }}
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.bg }} contentContainerStyle={{ paddingTop: 8, paddingBottom: TAB_BAR_CLEARANCE }}
       refreshControl={<RefreshControl refreshing={pulling} onRefresh={refresh} tintColor={colors.muted} />}>
       <View style={styles.top}>
         <Text style={[styles.greeting, { color: colors.muted }]}>{greeting()}</Text>

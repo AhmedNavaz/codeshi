@@ -421,7 +421,7 @@ test('the CLI worker forwards all provider output to a slow reader before it exi
   assert.equal(received, 1048576);
 });
 
-test('Claude native rate-limit metadata distinguishes warnings from quota rejection', t => {
+test('Claude native rate-limit metadata distinguishes warnings from quota rejection', async t => {
   const f = setup(t); const broker = f.broker(); const c = broker.get(broker.create().id);
   const run = { id: 'rate-test', c, provider: 'claude', failed: false };
   broker.event(run, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', utilization: 0.9 } });
@@ -437,6 +437,22 @@ test('Claude native rate-limit metadata distinguishes warnings from quota reject
   const notice = c.messages.findLast(m => m.role === 'error').text;
   assert.match(notice, /^Claude Fable needs usage credits until it resets .+\. Pick another Claude model or another agent/);
   assert(notice.includes(new Date(resetsAt * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric' }).split(' ')[0]), 'A reset a month away includes its date.');
+  // Routing's own pick waits for another model instead of stopping, and the model is left out of routing until it resets.
+  const before = c.messages.filter(m => m.role === 'error').length;
+  const routed = { id: 'credits-routed', c, provider: 'claude', model: 'claude-fable-5-2', routing: { mode: 'ultra' }, failed: false };
+  broker.event(routed, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, errorCode: 'credits_required' } });
+  assert.equal(c.messages.filter(m => m.role === 'error').length, before, 'No stop notice while another model can take the turn.');
+  assert.equal(routed.creditsRequired.model, 'claude-fable-5-2');
+  assert.equal(broker.handoff.creditBlocked('claude', null, 'claude-fable-5-2'), true);
+  assert.equal(broker.handoff.creditBlocked('claude', null, 'claude-opus-5-5'), false, 'Claude’s other models still run.');
+  assert.equal(broker.handoff.creditBlocked('claude', 'other-account', 'claude-fable-5-2'), false, 'Another account has its own plan.');
+  broker.handoff.models = async () => [{ id: 'claude-opus-5-5' }, { id: 'claude-fable-5-2' }];
+  assert.deepEqual((await broker.handoff.modelRows('claude')).map(row => row.id), ['claude-opus-5-5']);
+  assert.equal(broker.handoff.creditBlocked('claude', null, 'claude-fable-5-2', resetsAt * 1000 + 1), false, 'It comes back after the reset.');
+  // You picked it yourself: the notice shows straight away.
+  const picked = { id: 'credits-picked', c, provider: 'claude', model: 'claude-fable-5-2', routing: { mode: 'ultra', selectedBy: 'you' }, failed: false };
+  broker.event(picked, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, errorCode: 'credits_required' } });
+  assert.equal(c.messages.filter(m => m.role === 'error').length, before + 1);
 });
 
 test('fresh Codex CLI reconstruction retains non-Git opt-in and installed process guards', { skip: scriptCLIs }, async t => {

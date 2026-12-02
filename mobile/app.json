@@ -2,7 +2,7 @@
   "expo": {
     "name": "Codeshi",
     "slug": "codeshi",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "codeshi",
@@ -10,7 +10,7 @@
     "backgroundColor": "#fbf8f3",
     "ios": {
       "bundleIdentifier": "com.codeshi.remote",
-      "buildNumber": "3",
+      "buildNumber": "5",
       "appleTeamId": "2W983VKWJH",
       "config": {
         "usesNonExemptEncryption": false

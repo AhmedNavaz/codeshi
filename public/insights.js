@@ -405,7 +405,7 @@
       finally { if (request === gitRequest) { gitBusy = false; $('refresh-git').disabled = false; $('refresh-git').setAttribute('aria-busy', 'false'); } }
     })();
   }
-  const sheetedGit = () => ['flow', 'plan'].includes(window.relayFlow?.view?.());
+  const sheetedGit = () => window.relayFlow?.view?.() === 'plan';
   function setGitPanel(open, remember = true) {
     if (window.relaySidebar && !sheetedGit()) {
       if (open) { window.relaySidebar.show('git'); loadGit(); }
@@ -422,7 +422,7 @@
   // One side panel shows at a time, and docked layouts reopen the one last chosen (Agents at first). Narrow layouts
   // overlay it, so it starts closed there. Flow and the Plan have no side panel and show an open one as a sheet, so a
   // workspace opened in either reopens nothing.
-  function wantsGitPanel() { let preference = null; try { preference = localStorage.getItem('throughline:side-panel'); } catch { /* Defaults apply. */ } return preference === 'git' && !['flow', 'plan'].includes(window.relayFlow?.view?.()) && Boolean(window.matchMedia?.('(min-width: 1101px)').matches); }
+  function wantsGitPanel() { let preference = null; try { preference = localStorage.getItem('throughline:side-panel'); } catch { /* Defaults apply. */ } return preference === 'git' && window.relayFlow?.view?.() !== 'plan' && Boolean(window.matchMedia?.('(min-width: 1101px)').matches); }
 
   const diffDialog = $('diff-dialog'), statusNames = { added: 'Added', untracked: 'New file', deleted: 'Deleted', renamed: 'Renamed', copied: 'Copied', type: 'Type changed', modified: 'Modified' };
   let diffRequest = 0;
@@ -537,8 +537,6 @@
     const active = document.activeElement;
     diffOpener = active && active !== document.body ? {
       element: active,
-      chip: active.classList?.contains?.('flow-chip') ? active.dataset?.card || null : null,
-      inChanges: Boolean(active.closest?.('#flow-card-changes')),
       title: active.title || '',
       text: active.textContent || '',
     } : null;
@@ -691,18 +689,7 @@
     reviewing = null; diffRequest++; renderReviewList();
     const saved = diffOpener; diffOpener = null;
     if (!saved || document.querySelector?.('dialog[open]')) return;
-    let target = saved.element?.isConnected && !saved.element.hidden && !saved.element.closest?.('[hidden]') ? saved.element : null;
-    if (!target && saved.chip) {
-      const strip = $('flow-strip');
-      if (strip && !strip.hidden) target = [...(strip.querySelectorAll?.('.flow-chip') || [])].find(chip => chip.dataset?.card === saved.chip && !chip.hidden) || null;
-    }
-    if (!target && saved.inChanges) {
-      const card = $('flow-card-changes');
-      if (card && !card.hidden && !card.closest?.('[hidden]')) {
-        const buttons = [...(card.querySelectorAll?.('button') || [])].filter(item => !item.disabled && !item.hidden);
-        target = buttons.find(item => (saved.title && item.title === saved.title) || (saved.text && item.textContent === saved.text)) || buttons[0] || null;
-      }
-    }
+    const target = saved.element?.isConnected && !saved.element.hidden && !saved.element.closest?.('[hidden]') ? saved.element : null;
     target?.focus?.({ preventScroll: true });
   });
   function restoreDiffTabs(projectId) {

@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { continuationRequest } from './context.mjs';
-import '../public/routing.js';
 
 // Suggestions (#106): at a pause after a run, one line that points to a feature fitting what just happened. Each comes from
 // local rules on what the conversation already recorded, with no model call, and says what it saw. Nothing here changes a
@@ -10,8 +9,7 @@ import '../public/routing.js';
 // QUIET_DAYS before it can appear again. Dismissing one keeps it away for good, and Settings turns them all off.
 export const DAILY = 2;
 const QUIET_DAYS = 7, SHOWN_KEPT = 60, DISMISSED_KEPT = 500, RECENT_MESSAGES = 120;
-const FLOW_RUNS = 8, FLOW_MATCHES = 3, MEMORY_TIMES = 2, SKILL_TIMES = 3, SKILL_STEPS = 3;
-const STRONG_EFFORTS = ['high', 'xhigh', 'max', 'ultra'];
+const MEMORY_TIMES = 2, SKILL_TIMES = 3, SKILL_STEPS = 3;
 const STOP_WORDS = new Set(['the', 'and', 'for', 'this', 'that', 'with', 'from', 'have', 'will', 'should', 'would', 'could', 'there', 'their', 'then', 'them', 'they', 'when', 'what', 'which', 'into', 'also', 'only', 'make', 'each', 'some', 'please', 'after', 'before', 'are', 'was', 'you', 'your', 'our', 'its', 'not', 'any', 'all', 'can', 'but', 'just']);
 const RULE = /\b(always|never|don'?t|do not|make sure|remember (?:that|to)|convention|prefer|avoid|must|instead of)\b/i;
 const STEP = /^\s*(?:\d+[.)]|[-*•])\s+(\S.*)$/;
@@ -75,30 +73,7 @@ export function skillTip(c) {
     action: 'Make a skill…', skill: { steps: found.steps.map(step => step.slice(0, 400)).slice(0, 30), messageIds: found.ids.slice(-10) } };
 }
 
-// "Flow would pick the model": in Normal, small changes or quick questions sent to a strong model or high effort. The rating
-// is Codeshi's local keyword rules, which say "light" only for clear cases, and the line says so rather than promising a saving.
-export function flowTip(c) {
-  if (c.routing?.mode) return null;
-  const messages = written(c), firstMessage = new Map();
-  for (const message of messages) if (message.runId && !firstMessage.has(message.runId)) firstMessage.set(message.runId, message);
-  const runs = (c.runs || []).filter(run => !run.routing && !run.review && !run.local && run.endedAt && run.status === 'complete' && run.model && firstMessage.has(run.id)).slice(-FLOW_RUNS);
-  if (!runs.length || runs.at(-1).id !== c.lastRun?.id) return null;
-  const routing = globalThis.relayRouting, strong = run => routing.modelTier({ id: run.model }) === 'deep' || STRONG_EFFORTS.includes(run.effort);
-  let previous = null;
-  const matched = runs.filter(run => {
-    const message = firstMessage.get(run.id), light = routing.classify(message.text, { attachments: message.attachments?.length || 0, context: previous }).tier === 'light';
-    previous = message.text;
-    return light && strong(run);
-  });
-  if (matched.length < FLOW_MATCHES || matched.at(-1).id !== c.lastRun.id) return null;
-  const models = [...new Set(matched.map(run => run.model))], efforts = [...new Set(matched.map(run => run.effort).filter(Boolean))];
-  const on = models.length === 1 ? models[0] : 'strong models', at = efforts.length === 1 && STRONG_EFFORTS.includes(efforts[0]) ? ` at ${efforts[0]} effort` : '';
-  return { key: 'flow:strong-for-small', kind: 'flow',
-    text: `${matched.length} of your last ${runs.length} messages looked like small changes or quick questions to Codeshi’s rules, and ran on ${on}${at}. Flow chooses the agent, model and effort for each message.`,
-    action: 'Try Flow…' };
-}
-
-export const candidates = c => [memoryTip(c), skillTip(c), flowTip(c)].filter(Boolean);
+export const candidates = c => [memoryTip(c), skillTip(c)].filter(Boolean);
 
 export function tipRecords(value) {
   const shown = Array.isArray(value?.shown) ? value.shown.filter(item => item && typeof item.key === 'string' && Number.isFinite(Date.parse(item.at))) : [];

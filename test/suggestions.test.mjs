@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseTip, DAILY, dismissTip, flowTip, markShown, memoryTip, skillTip } from '../src/suggestions.mjs';
+import { chooseTip, DAILY, dismissTip, markShown, memoryTip, skillTip } from '../src/suggestions.mjs';
 
 let seq = 0;
 // A conversation where each message started its own finished run.
@@ -39,18 +39,6 @@ test('the same steps in three messages suggest a skill, with the steps to review
   assert.equal(skillTip(conversation([`Release it:\n${steps}`, `Again:\n${steps}`])), null, 'twice is not yet several');
   // Not again once a skill was made from those messages.
   assert.equal(skillTip({ ...c, skills: [{ name: 'release', enabled: true, provenance: { messageIds: tip.skill.messageIds } }] }), null);
-});
-
-test('small changes sent to a strong model in Normal suggest Flow, with what was seen', () => {
-  const c = conversation(['Fix the typo in the README', 'Rename the variable to count', 'Refactor the auth module', 'Quick: reword the log message']);
-  const tip = flowTip(c);
-  assert.equal(tip.kind, 'flow');
-  assert.match(tip.text, /^3 of your last 4 messages looked like small changes/);
-  assert.match(tip.text, /claude-opus-4-6 at high effort/);
-  assert.doesNotMatch(tip.text, /sav|cheap|fewer tokens/i, 'it promises no saving');
-  assert.equal(flowTip({ ...c, routing: { mode: 'smart' } }), null, 'not in Flow');
-  assert.equal(flowTip(conversation(['Fix the typo in the README', 'Rename the variable to count', 'Quick: reword the log message'], { model: 'claude-haiku-4-5', effort: 'low' })), null, 'not on a light model');
-  assert.equal(flowTip(conversation(['Fix the typo in the README', 'Rename the variable to count', 'Quick: reword the log message', 'Refactor the auth module'])), null, 'only right after one of them');
 });
 
 test('one suggestion per pause, never during work, at most a few a day, and dismissed for good', () => {

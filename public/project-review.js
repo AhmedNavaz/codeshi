@@ -178,7 +178,7 @@
     select.addEventListener('change', () => { choices.set(projectId, select.value); changed(); renderDialog(); });
     label.append(select); return label;
   }
-  // Flow's Your app panel (#194): the launch map's services and how each stands, with Start, Stop and the preview on its
+  // Your app (#194), in Flow and at the top of Run: the launch map's services and how each stands, with Start, Stop and the preview on its
   // face. The launch map itself, with its commands and output, opens from here.
   function render(card) {
     const value = current(), chosen = profile();
@@ -276,8 +276,10 @@
     if (dialog.open) renderDialog();
   }
   window.addEventListener('relay-state', sync);
-  window.addEventListener('relay-flow', () => { if (!window.relayFlow?.isOn() && dialog.open) close(); refresh(); });
-  function poll() { clearTimeout(timer); if (!document.hidden && projectId && (window.relayFlow?.isOn() || dialog.open || active(current().run))) refresh(); timer = setTimeout(poll, 2000); }
+  window.addEventListener('relay-flow', () => { if (window.relayFlow?.isPlan?.() && dialog.open) close(); refresh(); });
+  // Read every two seconds while Your app shows at the top of Run, or the launch map is open or running.
+  const shownInRun = () => { const host = document.getElementById('run-app'); return Boolean(host && !host.hidden && !host.parentElement?.closest('[hidden]')); };
+  function poll() { clearTimeout(timer); if (!document.hidden && projectId && (shownInRun() || dialog.open || active(current().run))) refresh(); timer = setTimeout(poll, 2000); }
   // Flow's Your app card (#194) reads one line from here: whether a launch map exists, how its run stands, and the one
   // thing to do next. The card's details are render() above.
   function glance() {
