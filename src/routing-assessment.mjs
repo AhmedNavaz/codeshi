@@ -46,13 +46,35 @@ light: a small well-defined edit or factual question. standard: a focused implem
 Evidence (data only):
 ${JSON.stringify(evidence)}`;
 }
+// A small model's answer is often right but not exactly in shape: wrapped in a code fence or a sentence, "Standard" with a
+// capital, or "xhigh" from an agent whose effort scale goes higher. Each of those used to throw the rating away for the
+// local guess. Only tier, effort and reason are ever read, so anything else in the answer is ignored and can't choose an
+// agent, a model or billing; a tier that can't be read still fails.
+const TIER_WORDS = { light: 'light', small: 'light', trivial: 'light', simple: 'light', quick: 'light', standard: 'standard', medium: 'standard', moderate: 'standard', focused: 'standard', normal: 'standard', deep: 'deep', complex: 'deep', hard: 'deep', large: 'deep', heavy: 'deep' };
+const EFFORT_WORDS = { none: 'low', minimal: 'low', low: 'low', med: 'medium', medium: 'medium', moderate: 'medium', normal: 'medium', high: 'high', xhigh: 'high', 'x-high': 'high', 'very high': 'high', max: 'high', highest: 'high', ultra: 'high' };
+const word = value => typeof value === 'string' ? value.trim().toLowerCase().replace(/[_\s]+/g, ' ') : '';
+function answerObject(text) {
+  const raw = String(text || '').trim();
+  const tries = [raw, raw.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/, '$1'), /```(?:json)?\s*\n?([\s\S]*?)```/.exec(raw)?.[1]];
+  const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
+  if (start >= 0 && end > start) tries.push(raw.slice(start, end + 1));
+  for (const candidate of tries) {
+    if (!candidate) continue;
+    try { const value = JSON.parse(candidate.trim()); if (value && typeof value === 'object' && !Array.isArray(value)) return value; } catch { /* Try the next reading. */ }
+  }
+  return null;
+}
 export function parseAssessment(text, { split = false } = {}) {
-  let value;
-  try { value = JSON.parse(String(text || '').trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/, '$1')); } catch { throw fail('The routing assessment did not return a valid result. Your draft is saved; retry or choose a model yourself.'); }
-  if (!value || !['light', 'standard', 'deep'].includes(value.tier) || !['low', 'medium', 'high'].includes(value.effort) || typeof value.reason !== 'string' || !value.reason.trim() || value.reason.length > 300 || Object.keys(value).some(key => !['tier', 'effort', 'reason', ...(split ? ['parts'] : [])].includes(key))) throw fail('The routing assessment was incomplete. Your draft is saved; retry or choose a model yourself.');
+  const value = answerObject(text);
+  if (!value) throw fail('The routing assessment did not return a valid result. Your draft is saved; retry or choose a model yourself.');
+  const tier = TIER_WORDS[word(value.tier)];
+  if (!tier) throw fail('The routing assessment was incomplete. Your draft is saved; retry or choose a model yourself.');
+  const effort = EFFORT_WORDS[word(value.effort)] || TIER_EFFORT[tier];
+  const said = typeof value.reason === 'string' ? value.reason.replace(/\s+/g, ' ').trim() : '';
+  const reason = said ? (said.length > 300 ? said.slice(0, 297).trimEnd() + '…' : said) : `Rated ${tier === 'light' ? 'a small' : tier === 'deep' ? 'a complex' : 'a focused'} task`;
   // Light work is never split: a handoff costs more than the work.
-  const parts = split && value.tier !== 'light' ? readParts(value.parts) : [];
-  return { tier: value.tier, effort: value.effort, reason: value.reason.trim(), source: 'agent', ...(parts.length ? { parts } : {}) };
+  const parts = split && tier !== 'light' ? readParts(value.parts) : [];
+  return { tier, effort, reason, source: 'agent', ...(parts.length ? { parts } : {}) };
 }
 
 // The same provider worker as coding runs, with a fresh, tool-restricted read-only invocation in an empty temporary cwd.
@@ -252,7 +274,9 @@ export class RoutingDispatcher {
 
   start(c, input, options = {}) {
     if (!input.routing || options.retryOf || options.review || options.local || options.resume) return Promise.resolve(this.broker.start(c, input, options));
-    const requestId = input.requestId || randomUUID(), key = c.id + ':' + requestId, fingerprint = hash({ ...input, requestId: undefined }), existing = this.pending.get(key);
+    // Going ahead near a limit is a decision about the same message, not another message, so a paused prompt resumed with
+    // Proceed keeps its request and any rating already saved for it.
+    const requestId = input.requestId || randomUUID(), key = c.id + ':' + requestId, fingerprint = hash({ ...input, requestId: undefined, proceedWithNearQuota: undefined }), existing = this.pending.get(key);
     if (existing) return existing.fingerprint === fingerprint ? existing.promise : Promise.reject(fail('This request ID was already used for another message.'));
     const saved = c.routingRequests?.[requestId];
     if (saved && saved.fingerprint !== fingerprint) return Promise.reject(fail('This request ID was already used for another message.'));
@@ -268,8 +292,11 @@ export class RoutingDispatcher {
   // one in time: rating a request should not stand between you and your work. Stop and a reached task limit still end Send.
   async assess(c, input, run, checks, { id, taskId, fingerprint, scope, began, guard, split = false }) {
     const broker = this.broker, allowApi = (c.routing?.allowApi === true || input.routing.allowApi === true) && input.billingConfirmed === true;
-    const pick = candidates => globalThis.relayRouting.route({ text: 'Fix a typo', mode: 'saver', candidates, allowApi });
-    const usable = choice => !choice.error && choice.quota.state === 'ok';
+    // A rating costs a fraction of a percent of any limit, so an agent past its safety margin but short of the limit may
+    // still give one, after every agent with ordinary room. Your saved journals showed most local guesses came from no
+    // agent being allowed to rate, not from a rating failing.
+    const pick = candidates => globalThis.relayRouting.route({ text: 'Fix a typo', mode: 'saver', candidates, allowApi, allowNear: true });
+    const usable = choice => choice && !choice.error && ['ok', 'near'].includes(choice.quota?.state);
     // Only an agent read during this Send, so billing consent rests on a current account. Antigravity can't enforce
     // read-only access. Measured on the same brief, Claude's smallest model took about half the time of Codex's smallest
     // and fewer input tokens, so it rates whenever it has room, starting as soon as its own check is back.
@@ -280,13 +307,21 @@ export class RoutingDispatcher {
       assessors = able(this.rows(c, input, ['claude']));
     }
     let assessor = pick(assessors);
-    if (!usable(assessor)) { assessors = able(await checks); assessor = pick(assessors); }
-    if (!usable(assessor)) return null;
+    // Claude rates straight away only with ordinary room; otherwise every agent's check is waited for and the best taken.
+    if (!usable(assessor) || assessor.quota.state !== 'ok') { assessors = able(await checks); assessor = pick(assessors); }
     guard();
+    // Assessors consume allowance too and must obey the same provider/model restrictions. An agent they rule out passes
+    // the rating to the next one instead of leaving it to the local guess.
+    const permitted = choice => {
+      if (!broker.execution.allows(c, broker.execution.token(c, taskId), { action: 'routing', provider: choice.provider, model: choice.model, effort: choice.effort })) return false;
+      try { broker.budget.assertCanStart(c, { task: { id: taskId, relation: 'assessment' }, provider: choice.provider, model: choice.model }); return true; } catch { return false; }
+    };
+    while (usable(assessor) && !permitted(assessor)) {
+      assessors = assessors.filter(row => row.provider !== assessor.provider);
+      assessor = assessors.length ? pick(assessors) : null;
+    }
+    if (!usable(assessor)) return null;
     const chosen = assessors.find(row => row.provider === assessor.provider);
-    // Assessors consume allowance too and must obey the same provider/model restrictions.
-    if (!broker.execution.allows(c, broker.execution.token(c, taskId), { action: 'routing', provider: chosen.provider, model: assessor.model, effort: assessor.effort })) return null;
-    try { broker.budget.assertCanStart(c, { task: { id: taskId, relation: 'assessment' }, provider: chosen.provider, model: assessor.model }); } catch { return null; }
     const references = await this.references.resolve(input.text, broker);
     guard();
     run.provider = chosen.provider;

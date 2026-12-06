@@ -21,7 +21,9 @@
   //    often they pass within a tier, and agents that can't run a needed skill or fit a reported context are skipped.
   //    Gemini 4 Carbon (Ultra deep only) and Neon are rated deep, and the 3.6 and Flash-Lite models light, from Google's model page.
   // 9: Smart adapts model tier and effort to pooled weekly allowance across connected subscriptions and recent work pace (#214).
-  const POLICY_VERSION = 9;
+  // 10: what weekly surplus steps up is limited per account by one run's measured or estimated cost of its 5-hour limit,
+  //     by plan, model and effort level, and by the room left in that limit (#214).
+  const POLICY_VERSION = 10;
   const LEGACY_MODES = Object.freeze({ saving: 'saver', balanced: 'smart', quality: 'ultra' });
   const normalizeMode = mode => MODES.includes(mode) ? mode : LEGACY_MODES[mode] || null;
   const modeNames = { saver: 'Saver', smart: 'Smart', ultra: 'Ultra', saving: 'Saver', balanced: 'Smart', quality: 'Ultra' };
@@ -456,6 +458,52 @@
     };
   }
 
+  // What one run costs out of an account's 5-hour limit (#214). It isn't the same everywhere: effort levels differ by agent
+  // (Claude goes up to max, Codex to xhigh, Gemini to high), a model's weight differs, and so do plans: one deep run at
+  // max effort can use a large part of Claude Pro's 5-hour limit, while Gemini on Google AI Pro barely moves. So Smart
+  // estimates each run's cost in points of the 5-hour limit, for this account, model and effort level:
+  // 1. measured: the median of at least two earlier runs of this model at this effort on this account (usualWindowSpend);
+  // 2. measured at another effort of the same model, scaled by effort;
+  // 3. otherwise a rough prior from the plan, the model's tier and the effort level. These starting numbers are
+  //    estimates, not vendor figures, and measurements replace them as runs are seen.
+  // An account whose plan isn't known and that has no measurements has no estimate, and keeps the full ladder.
+  const PLAN_SIZES = {
+    claude: [[/max\s*20|20\s*x/i, 'xlarge'], [/max|enterprise/i, 'large'], [/free/i, 'free'], [/pro|team/i, 'entry']],
+    codex: [[/^(?:chatgpt\s+)?(?:pro|enterprise|edu)\b/i, 'large'], [/free/i, 'free'], [/plus|^(?:chatgpt\s+)?go$|team|business/i, 'entry']],
+    gemini: [[/ultra|enterprise/i, 'large'], [/free/i, 'free'], [/pro|standard/i, 'entry']],
+  };
+  // Points of a 5-hour limit one run of the agent's deep model at high effort takes, by plan size.
+  const PLAN_COST = {
+    claude: { free: 40, entry: 18, large: 4, xlarge: 1 },
+    codex: { free: 20, entry: 8, large: 1.5, xlarge: 1.5 },
+    gemini: { free: 8, entry: 3, large: 1, xlarge: 1 },
+  };
+  const TIER_WEIGHT = { light: 0.25, standard: 0.5, deep: 1 }, ULTRA_WEIGHT = 1.6;
+  const EFFORT_WEIGHT = { none: 0.4, minimal: 0.4, low: 0.5, medium: 0.75, high: 1, xhigh: 1.4, max: 2, ultra: 2.5 };
+  // The most of a 5-hour limit one run may take when weekly surplus is what's stepping it up, and the share of what's
+  // left in that limit it may take (a third, so about three runs still fit).
+  const STEP_UP_COST = 10;
+  function planRoom(candidate) {
+    const raw = candidate?.plan ?? candidate?.usage?.plan ?? candidate?.account?.planType ?? null;
+    const plan = typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 60) : null;
+    const size = plan ? (PLAN_SIZES[candidate?.provider] || []).find(([pattern]) => pattern.test(plan))?.[1] || null : null;
+    return { plan, size };
+  }
+  function runCost(candidate, model, effort) {
+    const id = model?.id ? String(model.id) : '', weight = level => EFFORT_WEIGHT[level] ?? 1;
+    const usual = candidate?.usualSpend ?? candidate?.usualPercent, byModel = usual && typeof usual === 'object' ? usual.byModel : null;
+    if (id && byModel) {
+      const exact = byModel[`${id}|${effort || ''}`];
+      if (Number.isFinite(exact)) return { points: exact, measured: true };
+      const other = Object.entries(byModel).find(([key, value]) => key.startsWith(`${id}|`) && Number.isFinite(value));
+      if (other) return { points: other[1] * weight(effort) / weight(other[0].slice(id.length + 1)), measured: true };
+    }
+    const { size, plan } = planRoom(candidate), base = size ? PLAN_COST[candidate?.provider]?.[size] : null;
+    if (!base) return null;
+    return { points: base * (model?.ultra ? ULTRA_WEIGHT : TIER_WEIGHT[model?.tier] ?? 1) * weight(effort), measured: false, plan };
+  }
+  const costOf = (candidate, row, effort) => row ? runCost(candidate, { id: modelId(row), tier: modelTier(row), ultra: ultraModel(row) }, effort) : null;
+
   function outcomeBias(row, outcomes) {
     if (!outcomes || typeof outcomes !== 'object') return 0;
     const stats = outcomes[String(modelId(row)).toLowerCase()];
@@ -567,20 +615,45 @@
     const pacing = mode === 'smart' ? weeklyPacing(candidates, { now, habits }) : null;
     const posture = pacing?.posture || 'balanced';
     const [defaultTier, defaultEffort] = plan[mode][task.tier];
-    const [tier, baseEffort] = mode === 'smart' ? smartPacingPlan[posture][task.tier] : [defaultTier, defaultEffort];
+    const tier = mode === 'smart' ? smartPacingPlan[posture][task.tier][0] : defaultTier;
     // Deep work in Ultra may use Fable, Astra and Carbon; Smart may also use them on deep work when weekly surplus is
     // abundant and the model's own scoped weekly window has healthy room (#214). Deep work is owed a deep model in Smart and Ultra alike.
-    const top = mode === 'ultra' && task.tier === 'deep', smartTop = mode === 'smart' && posture === 'abundant' && task.tier === 'deep';
+    const top = mode === 'ultra' && task.tier === 'deep';
     const owedDeep = task.tier === 'deep' && tier === 'deep';
-    const wantedEffort = mode !== 'smart'
+    const effortFor = (own, baseEffort) => mode !== 'smart'
       ? baseEffort
-      : posture === 'conserve' && !task.floor
+      : own === 'conserve' && !task.floor
         ? baseEffort
         : baseEffort === 'highest'
           ? 'highest'
           : ['low', 'medium', 'high'].includes(task.effort) && EFFORTS.indexOf(task.effort) > EFFORTS.indexOf(baseEffort)
             ? task.effort
             : baseEffort;
+    // Weekly surplus is pooled, but what one run may spend is each account's own business (#214). Smart steps an account
+    // up only while the step-up's estimated cost (runCost) stays within a tenth of a 5-hour limit and a third of what is
+    // left in it; and no account steps up when its own 5-hour limit lacks room for about three runs of this size.
+    const shortWindows = candidate => (candidate?.usage?.windows || []).filter(row => row && !row.disabled && Number.isFinite(row.usedPercent) && windowPeriodHours(row) < 24 && !row.scope && !row.scopes?.length && !(windowSpendability(row, now).hoursLeft !== null && windowSpendability(row, now).hoursLeft <= burndownHours(row)));
+    const shortRoomFor = candidate => {
+      for (const row of shortWindows(candidate)) {
+        const spend = usualForWindow(candidate, row, task.tier === 'light' ? 'standard' : task.tier) ?? defaultSpend(row, task.tier);
+        if (100 - row.usedPercent < spend * 3) return { label: row.label || '5-hour', remaining: Math.max(0, Math.round(100 - row.usedPercent)) };
+      }
+      return null;
+    };
+    const allowanceFor = candidate => Math.min(STEP_UP_COST, ...shortWindows(candidate).map(row => Math.max(0, 100 - row.usedPercent) / 3));
+    const affordable = (candidate, cost) => !cost || cost.points <= allowanceFor(candidate);
+    const paceFor = candidate => {
+      if (mode !== 'smart') return { posture: null, tier: defaultTier, effort: defaultEffort, smartTop: false, limit: null };
+      let own = posture, limit = null, short = null, held = null;
+      // Abundant moves standard work to a deep model; that move has to be affordable here too.
+      if (own === 'abundant' && task.tier === 'standard') {
+        const cost = runCost(candidate, { tier: 'deep' }, 'medium');
+        if (!affordable(candidate, cost)) { own = 'generous'; limit = 'cost'; held = { cost, what: 'a deep model' }; }
+      }
+      if ((own === 'generous' || own === 'abundant') && (short = shortRoomFor(candidate))) { own = 'balanced'; limit = 'short'; }
+      const [ownTier, ownEffort] = smartPacingPlan[own][task.tier];
+      return { posture: own, tier: ownTier, effort: ownEffort, smartTop: own === 'abundant' && task.tier === 'deep', limit, short, held };
+    };
     const skipped = [], unfit = [], unfitContext = [], unfitSkills = [];
     needs = normalizeNeeds(needs);
     const pool = candidates.flatMap(candidate => {
@@ -621,19 +694,20 @@
         return [];
       }
       const outcomes = candidate.outcomes || candidate.measuredOutcomes || null;
-      const distance = row => Math.abs(TIERS.indexOf(modelTier(row)) - TIERS.indexOf(tier));
+      const pace = paceFor(candidate), ownTier = pace.tier, smartTop = pace.smartTop;
+      const distance = row => Math.abs(TIERS.indexOf(modelTier(row)) - TIERS.indexOf(ownTier));
       let passedOver = null;
       const decorate = (model, steppedDown = false, steppedDownFrom = null, steppedDownQuota = null) => {
         const quota = assessQuota(candidate.usage, model && modelId(model), { threshold: quotaThreshold, now, tier: task.tier, workload: row => usualForWindow(candidate, row, task.tier) });
         const binding = bindingWindow(quota, now);
         const shortRoom = checkUsualRoom(candidate, quota, task.tier, now);
         const line = handoffFit(candidate.usage, model && modelId(model), { mode, current: candidate.provider === current, tier: task.tier, usual: candidate.usualSpend ?? candidate.usualPercent ?? null, activeTasks: candidate.activeTasks || 0, now });
-        return { ...candidate, selectedModel: model, quota, bindingWindow: binding, shortRoom, line, steppedDown, steppedDownFrom, steppedDownQuota, passedOver };
+        return { ...candidate, selectedModel: model, quota, bindingWindow: binding, shortRoom, line, steppedDown, steppedDownFrom, steppedDownQuota, passedOver, pace };
       };
       // Deep work in Ultra tries Fable, Astra or Carbon first; Smart tries them on deep work when their own weekly
       // allowance is expiring within burndown hours, or when overall weekly surplus is abundant and their own scoped
       // weekly window has healthy room (#214).
-      const strongest = pickModel(rows, tier, { top: true, outcomes });
+      const strongest = pickModel(rows, ownTier, { top: true, outcomes });
       if (strongest && ultraModel(strongest)) {
         const tries = [strongest, ...rows.filter(row => row !== strongest && ultraModel(row) && routable(row, { top: true }) && distance(row) === distance(strongest))].map(model => decorate(model));
         const hasExpiringScope = row => (row.quota?.windows || []).some(win => (win.scope || win.scopes?.length) && windowSpendability(win, now).burndown && (win.usedPercent ?? 100) < 100);
@@ -649,12 +723,19 @@
           return true;
         });
         const fitOk = row => row.quota.state === 'ok' && row.line.fits || row.quota.state === 'near' && Boolean(row.quota.burndown);
-        const ready = tries.filter(row => top ? fitOk(row) : (mode !== 'saver' && task.tier === 'deep' && fitOk(row) && (hasExpiringScope(row) || (smartTop && scopedWeeklyHealthy(row)))));
+        // Surplus promotes to Fable, Astra or Carbon only where one run of it at high effort is affordable on this account.
+        const affordTop = row => {
+          const model = row.selectedModel, cost = costOf(candidate, model, pickEffort(effortsOf(model), 'high'));
+          if (affordable(candidate, cost)) return true;
+          if (!pace.held) Object.assign(pace, { limit: 'cost', held: { cost, what: model.displayName || model.name || modelId(model) } });
+          return false;
+        };
+        const ready = tries.filter(row => top ? fitOk(row) : (mode !== 'saver' && task.tier === 'deep' && fitOk(row) && (hasExpiringScope(row) || (smartTop && scopedWeeklyHealthy(row) && affordTop(row)))));
         if (ready.length) return ready;
         if (top) passedOver = tries[0];
       }
       // When Fable or Astra is all an agent may use, it stays the choice, under the usual allowance rules.
-      let preferred = pickModel(rows, tier, { outcomes });
+      let preferred = pickModel(rows, ownTier, { outcomes });
       if (!preferred && passedOver) { preferred = strongest; passedOver = null; }
       // An agent that lists models but none routing may choose is left out, rather than run on a default nobody rated.
       // Only an agent whose list couldn't be read runs its own default.
@@ -760,8 +841,18 @@
     // standard (e.g. Codex Sol), give it high effort so it still receives the surplus boost.
     const spendingRemainder = chosen.quota.state === 'near';
     const model = chosen.selectedModel;
-    const effectiveWantedEffort = mode === 'smart' && posture === 'abundant' && task.tier === 'standard' && tier === 'deep' && model && modelTier(model) === 'standard' && wantedEffort === 'medium' ? 'high' : wantedEffort;
-    const effort = pickEffort(effortsOf(model), spendingRemainder && effectiveWantedEffort === 'highest' ? 'high' : effectiveWantedEffort);
+    const pace = chosen.pace || paceFor(chosen), ownPosture = pace.posture || posture;
+    const wantedEffort = effortFor(ownPosture, pace.effort);
+    const effectiveWantedEffort = mode === 'smart' && ownPosture === 'abundant' && task.tier === 'standard' && pace.tier === 'deep' && model && modelTier(model) === 'standard' && wantedEffort === 'medium' ? 'high' : wantedEffort;
+    let effort = pickEffort(effortsOf(model), spendingRemainder && effectiveWantedEffort === 'highest' ? 'high' : effectiveWantedEffort);
+    // A level above what balanced Smart would use is kept only while one run at it is affordable on this account: Claude's
+    // max on Pro steps back towards high, while Gemini's high, its top level, is cheap enough to keep (#214).
+    if (mode === 'smart' && model && effort && (ownPosture === 'generous' || ownPosture === 'abundant')) {
+      const levels = effortsOf(model), floorTarget = ['low', 'medium', 'high'].includes(task.effort) && EFFORTS.indexOf(task.effort) > EFFORTS.indexOf(defaultEffort) ? task.effort : defaultEffort;
+      const floor = pickEffort(levels, floorTarget), wanted = effort;
+      while (effort && floor && EFFORTS.indexOf(effort) > EFFORTS.indexOf(floor) && !affordable(chosen, costOf(chosen, model, effort))) effort = levels[levels.indexOf(effort) - 1] || floor;
+      if (effort !== wanted) Object.assign(pace, { limit: 'cost', held: { cost: costOf(chosen, model, wanted), what: `${wanted} effort on ${model.displayName || model.name || modelId(model)}`, instead: `${effort} effort` } });
+    }
     const plannedHandoff = Boolean(chosen.shortRoom);
     const why = [task.reason[0].toUpperCase() + task.reason.slice(1)];
     if (spendingRemainder) why.push(remainderText(chosen.provider, chosen.quota, { asked: allowNear && !chosen.quota.burndown, now }));
@@ -770,15 +861,24 @@
     if (mode === 'smart' && pacing && posture !== 'balanced' && !spendingRemainder) {
       const balancedEffortTarget = ['low', 'medium', 'high'].includes(task.effort) && EFFORTS.indexOf(task.effort) > EFFORTS.indexOf(defaultEffort) ? task.effort : defaultEffort;
       const balancedPickedEffort = pickEffort(effortsOf(model), balancedEffortTarget);
-      const promotedUltra = smartTop && model && ultraModel(model);
+      const promotedUltra = pace.smartTop && model && ultraModel(model);
       const steppedUpTier = model && TIERS.indexOf(modelTier(model)) > TIERS.indexOf(defaultTier);
       const steppedUpEffort = effort && balancedPickedEffort && EFFORTS.indexOf(effort) > EFFORTS.indexOf(balancedPickedEffort);
       const steppedDownEffort = effort && balancedPickedEffort && EFFORTS.indexOf(effort) < EFFORTS.indexOf(balancedPickedEffort);
       const scope = pacing.accounts > 1 ? ' across your subscriptions' : '';
-      if ((posture === 'generous' || posture === 'abundant') && (promotedUltra || steppedUpTier || steppedUpEffort)) {
-        why.push(posture === 'abundant' ? `Plenty of weekly allowance left${scope}, so stepping up` : `Weekly allowance has extra room${scope}, so using higher effort`);
+      if ((ownPosture === 'generous' || ownPosture === 'abundant') && (promotedUltra || steppedUpTier || steppedUpEffort)) {
+        why.push(ownPosture === 'abundant' ? `Plenty of weekly allowance left${scope}, so stepping up` : `Weekly allowance has extra room${scope}, so using higher effort`);
       } else if (posture === 'conserve' && !task.floor && steppedDownEffort) {
         why.push(`Pacing weekly allowance${scope} to last until reset`);
+      }
+      // Say when the account's own limits held back what the weekly surplus would have allowed.
+      const name = agentNames[chosen.provider] || chosen.provider;
+      if ((posture === 'generous' || posture === 'abundant') && pace.limit === 'short' && pace.short) {
+        why.push(`${name}’s ${pace.short.label} limit has ${pace.short.remaining}% left, so not stepping up`);
+      } else if ((posture === 'generous' || posture === 'abundant') && pace.limit === 'cost' && pace.held?.cost) {
+        const { cost, what, instead } = pace.held, points = Math.max(1, Math.round(cost.points));
+        const basis = cost.measured ? 'measured on this account' : cost.plan ? `estimated for the ${cost.plan} plan` : 'estimated';
+        why.push(`${what[0].toUpperCase() + what.slice(1)} would use about ${points}% of ${name}’s 5-hour limit (${basis}), so ${instead || (model ? model.displayName || model.name || modelId(model) : 'less')}`);
       }
     }
 
@@ -962,5 +1062,5 @@
     return results;
   }
 
-  root.relayRouting = { MODES, POLICY_VERSION, LEGACY_MODES, normalizeMode, modeNames, handoffThresholds, handoffFit, weeklyPacing, classify, triage, dissatisfied, dissatisfiedFloor, modelTier, modelRating, takesImages, contextWindowOf, measuredOutcomes, taskNeeds, MODEL_LIST_DATE, route, routeTo, plannedStep, planner, escalate, assessQuota, adaptiveThreshold, quotaText, remainderText, windowApplies, windowSpendability, bindingWindow, replay };
+  root.relayRouting = { MODES, POLICY_VERSION, LEGACY_MODES, normalizeMode, modeNames, handoffThresholds, handoffFit, weeklyPacing, planRoom, runCost, classify, triage, dissatisfied, dissatisfiedFloor, modelTier, modelRating, takesImages, contextWindowOf, measuredOutcomes, taskNeeds, MODEL_LIST_DATE, route, routeTo, plannedStep, planner, escalate, assessQuota, adaptiveThreshold, quotaText, remainderText, windowApplies, windowSpendability, bindingWindow, replay };
 })(typeof window === 'undefined' ? globalThis : window);

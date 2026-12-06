@@ -50,7 +50,7 @@ test('the rater names parts only when asked, and parts that break a rule leave t
   assert.match(assessmentPrompt(c, { text: request, attachments: [] }, brief, [], { split: true }), /parts: \[\] unless the request is standard or deep work/);
   assert.deepEqual(parseAssessment(JSON.stringify({ ...rating, parts }), { split: true }).parts, parts);
   assert.deepEqual(parseAssessment(JSON.stringify({ ...rating, parts: [] }), { split: true }), { ...rating, source: 'agent' });
-  assert.throws(() => parseAssessment(JSON.stringify({ ...rating, parts })), /assessment/, 'Parts are refused when they weren’t asked for.');
+  assert.equal(parseAssessment(JSON.stringify({ ...rating, parts })).parts, undefined, 'Parts are ignored when they weren’t asked for.');
   for (const bad of [parts.slice(0, 1), [...parts, ...parts], [{ ...parts[0], dependsOn: [2] }, parts[1]], [parts[0], { ...parts[1], dependsOn: [1] }], [{ ...parts[0], tier: 'huge' }, parts[1]]]) {
     assert.equal(readParts(bad).length, 0);
     assert.equal(parseAssessment(JSON.stringify({ ...rating, parts: bad }), { split: true }).tier, 'standard');

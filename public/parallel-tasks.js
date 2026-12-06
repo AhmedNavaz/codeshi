@@ -470,7 +470,7 @@
   let planKey = null, knownKey = null;
   async function openDraft(folderId) {
     if (window.relayExperimental?.enabled('tasks') === false) { api.showNotice?.('Tasks side by side is turned off. Turn it on in Settings › Experimental.'); return; }
-    if (window.relayFlow?.isPlan?.()) { api.showNotice?.('Exit Plan to start a standalone task.'); return; }
+    if (window.relayFlow?.isPlan?.() || window.relayFlow?.isDeck?.()) { api.showNotice?.(`Exit ${window.relayFlow?.isDeck?.() ? 'Deck' : 'Plan'} to start a standalone task.`); return; }
     const state = api.getState();
     if (!state.projectId) return;
     if (api.sidebarLevel?.() === 'workspace') api.showFolderLevel?.();

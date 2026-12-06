@@ -14,12 +14,23 @@ export async function collaborationRoute({req,res,url,registry,collaboration:c,s
   else if(path==='/solutions'&&method==='GET')result=c.listSolutions(projectId);
   else if(path==='/handoffs/prepare'&&method==='POST')result=await c.prepare(projectId,input.conversationId,input);
   else if(path==='/handoffs/approve'&&method==='POST')result=await c.approve(projectId,input.conversationId,input);
-  else if(path==='/handoffs/import'&&method==='POST')result=await c.importRequest(projectId,input.package,{folderMapping:input.folderMapping});
+  else if(path==='/handoffs/import'&&method==='POST')result=await c.importRequest(projectId,input.package,{folderMapping:input.folderMapping,source:input.source});
   else if(path==='/solutions/receive'&&method==='POST')result=await c.receiveSolution(projectId,input.solution);
+  // Public help requests (#158), on GitHub through the person's own gh login.
+  else if(path==='/public/preview'&&method==='POST')result=await c.publicRequests.preview(projectId,input.package);
+  else if(path==='/public/open'&&method==='POST')result=await c.publicRequests.open(input.link);
   else {
-    const match=path.match(/^\/(handoffs|solutions)\/([a-zA-Z0-9-]+)(?:\/(build|publish|retrieve|revoke|preview|apply|recover|verify|tests|tests\/stop))?$/);
+    const match=path.match(/^\/(handoffs|solutions)\/([a-zA-Z0-9-]+)(?:\/(build|publish|retrieve|revoke|preview|apply|recover|verify|tests|tests\/stop|public\/post|public\/check|public\/close|public\/answer|dismiss))?$/);
     if(!match)fail('Not found.',404);const [,type,id,action]=match;
     if(!action&&method==='GET')result=type==='handoffs'?c.getHandoff(projectId,id):c.getSolution(projectId,id);
+    else if(type==='handoffs'&&method==='POST'&&action?.startsWith('public/')) {
+      const pub=c.publicRequests;
+      if(action==='public/post')result=await pub.post(projectId,id,{repo:input.repo??null,acknowledged:input.acknowledged});
+      else if(action==='public/check')result=await pub.check(projectId,id);
+      else if(action==='public/close')result=await pub.close(projectId,id);
+      else result=await pub.answer(projectId,id,{solution:input.solution,acknowledged:input.acknowledged});
+    }
+    else if(type==='solutions'&&method==='POST'&&action==='dismiss')result=c.dismissSolution(projectId,id);
     else if(type==='handoffs'&&method==='POST') {
       if(action==='build')result=await c.buildSolution(projectId,id,input);
       else if(['publish','retrieve','revoke'].includes(action)) {

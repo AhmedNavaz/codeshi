@@ -33,6 +33,11 @@ export function parseGoogleQuota(report) {
     if (reset) { const parsed = Date.parse(reset); if (Number.isFinite(parsed)) row.resetsAt = new Date(parsed).toISOString(); }
     windows.push(row);
   }
+  // Match Claude and Codex: within each model group the 5-hour row leads,
+  // whatever order Google lists it in. Groups keep Google's order.
+  const groups = [...new Set(windows.map(row => row.group))];
+  const rank = row => (/^5-hour\b/.test(row.label) ? 0 : 1);
+  windows.sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || rank(a) - rank(b));
   return windows.length ? { available: true, source: 'antigravity-acp', windows } : unavailable('Google has not reported quota for this account. Check Models & Quota in Antigravity.');
 }
 

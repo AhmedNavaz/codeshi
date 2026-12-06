@@ -30,7 +30,7 @@
   const save = patch => { prefs = { ...prefs, ...patch }; try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch { /* A preference for this device only. */ } };
   const shortcut = mac ? '⌥⌘V' : 'Ctrl+Alt+V';
   // Conversation is kept and applies outside the Plan.
-  const flowing = () => !shell?.classList.contains('plan');
+  const flowing = () => !shell?.classList.contains('plan') && !shell?.classList.contains('deck');
   const handsFree = () => prefs.mode === 'conversation' && flowing();
 
   // The status line above the message box: what voice is doing, and how to stop it.

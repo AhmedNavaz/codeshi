@@ -94,7 +94,7 @@
   const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
   const write = (key, value) => { try { localStorage.setItem(key, value); } catch { /* A convenience only. */ } };
   // In Flow (#107) and the Plan (#162) the sidebar and the side panel step aside, so their buttons and ⌘B wait for Normal.
-  const flowing = () => Boolean(shell?.classList.contains('flow') || shell?.classList.contains('plan'));
+  const flowing = () => Boolean(shell?.classList.contains('flow') || shell?.classList.contains('plan') || shell?.classList.contains('deck'));
   function sync() {
     $('toggle-sidebar')?.setAttribute('aria-pressed', String(!shell?.classList.contains('sidebar-collapsed')));
     $('toggle-side-panel')?.setAttribute('aria-pressed', String(sidePanels().some(panel => !panel.hidden)));

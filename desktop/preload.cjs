@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('relayDesktop', Object.freeze({
   pickFolder: () => ipcRenderer.invoke('relay:pick-folder'),
   // Where to save a Codeshi backup ({ mode: 'save', name }) or which one to import ({ mode: 'open' }), or null.
   pickBackup: input => ipcRenderer.invoke('relay:pick-backup', input),
+  // The Plan as a PDF (#97): { html, name } from public/plan-export.js. Asks where to save it; answers { path, name }, or null.
+  savePlanPdf: input => ipcRenderer.invoke('relay:plan-pdf', input),
   // The path of a file or folder dropped on the page, for setup's drop zone. Empty when it has no path on disk.
   pathForFile: file => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
   openExternal: url => ipcRenderer.invoke('relay:open-external',url),

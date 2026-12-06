@@ -80,6 +80,18 @@
 .preview-message:last-child { border-bottom: 0; }
 .workbench-list { padding-left: 20px; color: var(--muted); font-size: 12px; line-height: 1.8; }
 .approved-actions { margin-top: 18px; padding: 16px; border: 1px solid var(--success); border-radius: 8px; background: var(--success-bg); }
+/* Public help requests (#158): the panel before posting, and where a posted request lives on GitHub. */
+.public-panel { margin: 14px 0 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); }
+.public-panel:focus { outline: none; }
+.public-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#workbench .public-panel h4 { margin: 0 0 8px; font-size: 13px; font-weight: 500; }
+#workbench .public-panel > p { margin: 8px 0; font-size: 12px; }
+#workbench .public-links { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#workbench .public-link { color: var(--link); text-decoration: none; }
+#workbench .public-link:hover { text-decoration: underline; }
+#workbench .public-from { color: var(--muted); font-size: 12px; }
+.public-confirm { margin-top: 10px; }
+#workbench .public-confirm p { margin: 0; }
 .handoff-card { margin: 12px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); }
 #workbench .handoff-card h4 { margin: 8px 0 6px; font-size: 13px; font-weight: 500; }
 #workbench .handoff-card p { margin: 6px 0; font-size: 12px; }

@@ -432,6 +432,9 @@ ul.board-result-facts li { padding: 1px 8px; border: 1px solid var(--border); bo
 .board-export-menu[hidden] { display: none; }
 .board-export-menu button { height: 28px; padding: 0 10px; border: 0; border-radius: calc(var(--radius) - 1px); background: transparent; color: var(--text); font: 12px var(--font); text-align: left; cursor: pointer; }
 .board-export-menu button:hover, .board-export-menu button:focus-visible { background: var(--surface-strong); outline: none; }
+.board-export-include { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-top: 2px; padding: 0 10px; border-top: 1px solid var(--border); color: var(--muted); font: 12px var(--font); cursor: pointer; }
+.board-export-include[hidden] { display: none; }
+.board-export-include input { margin: 0; accent-color: var(--accent); }
 
 /* Subtasks (#155): a major card's subtasks in its drawer, and how far they've got on its face. */
 .board-card-subtasks { flex: none; padding-left: 6px; border-left: 1px solid var(--border); font-variant-numeric: tabular-nums; }

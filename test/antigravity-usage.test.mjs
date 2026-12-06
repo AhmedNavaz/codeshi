@@ -50,6 +50,10 @@ test('Google spelling out the five-hour limit still reads as 5-hour, which leads
   const { windows } = parseGoogleQuota('### Quota Limits\n- **Gemini Models**\n  - **Five Hour Limit Remaining:** 99% remaining\n  - **Weekly Limit Remaining:** 100% remaining\n');
   assert.deepEqual(windows.map(row => row.label), ['5-hour · Gemini Models', 'Weekly · Gemini Models']);
 });
+test('the 5-hour row comes before Weekly in each group, even when Google lists Weekly first', () => {
+  const { windows } = parseGoogleQuota('### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 98% remaining\n  - **Five Hour Limit Remaining:** 95% remaining\n- **Claude and GPT models**\n  - **Weekly Limit Remaining:** 96% remaining\n  - **Five Hour Limit Remaining:** 100% remaining\n');
+  assert.deepEqual(windows.map(row => row.label), ['5-hour · Gemini Models', 'Weekly · Gemini Models', '5-hour · Claude and GPT models', 'Weekly · Claude and GPT models']);
+});
 test('missing, malformed and token-only reports never create quota estimates', () => {
   for (const value of [null, '', '### Session Usage\n- **Session total:** 900 tokens', '### Quota Limits\n- data not available yet', '### Quota Limits\n- Unable to retrieve quota status (network)', '### Quota Limits\n- **Gemini Flash**\n  - **Weekly:** 999% remaining']) {
     const result = parseGoogleQuota(value); assert.equal(result.available, false); assert.deepEqual(result.windows, []);

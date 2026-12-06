@@ -30,6 +30,7 @@ import {createPhonePages} from './phone-pages.mjs';
 import {createTraceRecorder} from './trace.mjs';
 import {APP_ID,ensureStartMenuShortcut} from './windows.mjs';
 import {createWorkspaceWindows,cascade} from './workspace-windows.mjs';
+import {createPlanPdf} from './plan-pdf.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const smoke=process.argv.includes('--smoke-test');
 // Started by the codeshi command (#90) with no window: the engine and the menu bar status only. A window opens when asked
@@ -455,6 +456,9 @@ else {
     ipcMain.handle('relay:reveal-file',(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');const project=relay.registry.get(String(input?.projectId||''));shell.showItemInFolder(workspaceFile(project,String(input?.folderId||''),input?.relative));return true;});
     // Several folders can be chosen at once; the page adds every one of them.
     ipcMain.handle('relay:pick-folder',async event=>{if(!trusted(event))throw Error('Untrusted renderer');const choice=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{properties:['openDirectory','multiSelections'],message:'Choose one or more project folders. Hold ⌘ to select several.'});return choice.canceled||!choice.filePaths.length?null:choice.filePaths;});
+    // The Plan as a PDF (#97): printed from the page it wrote, in a hidden window with no scripts and no network.
+    const savePlanPdf=createPlanPdf({app,BrowserWindow,dialog,session});
+    ipcMain.handle('relay:plan-pdf',async(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');return savePlanPdf(input,BrowserWindow.fromWebContents(event.sender));});
     // A Codeshi backup (#160): where to save one, or which one to import. The page gets the path; the server reads and
     // writes the file.
     ipcMain.handle('relay:pick-backup',async(event,input)=>{if(!trusted(event))throw Error('Untrusted renderer');const filters=[{name:'Codeshi Backup',extensions:['codeshibackup']}];if(input?.mode==='save'){const name=String(input?.name||'Codeshi Backup.codeshibackup').replace(/[\\\\/:]/g,'-').slice(0,120);const choice=await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender),{defaultPath:path.join(app.getPath('documents'),name),filters,properties:['createDirectory','showOverwriteConfirmation']});return choice.canceled||!choice.filePath?null:choice.filePath;}const choice=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{properties:['openFile'],filters});return choice.canceled||!choice.filePaths.length?null:choice.filePaths[0];});

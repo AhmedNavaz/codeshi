@@ -88,6 +88,8 @@ The tracking umbrella is [#107](https://github.com/AhmedNavaz/codeshi/issues/107
 
 Extend [smart model and effort selection (#12)](https://github.com/AhmedNavaz/codeshi/issues/12) into Flow’s common execution policy. Automatic selection belongs to Flow; Normal keeps explicit settings and recommendations accepted by the person. Historical shipped behavior below predates this planned mode boundary. For each prompt, Codeshi should choose an eligible agent, model and reasoning effort using the task, project context, required tools, available allowance and the user's budget. Since 1.0.0 only the Plan splits a larger request into subtasks, when doing so improves the result enough to justify the extra usage and coordination.
 
+In 1.4.0, routing policy 10 bounds Smart's surplus-driven upgrades using the account's plan, model and effort, the available short-window headroom, and measured or estimated per-run usage. Estimates are not vendor guarantees. Assessment accepts more response formats and falls back safely when it cannot read a rating; real-account handoff and wider model-quality comparisons remain open.
+
 The modes shipped as Cost saving, Balanced and Maximum quality, and were replaced in 0.33.0 ([#128](https://github.com/AhmedNavaz/codeshi/issues/128)) by the following:
 
 | Mode | Planned behavior |
@@ -206,22 +208,11 @@ Two separate pieces, both without a Codeshi account or server. Codeshi stores no
 
 ## Public help requests
 
-Ask a Friend sends a reviewed request to one person you choose, by file or private link. Public help requests would let you post the same kind of request where anyone can pick it up and send back a fix, without access to your repository.
+Shipped in 1.4.0 ([#158](https://github.com/AhmedNavaz/codeshi/issues/158)): **Post publicly…** in Ask a Friend publishes a reviewed, context-only request as a public GitHub gist using your own signed-in `gh`; a public repository with issues enabled can also receive an issue linking to it. The preview shows the posting account and exact text, any privacy warning blocks posting, and explicit acknowledgement is required. Source files are not published in the request. Public posts and copies may persist after removal.
 
-What carries over from Ask a Friend:
+**Check for solutions** reads issue and gist comments on request. Solutions are checked against the approved paths and integrity data, then reviewed, applied, tested and recovered through the existing Ask a Friend controls. No returned change runs on its own. Helpers can open a request link, import it, and post a solution gist using their own GitHub account; reporting and blocking remain on GitHub. Taking down a request deletes its gist and closes its issue.
 
-1. **Only what you approve is shared.** You choose the messages and files, secrets and local paths are removed, and you see the exact package before it goes out. The rest of the project stays on your computer.
-2. **The agent's history goes with it.** The helper sees the problem, what was tried and the decisions made, so their own agent can continue where yours stopped instead of starting over.
-3. **Changes come back as a patch you review.** A returned patch can only touch the paths you approved. You review each change, including binary files ([#25](https://github.com/AhmedNavaz/codeshi/issues/25)), before applying it, and recovery can take it back. Nothing a helper sends runs on its own.
-
-Open questions before building:
-
-- **Where requests are listed:** a hosted board, or a GitHub issue with the request attached.
-- **Privacy:** a public request is public for good, so it would start with context only, block on any secret warning, and say plainly who can read it.
-- **Trust:** patches from strangers need closer review than patches from a friend: programs flagged, no unapproved paths, and your own tests run on a patch only with your approval ([#10](https://github.com/AhmedNavaz/codeshi/issues/10)), with the files that decide what they run named first.
-- **Abuse:** spam requests and spam answers, and how to report and remove them.
-- **Hosting:** links need a sharing service, and none is hosted yet.
-- **Helpers:** what a helper gets in return, such as credit on the request.
+The GitHub posting and response flow still needs a live check. Ask a Friend's private links continue to use a separately hosted sharing service; Codeshi does not host one.
 
 ## Flow feedback follow-ups
 

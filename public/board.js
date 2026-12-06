@@ -4,7 +4,8 @@
 // the same drawer with the Ready cards to choose from, and runs exactly the ones ticked.
 // The Canvas view (#97) shows the same cards placed freely, with arrows for what waits for what: drag a card to place it,
 // drag from the dot on its right edge to another card to make that one wait, and undo either. Columns stays the list for
-// the keyboard and screen readers. Export saves the board as Markdown with a Mermaid chart.
+// the keyboard and screen readers. Export saves the board as Markdown with a Mermaid chart, as a picture of the Canvas,
+// or as a PDF of both (plan-export.js).
 // Schedules (#132) run a Ready card, or a prompt, once at a set time or every day, weekday or week, from the same drawer.
 // One Plan (#162): this is the Plan, opened by the Plan button. Cards also carry a group, a role, what they produce, an
 // acceptance check, their files, a size and Auto. The Outline lists the cards by group, with Run and Stop for a group.
@@ -3294,12 +3295,20 @@
   // group still shows. Arrange lays each group out in one area, with one frame.
   function drawGroups(at = places()) {
     const layer = space.querySelector('.board-groups'); if (!layer) return;
-    const rects = cards().map(card => { const p = at.get(card.id); return p && { group: card.group || NO_GROUP, left: p.x, top: p.y, right: p.x + WIDTH, bottom: p.y + height(card.id) }; }).filter(Boolean);
+    const areas = groupBoxes(at).map(box => {
+      const area = node('div', 'board-group-area'); area.style.transform = `translate(${box.left}px, ${box.top}px)`; area.style.width = `${box.right - box.left}px`; area.style.height = `${box.bottom - box.top}px`;
+      area.append(node('span', 'board-group-name', box.name)); return area;
+    });
+    layer.replaceChildren(...areas);
+  }
+  // Each group's frames, as { name, left, top, right, bottom }, for the given cards: the Canvas's, or an export's.
+  function groupBoxes(at, list = cards()) {
+    const rects = list.map(card => { const p = at.get(card.id); return p && { group: card.group || NO_GROUP, left: p.x, top: p.y, right: p.x + WIDTH, bottom: p.y + height(card.id) }; }).filter(Boolean);
     const frame = rect => ({ left: rect.left - 16, top: rect.top - 34, right: rect.right + 16, bottom: rect.bottom + 16 });
     const join = (a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) });
     const foreign = (box, name) => rects.some(rect => rect.group !== name && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top);
     const areas = [];
-    for (const name of groupsOf(cards()).keys()) {
+    for (const name of groupsOf(list).keys()) {
       if (name === NO_GROUP) continue;
       const own = rects.filter(rect => rect.group === name).map(frame);
       if (!own.length) continue;
@@ -3312,12 +3321,9 @@
         // Then any two frames that can be one are.
         for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) { const both = join(boxes[i], boxes[j]); if (!foreign(both, name)) { boxes[i] = both; boxes.splice(j, 1); j = i; } }
       }
-      for (const box of boxes) {
-        const area = node('div', 'board-group-area'); area.style.transform = `translate(${box.left}px, ${box.top}px)`; area.style.width = `${box.right - box.left}px`; area.style.height = `${box.bottom - box.top}px`;
-        area.append(node('span', 'board-group-name', name)); areas.push(area);
-      }
+      for (const box of boxes) areas.push({ name, ...box });
     }
-    layer.replaceChildren(...areas);
+    return areas;
   }
   function tools() {
     const bar = node('div', 'board-canvas-tools'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Canvas');
@@ -3528,22 +3534,68 @@
     for (const [id, mode] of [['board-columns-mode', 'columns'], ['board-canvas-mode', 'canvas'], ['board-outline-mode', 'outline']]) $(id)?.setAttribute('aria-pressed', String(view === mode));
     picked$ = null; render();
   }
-  // With cards closed to agents, Export asks whether to leave them out (the default) or include everything.
+  // Export (#97) asks which format: Markdown, a picture of the Canvas, or a PDF of both. With cards closed to agents it also
+  // offers to include them, off by default.
   function exportChoice() {
     const menu = $('board-export-menu'), closed = cards().filter(shut).length;
-    if (!closed) { exportBoard(false); return; }
-    if (!menu) { exportBoard(false); return; }
+    if (!menu) { exportBoard('md', false); return; }
     if (!menu.hidden) { menu.hidden = true; $('board-export').setAttribute('aria-expanded', 'false'); return; }
-    $('board-export-closed').textContent = `Everything, including ${board?.closed ? 'the closed Plan' : plural(closed, 'closed card')}`;
+    const include = $('board-export-include');
+    if (include) include.checked = false;
+    if ($('board-export-include-row')) $('board-export-include-row').hidden = !closed;
+    if ($('board-export-closed')) $('board-export-closed').textContent = `Include ${board?.closed ? 'the closed Plan' : plural(closed, 'closed card')}`;
     menu.hidden = false; $('board-export').setAttribute('aria-expanded', 'true'); menu.querySelector('button')?.focus();
   }
-  async function exportBoard(includeClosed = false) {
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = name; document.body?.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const workspaceName = () => { const state = api.getState(), project = (state.projects || []).find(item => item.id === state.projectId); return project?.displayName || project?.name || ''; };
+  // What the picture shows: the cards exported, where the Canvas has them, with the arrows and phase frames between them.
+  function chartOf(includeClosed) {
+    const list = cards().filter(card => includeClosed || !shut(card)), keep = new Set(list.map(card => card.id)), at = places(), left = cards().length - list.length;
+    const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    return {
+      width: WIDTH, heading: workspaceName() ? `Plan · ${workspaceName()}` : 'Plan',
+      subheading: `Exported from Codeshi on ${day} · ${plural(list.length, 'card')}`,
+      note: left ? `${plural(left, 'card')} closed to agents ${left === 1 ? 'is' : 'are'} left out.` : includeClosed && list.some(shut) ? 'Includes cards closed to agents: keep this where agents can’t read it.' : '',
+      cards: list.map(card => { const who = whoOf(card), place = at.get(card.id); return { x: place.x, y: place.y, h: height(card.id), title: card.title, status: card.draft ? draftWord(card) : STATUS[card.column], tone: card.draft ? 'draft' : card.column, who: who.smart ? `Auto · ${who.text}` : who.text, gist: cardGist(card.notes), labels: card.labels || [], draft: Boolean(card.draft), closed: shut(card) }; }),
+      links: links().filter(([from, to]) => keep.has(from) && keep.has(to)).map(([from, to]) => ({ ...curve(at.get(from), at.get(to), height(from), height(to)), done: cardBy(from).column === 'done' })),
+      frames: groupBoxes(at, list),
+    };
+  }
+  async function exportBoard(format = 'md', includeClosed = false) {
     const menu = $('board-export-menu'); if (menu) { menu.hidden = true; $('board-export').setAttribute('aria-expanded', 'false'); }
+    const draw = window.codeshiPlanExport;
     try {
-      const result = await api.api(`/api/board/export${includeClosed ? '?closed=include' : ''}`), url = URL.createObjectURL(new Blob([result.markdown], { type: 'text/markdown' })), link = document.createElement('a');
-      link.href = url; link.download = result.filename || 'codeshi-board.md'; document.body?.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (format === 'png') {
+        if (!draw) throw new Error('Images can’t be made in this window.');
+        const chart = chartOf(includeClosed);
+        if (!chart.cards.length) throw new Error('There are no cards to put in a picture.');
+        saveBlob(await draw.png(draw.draw(chart)), 'codeshi-plan.png');
+        api.announce('Plan saved as an image.'); return;
+      }
+      const result = await api.api(`/api/board/export${includeClosed ? '?closed=include' : ''}`);
+      if (format === 'pdf') {
+        if (!draw) throw new Error('PDFs can’t be made in this window.');
+        const chart = chartOf(includeClosed), picture = chart.cards.length ? draw.draw(chart).toDataURL('image/png') : '';
+        const html = draw.page({ title: chart.heading, subtitle: workspaceName() ? `Workspace: ${workspaceName()}` : '', markdown: result.markdown, picture });
+        const save = window.relayDesktop?.savePlanPdf;
+        if (save) { const saved = await save({ html, name: `${chart.heading.replace(/[\\/:*?"<>|]/g, '-')}.pdf` }); if (saved) api.announce(`Plan saved as ${saved.name || 'a PDF'}.`); return; }
+        printPage(html); return;
+      }
+      saveBlob(new Blob([result.markdown], { type: 'text/markdown' }), result.filename || 'codeshi-board.md');
       api.announce('Board saved as Markdown.');
     } catch (error) { failure = error.message; showError(); }
+  }
+  // In a browser, with no app to print the PDF, the system's print dialog does it: Save as PDF is one of its choices. The
+  // page is in a frame that can't run scripts.
+  function printPage(html) {
+    const frame$ = document.createElement('iframe');
+    frame$.setAttribute('sandbox', 'allow-same-origin allow-modals'); frame$.setAttribute('aria-hidden', 'true'); frame$.tabIndex = -1;
+    frame$.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none';
+    frame$.addEventListener('load', () => { try { frame$.contentWindow.print(); } finally { setTimeout(() => frame$.remove(), 60000); } }, { once: true });
+    frame$.srcdoc = html; document.body.append(frame$);
   }
 
   function render() {
@@ -3747,8 +3799,7 @@
   });
   $('board-earlier-open')?.addEventListener('click', () => window.relayPlanView?.open());
   $('board-export')?.addEventListener('click', exportChoice);
-  $('board-export-open')?.addEventListener('click', () => exportBoard(false));
-  $('board-export-closed')?.addEventListener('click', () => exportBoard(true));
+  for (const format of ['md', 'png', 'pdf']) $(`board-export-${format}`)?.addEventListener('click', () => exportBoard(format, Boolean($('board-export-include')?.checked && $('board-export-include-row')?.hidden === false)));
   $('board-export-menu')?.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); $('board-export-menu').hidden = true; $('board-export').setAttribute('aria-expanded', 'false'); $('board-export').focus(); } });
   dialog.addEventListener('click', event => { const menu = $('board-export-menu'); if (menu && !menu.hidden && !event.target?.closest?.('#board-export-menu, #board-export')) { menu.hidden = true; $('board-export').setAttribute('aria-expanded', 'false'); } });
   $('board-agents')?.addEventListener('click', () => setClosed(board?.closed !== true));
@@ -3787,7 +3838,7 @@
   $('board-start-draft')?.addEventListener('click', startDrafting);
   $('board-start-brief')?.addEventListener('click', () => { startDrafting(); $('attachment-input')?.click(); });
   $('board-start-card')?.addEventListener('click', () => openNew('backlog'));
-  // The More menu closes once a choice is made; Export stays open when it asks what to include.
+  // The More menu closes once a choice is made; Export stays open while it asks which format, and what to include.
   $('board-more-menu')?.addEventListener('click', event => {
     const item = event.target?.closest?.('button'), menu = $('board-more-menu');
     if (!item || item.id === 'board-export' && !$('board-export-menu')?.hidden) return;

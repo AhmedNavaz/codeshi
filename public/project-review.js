@@ -276,7 +276,7 @@
     if (dialog.open) renderDialog();
   }
   window.addEventListener('relay-state', sync);
-  window.addEventListener('relay-flow', () => { if (window.relayFlow?.isPlan?.() && dialog.open) close(); refresh(); });
+  window.addEventListener('relay-flow', () => { if ((window.relayFlow?.isPlan?.() || window.relayFlow?.isDeck?.()) && dialog.open) close(); refresh(); });
   // Read every two seconds while Your app shows at the top of Run, or the launch map is open or running.
   const shownInRun = () => { const host = document.getElementById('run-app'); return Boolean(host && !host.hidden && !host.parentElement?.closest('[hidden]')); };
   function poll() { clearTimeout(timer); if (!document.hidden && projectId && (shownInRun() || dialog.open || active(current().run))) refresh(); timer = setTimeout(poll, 2000); }

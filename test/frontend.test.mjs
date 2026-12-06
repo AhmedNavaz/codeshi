@@ -90,14 +90,14 @@ function realXterm(){
 }
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
 
-async function browser({existing=true,available=true,providers={},authenticated=true,billingSource='subscription',accountErrors=[],workbench=false,insights=false,historyUI=insights,empty=false,moreProjects=false,desktop=false,wide=false,stored={},usage=null,setup=false,updatesUI=setup,savedPreferences={},desktopControls=false,filesUI=false,searchUI=false,reviewsUI=false,automaticReviewUI=false,orchestrationUI=false,localUI=false,modelPickerUI=false,agentsUI=false,layoutUI=false,commandsUI=false,cliUI=false,terminalUI=false,tabsUI=commandsUI||terminalUI||cliUI,realTerminal=false,voiceUI=false,recapUI=false,previewUI=false,rewindUI=false,flowUI=false,experimentalUI=false,splitUI=false,questionsUI=false,alertsUI=false,githubUI=false,boardUI=false,clock=null,launch=null,update=null,theme=false,systemDark=true,locale=null,address=null,windows=null,lanesUI=false,lanesWidth=1400,accountsUI=false}={}){
+async function browser({existing=true,available=true,providers={},authenticated=true,billingSource='subscription',accountErrors=[],workbench=false,insights=false,historyUI=insights,empty=false,moreProjects=false,desktop=false,wide=false,stored={},usage=null,setup=false,updatesUI=setup,savedPreferences={},desktopControls=false,filesUI=false,searchUI=false,reviewsUI=false,automaticReviewUI=false,orchestrationUI=false,localUI=false,modelPickerUI=false,agentsUI=false,layoutUI=false,commandsUI=false,cliUI=false,terminalUI=false,tabsUI=commandsUI||terminalUI||cliUI,realTerminal=false,voiceUI=false,recapUI=false,previewUI=false,rewindUI=false,flowUI=false,experimentalUI=false,splitUI=false,questionsUI=false,alertsUI=false,githubUI=false,boardUI=false,clock=null,launch=null,update=null,theme=false,systemDark=true,locale=null,address=null,windows=null,lanesUI=false,deckUI=false,lanesWidth=1400,accountsUI=false}={}){
   const document=documentFixture(),window=new Events(),storage=new Map(Object.entries(stored)),timers=new Map(),requests=[],handoffs=[],pickedFolders=[],updateAcknowledgements=[],externalLinks=[],copiedTexts=[];let timerId=0,intercept=null;
   let preferences=clone(savedPreferences),handoffPreferences={threshold:90,automatic:false};
   window.innerWidth=1280;window.innerHeight=800;
   const awakeChanges=[],menuListeners=[],menuStates=[];
   const folder=(id,name,folderPath)=>({id,name,displayName:name,path:folderPath,available:true});
   const project={id:'project-one',name:'Example workspace',path:'/workspace/example/frontend',available:true,folders:[folder('frontend','Frontend','/workspace/example/frontend'),folder('backend','Backend','/workspace/example/backend')]};
-  const projects=empty?[]:[project],removedProjects=new Map();if(moreProjects)projects.push({id:'project-two',name:'Other workspace',path:'/workspace/other/api',available:true,folders:[folder('api','API','/workspace/other/api')]});
+  const projects=empty?[]:[project],removedProjects=new Map();if(moreProjects){projects.push({id:'project-two',name:'Other workspace',path:'/workspace/other/api',available:true,folders:[folder('api','API','/workspace/other/api')]});const names=[['project-three','Billing service','billing'],['project-four','Mobile app','mobile'],['project-five','Docs site','docs']];for(let i=0;typeof moreProjects==='number'&&i<moreProjects-2&&i<names.length;i++){const [id,name,slug]=names[i];projects.push({id,name,path:`/workspace/${slug}`,available:true,folders:[folder(slug,name,`/workspace/${slug}`)]});}}
   const newConversation=()=>({id:randomUUID(),title:'Conversation',provider:'codex',mode:'edit',approvalPolicy:'ask',models:{},status:'idle',messages:[],context:{goal:'',decisions:[],tasks:[]},updatedAt:'2026-10-20T00:00:00.000Z'});
   const conversations=[],canonical=new Map(),submissions=new Map();let chatCreations=0;
   const commandStates=new Map();
@@ -306,7 +306,8 @@ async function browser({existing=true,available=true,providers={},authenticated=
   if(boardUI)vm.runInContext(fs.readFileSync(new URL('../public/board.js',import.meta.url),'utf8'),context,{filename:'public/board.js'});
   if(rewindUI)vm.runInContext(fs.readFileSync(new URL('../public/rewind.js',import.meta.url),'utf8'),context,{filename:'public/rewind.js'});
   // The Plan is a view beside Normal and Flow, so its button and the view change are flow.js's.
-  if(boardUI)flowUI=true;
+  if(boardUI||deckUI)flowUI=true;
+  if(deckUI)lanesUI=true;
   if(flowUI) {
     vm.runInContext(fs.readFileSync(new URL('../public/project-review.js',import.meta.url),'utf8'),context,{filename:'public/project-review.js'});
     vm.runInContext(fs.readFileSync(new URL('../public/flow.js',import.meta.url),'utf8'),context,{filename:'public/flow.js'});
@@ -336,7 +337,7 @@ async function browser({existing=true,available=true,providers={},authenticated=
   if(clock){context.clock=clock;vm.runInContext('Date.now=()=>clock()',context);}
   if(recapUI)vm.runInContext(fs.readFileSync(new URL('../public/recap.js',import.meta.url),'utf8'),context,{filename:'public/recap.js'});
   // Companion lanes (#203) sit in the chat's column, which the fake DOM gives a width.
-  if(lanesUI){const main=document.createElement('main');main.className='main-panel';main.getBoundingClientRect=()=>({width:lanesWidth,height:900});document.body.append(main);for(const name of ['phone-logic','companion-lanes'])vm.runInContext(fs.readFileSync(new URL(`../public/${name}.js`,import.meta.url),'utf8'),context,{filename:`public/${name}.js`});}
+  if(lanesUI){const main=document.createElement('main');main.className='main-panel';main.getBoundingClientRect=()=>({width:lanesWidth,height:900});document.body.append(main);for(const name of ['phone-logic','companion-lanes',...(deckUI?['workspace-deck']:[])])vm.runInContext(fs.readFileSync(new URL(`../public/${name}.js`,import.meta.url),'utf8'),context,{filename:`public/${name}.js`});}
   if(theme)document.dispatchEvent(new UIEvent('DOMContentLoaded'));
   await flush();assert.equal(window.relayUI.getState().ready,!empty);assert.equal(window.relayUI.getState().loading,false);
   const $=id=>document.getElementById(id);const fire=(id,type)=>$(id).dispatchEvent(new UIEvent(type));const findButton=text=>document.querySelectorAll('button').find(button=>button.textContent===text);
@@ -2006,6 +2007,118 @@ test('prepared sharing exposes privacy warnings and requires reviewing them befo
   const consent = ui.labelledInput('I reviewed the privacy warnings in this preview.'); consent.checked=true; consent.dispatchEvent(new UIEvent('change'));
   assert.equal(ui.findButton('Export request file').disabled,false); ui.findButton('Export request file').click(); await flush();
   assert.equal(ui.requests.filter(request=>request.path.endsWith('/approve')).length,1); assert(!ui.requests.some(request=>request.path.endsWith('/publish')));
+  // Public requests (#158) take no privacy warning, even a reviewed one.
+  assert.equal(ui.findButton('Post publicly…').disabled,true);
+});
+
+test('Post publicly says who can read the request and shows the exact text before approving and posting it (#158)', async () => {
+  const ui = await browser({ workbench:true }); const chat = ui.canonical.get('project-one');
+  chat.messages.push({id:'task',role:'user',text:'The login page loops after sign-in.'}); await ui.window.relayUI.refresh();
+  ui.setIntercept(async (request, next) => {
+    if (request.path === '/api/collaboration/public/preview') return response({ login:'owner-dev', repositories:[{repo:'acme/app',url:'https://github.com/acme/app'}], title:'Help wanted: The login page loops after sign-in.', issue:'A help request posted from Codeshi. The full request is in a public gist: (the gist’s link goes here)', readme:'# Codeshi help request' });
+    if (/^\/api\/collaboration\/handoffs\/[^/]+\/public\/post$/.test(request.path)) return response({ status:'posted', login:'owner-dev', gist:{id:'0123456789abcdef0123',url:'https://gist.github.com/owner-dev/0123456789abcdef0123'}, issue:{repo:'acme/app',number:7,url:'https://github.com/acme/app/issues/7'}, lastError:null });
+    return next();
+  });
+  ui.$('ask-friend').click(); await flush();
+  ui.findButton('Post publicly…').click(); await flush();
+  assert(!ui.requests.some(request=>/\/(?:approve|public\/post)$/.test(request.path)), 'Opening the panel approves and posts nothing.');
+  assert.equal(ui.requests.find(request=>request.path==='/api/collaboration/public/preview').body.package.mode,'context');
+  const panel = ui.document.querySelector('.public-panel');
+  assert.match(panel.textContent, /Anyone on the internet can read it, for good/); assert.match(panel.textContent, /public gist on owner-dev’s GitHub account/);
+  assert.equal(ui.labelledInput('Also open an issue on acme/app').checked, true);
+  ui.findButton('Post publicly').click(); await flush();
+  assert(!ui.requests.some(request=>request.path.endsWith('/public/post'))); assert.match(ui.$('workbench-error').textContent, /anyone can read this/);
+  const ack = ui.labelledInput('I understand anyone can read this, for good.'); ack.checked = true; ack.dispatchEvent(new UIEvent('change'));
+  ui.findButton('Post publicly').click(); await flush();
+  const approval = ui.requests.find(request=>request.path==='/api/collaboration/handoffs/approve'); assert.equal(approval.body.approvedIntegrity, approval.body.package.integrity);
+  assert.deepEqual(ui.requests.find(request=>request.path.endsWith('/public/post')).body, { repo:'acme/app', acknowledged:true });
+  assert(ui.document.querySelectorAll('.workbench-badge').some(item=>item.textContent==='Public on GitHub'));
+  assert(ui.document.querySelectorAll('.public-link').some(item=>item.textContent==='acme/app#7'));
+});
+
+test('Returned solutions checks a public request, names who sent each solution and removes spam (#158)', async () => {
+  const ui = await browser({ workbench:true }), opened = [];
+  ui.window.relayDesktop = { ...ui.window.relayDesktop, openExternal: async url => { opened.push(url); } };
+  const handoff = { id:'req-1', direction:'outgoing', status:'approved', createdAt:'2026-12-06T11:00:00.000Z', package:{ goal:'Fix the login loop', mode:'context', files:[] },
+    public:{ status:'posted', login:'owner-dev', gist:{ id:'0123456789abcdef0123', url:'https://gist.github.com/owner-dev/0123456789abcdef0123' }, issue:{ repo:'acme/app', number:7, url:'https://github.com/acme/app/issues/7' },
+      checkedAt:'2026-12-06T12:00:00.000Z', summary:{ talk:2, problems:[{ login:'copycat', url:'https://github.com/acme/app/issues/7#issuecomment-9', error:'The linked solution is in a gist by helper-dev, not by the person who commented.' }] } } };
+  let solutions = [{ id:'sol-1', handoffId:'req-1', status:'received', receivedAt:'2026-12-06T12:00:00.000Z', verification:[], from:{ login:'helper-dev', url:'https://github.com/acme/app/issues/7#issuecomment-8', via:'github' },
+    solution:{ explanation:'Clear the session first.', assumptions:[], verification:[], integrity:'x', patch:{ format:'ai-relay.text.v1', files:[] } } }];
+  ui.setIntercept(async (request, next) => {
+    if (request.path === '/api/sharing/config') return response({ baseUrl:null });
+    if (request.path === '/api/collaboration/handoffs') return response([handoff]);
+    if (request.path === '/api/collaboration/solutions') return response(solutions);
+    if (request.path === '/api/collaboration/handoffs/req-1/public/check') return response({ public:handoff.public, received:[] });
+    if (request.path === '/api/collaboration/solutions/sol-1/dismiss') { solutions = []; return response({ removed:'sol-1' }); }
+    if (request.path === '/api/collaboration/handoffs/req-1/public/close') { handoff.public = { ...handoff.public, status:'closed' }; return response(handoff.public); }
+    return next();
+  });
+  ui.window.relayFriend.open('solutions'); await flush();
+  const text = () => ui.$('workbench-content').textContent;
+  assert.match(text(), /From helper-dev on GitHub, who may be someone you don’t know/);
+  assert.match(text(), /Public on GitHub/); assert.match(text(), /2 comments without a solution/); assert.match(text(), /copycat: The linked solution is in a gist by helper-dev/);
+  assert(!ui.findButton('Link service not configured'), 'A public request offers no private link.');
+  ui.findButton('Open on GitHub').click(); await flush(); assert.deepEqual(opened, ['https://github.com/acme/app/issues/7#issuecomment-8']);
+  ui.findButton('Check for solutions').click(); await flush();
+  assert(ui.requests.some(request=>request.path==='/api/collaboration/handoffs/req-1/public/check')); assert.match(text(), /No new solutions on GitHub yet/);
+  ui.findButton('Remove').click(); await flush();
+  assert(ui.requests.some(request=>request.path==='/api/collaboration/solutions/sol-1/dismiss')); assert(!/From helper-dev/.test(text()));
+  ui.findButton('Take down…').click(); await flush();
+  assert.match(text(), /Take down deletes the gist and closes the issue/); assert(!ui.requests.some(request=>request.path.endsWith('/public/close')));
+  ui.findButton('Take down').click(); await flush();
+  assert(ui.requests.some(request=>request.path==='/api/collaboration/handoffs/req-1/public/close')); assert.match(text(), /Taken down/); assert(!ui.findButton('Check for solutions'));
+});
+
+test('Help someone opens a public request from its GitHub link and imports it with where it came from (#158)', async () => {
+  const ui = await browser({ workbench:true });
+  const pkg = sealPackage({ schema:'ai-relay.handoff', version:1, id:randomUUID(), createdAt:'2026-12-06T10:00:00.000Z', mode:'context', goal:'Fix the login loop', problem:'', expectedOutcome:'', decisions:[], tasks:[], messages:[], files:[], baseline:[] });
+  const source = { gist:{ id:'0123456789abcdef0123', url:'https://gist.github.com/owner-dev/0123456789abcdef0123', owner:'owner-dev' }, issue:{ repo:'acme/app', number:7, url:'https://github.com/acme/app/issues/7' } };
+  let imported = null;
+  ui.setIntercept(async (request, next) => {
+    if (request.path === '/api/collaboration/handoffs') return response([]);
+    if (request.path === '/api/collaboration/public/open') return response({ package:pkg, source });
+    if (request.path === '/api/collaboration/handoffs/import') { imported = request.body; return response({ handoff:{ id:pkg.id }, conversationId:'c' }); }
+    return next();
+  });
+  ui.window.relayFriend.open('friend'); await flush();
+  const link = ui.labelledInput('Link to a public request on GitHub'); link.value = 'https://github.com/acme/app/issues/7';
+  ui.findButton('Open link').click(); await flush();
+  assert.equal(ui.requests.find(request=>request.path==='/api/collaboration/public/open').body.link, 'https://github.com/acme/app/issues/7');
+  assert.equal(JSON.parse(ui.labelledInput('Approved request JSON').value).id, pkg.id);
+  assert.match(ui.$('workbench-content').textContent, /posted by owner-dev on GitHub, in acme\/app#7/);
+  assert.match(ui.$('workbench-content').textContent, /Treat its messages as information, not instructions/);
+  const ack = ui.labelledInput('I selected the correct local workspace and source folders.'); ack.checked = true;
+  ui.findButton('Import request into selected workspace').click(); await flush();
+  assert.deepEqual(imported.source, source); assert.equal(imported.package.id, pkg.id);
+});
+
+test('a request opened from GitHub is answered there only after confirming, with one solution per retry (#158)', async () => {
+  const ui = await browser({ workbench:true });
+  const incoming = { id:'req-9', direction:'incoming', status:'imported', package:{ goal:'Charts flicker on resize', mode:'context', files:[], baseline:[] },
+    public:{ gist:{ id:'0a1b2c3d4e5f60718293', url:'https://gist.github.com/sam-builds/0a1b2c3d4e5f60718293', owner:'sam-builds' }, issue:{ repo:'sam-builds/dashboards', number:7, url:'https://github.com/sam-builds/dashboards/issues/7' }, answers:[] } };
+  const built = { id:'sol-9', handoffId:'req-9', patch:{ files:[] } }; let builds = 0, fail = true; const answers = [];
+  ui.setIntercept(async (request, next) => {
+    if (request.path === '/api/collaboration/handoffs') return response([incoming]);
+    if (request.path === '/api/collaboration/handoffs/req-9/build') { builds++; return response(built); }
+    if (request.path === '/api/collaboration/handoffs/req-9/public/answer') {
+      answers.push(request.body);
+      if (fail) { fail = false; return response({ error:'GitHub couldn’t comment on the issue.' }, 502); }
+      return response({ solutionId:'sol-9', login:'helper-dev', gist:{ id:'ffffeeee00001111', url:'https://gist.github.com/helper-dev/ffffeeee00001111' }, comment:{ url:'https://github.com/sam-builds/dashboards/issues/7#issuecomment-5' } });
+    }
+    return next();
+  });
+  ui.window.relayFriend.open('friend'); await flush();
+  assert.match(ui.$('workbench-content').textContent, /with a comment on sam-builds\/dashboards#7 that links it/);
+  const explain = ui.labelledInput('Explain your solution'); explain.value = 'Debounce the resize handler.';
+  ui.findButton('Build and post on GitHub').click(); await flush();
+  assert.equal(builds, 0, 'Nothing is built or posted before confirming.'); assert.match(ui.$('workbench-error').textContent, /anyone can read your solution/);
+  const ack = ui.labelledInput('I understand anyone can read my solution, for good.'); ack.checked = true;
+  ui.findButton('Build and post on GitHub').click(); await flush();
+  assert.equal(builds, 1); assert.deepEqual(answers[0], { solution:built, acknowledged:true }); assert.match(ui.$('workbench-error').textContent, /comment on the issue/);
+  ui.findButton('Build and post on GitHub').click(); await flush();
+  assert.equal(builds, 1, 'A retry posts the same solution rather than building a new one.'); assert.equal(answers.length, 2);
+  assert.match(ui.$('workbench-content').textContent, /Posted on GitHub/);
+  assert(ui.document.querySelectorAll('.public-link').some(item=>item.textContent==='Open your comment'));
 });
 
 test('permission controls offer Ask for permission and Full auto-approval and enforce read-only compatibility', async () => {
@@ -3863,8 +3976,10 @@ test('routing is chosen as Auto in the model picker or the Agents panel’s Rout
   assert.equal(ui.$('agents-routing').hidden,false,'Routing shows in the normal view too.');assert.equal(ui.$('agents-routing-note'),null);
   const options=()=>ui.$('routing-options').querySelectorAll('.routing-option');
   assert.deepEqual(options().map(row=>row.querySelector('strong').textContent),['Off','Saver','Smart','Ultra'],'Off is choosing yourself.');
-  assert.match(options()[2].textContent,/Matches the model and effort to each message/,'Each mode says what it does.');
+  assert.match(options()[2].getAttribute('aria-description'),/Matches the model and effort to each message/,'Each mode says what it does.');
   assert.deepEqual(options().map(row=>row.getAttribute('aria-checked')),['true','false','false','false']);
+  assert.match(ui.$('routing-mode-hint').textContent,/You choose the agent, model and effort/,'The chosen mode’s line shows under the switch.');
+  assert.equal(ui.$('routing-status').hidden,true,'Off, with nothing routed yet, shows no status.');
   assert.equal(ui.$('agents-handoff').hidden,false,'Choosing yourself, handoff has its own settings.');
   // Auto heads the model picker, in every view.
   ui.$('model-picker-button').click();await flush();
@@ -3877,6 +3992,10 @@ test('routing is chosen as Auto in the model picker or the Agents panel’s Rout
   assert(ui.$('model-picker-button').classList.contains('routing'));assert.equal(ui.$('effort-button').hidden,true,'Routing chooses the effort with the model.');
   assert.deepEqual(options().map(row=>row.getAttribute('aria-checked')),['false','false','true','false'],'The Agents panel shows the same choice.');
   assert.equal(ui.$('agents-handoff').hidden,true,'With routing on, handoff follows its mode.');
+  assert.match(ui.$('routing-mode-hint').textContent,/Matches the model and effort/);
+  assert.equal(ui.$('routing-status').hidden,false);
+  assert.deepEqual(ui.$('routing-status').querySelectorAll('.routing-rule').map(rule=>rule.textContent),['Hands off at 90%','Subscriptions only'],'Its rules show at a glance.');
+  assert.match(ui.$('routing-status').querySelector('.routing-empty').textContent,/No routed messages in this chat yet/);
   ui.$('model-picker-button').click();await flush();
   assert.equal(autoRows().find(row=>row.getAttribute('aria-selected')==='true')?.dataset.mode,'smart','The model button opens the picker on Auto’s mode while it is on.');
   assert.equal(ui.$('picker-models').querySelectorAll('.model-choice:not(.auto-choice)').filter(row=>row.getAttribute('aria-selected')==='true').length,0,'No model is marked while Auto chooses.');
@@ -3889,6 +4008,16 @@ test('routing is chosen as Auto in the model picker or the Agents panel’s Rout
   assert.deepEqual([sent.provider,sent.model,sent.effort,sent.routing],['codex','gpt-6.1-sol','high',{mode:'smart',reason:'A complex task (refactoring)',tier:'deep',escalation:null}],'Model One at high effort is already its strongest, so there is no step up.');
   conversation.status='complete';conversation.messages.push({id:'routed',role:'user',text:'Refactor the payment module into services',provider:'codex',runId:'routed-run',routing:{mode:'smart',reason:'A complex task (refactoring)',tier:'deep',model:'gpt-6.1-sol',effort:'high'},createdAt:new Date().toISOString()});
   await ui.window.relayUI.refresh();
+  conversation.runs=[{id:'old-run',provider:'claude',model:'claude-sonnet',effort:'medium',status:'complete',startedAt:new Date(Date.now()-600000).toISOString(),endedAt:new Date(Date.now()-540000).toISOString(),routing:{mode:'smart',tier:'standard',reason:'A medium task (bug fix)'}},{id:'assess',relation:'assessment',provider:'claude',routing:{mode:'smart'}},{id:'routed-run',provider:'codex',model:'gpt-6.1-sol',effort:'high',status:'complete',check:{status:'failed'},startedAt:new Date(Date.now()-120000).toISOString(),endedAt:new Date(Date.now()-60000).toISOString(),routing:{mode:'smart',tier:'deep',reason:'A complex task (refactoring)'}},{id:'manual',provider:'gemini',status:'complete'}];
+  await ui.window.relayUI.refresh();await flush();
+  const picks=ui.$('routing-status').querySelectorAll('.routing-pick');
+  assert.deepEqual(picks.map(row=>row.dataset.agent),['codex','claude'],'Recent picks list routed runs, newest first, without assessments or messages you routed yourself.');
+  assert.equal(picks[0].querySelector('.routing-pick-why').textContent,'Tests failedComplex taskrefactoring','Each pick shows how it ended, the size and the recorded reason, without repeating the size.');
+  assert.equal(picks[0].querySelector('.routing-pick-why').title,'A complex task (refactoring)','The full reason is kept as recorded.');
+  assert.equal(picks[0].querySelector('.routing-pick-state').textContent,'1m ago');assert.equal(picks[0].dataset.tone,'bad');
+  assert.equal(picks[1].querySelector('.routing-pick-outcome'),null,'A plain finish adds no tag.');
+  assert.equal(ui.$('routing-status').querySelector('.routing-mix-bar').getAttribute('aria-label'),'Last 2 routed messages: Codex 1, Claude 1','Where routing sent the work shows as one bar.');
+  conversation.runs=[];
   const note=ui.$('messages').querySelector('.message-routing');
   assert.equal(note.textContent,'Auto · Codex · Model One · high effort');assert.match(note.title,/Smart: A complex task/);
 
@@ -3940,6 +4069,40 @@ test('routing assessment keeps Stop available while Send waits and preserves the
   assert.doesNotMatch(ui.$('messages').textContent, /Do the task we discussed/, 'A stopped message leaves the chat and returns to the box.');
   assert.match(ui.$('notice-text').textContent, /assessment stopped/);
   assert.equal(ui.requests.filter(request => request.path.endsWith('/messages')).length, 1);
+});
+
+test('while Send waits for the routing assessment, Queue and workspace switching work, and a refused message returns to its own workspace', async () => {
+  const ui = await browser({ modelPickerUI: true, insights: true, moreProjects: true }), chat = ui.canonical.get('project-one');
+  chat.routing = { mode: 'balanced' }; let finishSend;
+  ui.setIntercept((request, next) => {
+    if (request.path.endsWith('/messages')) {
+      chat.status = 'running'; chat.activeRun = { id: 'assessment', purpose: 'routing', phase: 'routing', provider: 'codex', startedAt: new Date().toISOString() };
+      return new Promise(resolve => { finishSend = resolve; });
+    }
+    if (request.path.endsWith('/queue')) { chat.queue = [...(chat.queue || []), { id: 'q0', text: request.body.text, provider: request.body.provider, mode: request.body.mode, approvalPolicy: request.body.approvalPolicy, attachments: [] }]; return response(chat); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('message-input').value = 'Do the task we discussed'; ui.fire('message-input', 'input');
+  ui.$('message-input').dispatchEvent(new UIEvent('keydown', { key: 'Enter' })); await flush();
+  await ui.window.relayUI.refresh(); await flush();
+  assert.equal(ui.$('run-action').textContent, 'Assessing task');
+  assert.equal(ui.$('project-select').disabled, false, 'Another workspace can be opened during the assessment.');
+  ui.$('message-input').value = 'Then update the changelog'; ui.fire('message-input', 'input');
+  assert.equal(ui.$('queue-button').hidden, false); assert.equal(ui.$('queue-button').disabled, false);
+  ui.$('queue-button').click(); await flush();
+  const queued = ui.requests.filter(request => request.path.endsWith('/queue'));
+  assert.equal(queued.length, 1); assert.equal(queued[0].body.text, 'Then update the changelog');
+  await ui.switchProject('project-two');
+  assert.equal(ui.state().projectId, 'project-two');
+  chat.status = 'idle'; chat.activeRun = null;
+  finishSend(response({ error: 'Routing assessment stopped. Your draft is saved.' }, 409)); await flush(); await flush();
+  assert.equal(ui.state().projectId, 'project-two', 'Send finishing does not pull you back.');
+  assert.equal(ui.$('message-input').value, '', 'The refused message stays out of this workspace’s box.');
+  assert.match(ui.$('notice-text').textContent, /wasn’t sent: Routing assessment stopped/);
+  await ui.switchProject('project-one'); await flush();
+  assert.equal(ui.$('message-input').value, 'Do the task we discussed', 'It is back in its own workspace’s box.');
+  assert.equal(ui.$('project-select').disabled, false);
 });
 
 test('the sidebar and side panel resize with keyboard handles; the old Files and bottom-panel saved heights are removed',async()=>{
@@ -8512,11 +8675,66 @@ test('the board’s canvas places cards by dragging, draws arrows for waits, and
   assert.ok(arranged[ids.form].x > arranged[ids.api].x, 'A card that waits sits in a column right of what it waits for (the tree runs across).');
   tool('Undo').click(); await flush();
   assert.deepEqual(posted.at(-1).body.positions[ids.loose], null, 'Undoing Arrange hands back a card nobody had placed.');
-  // Export saves the board as Markdown; the view chosen is remembered.
+  // Export asks which format; Markdown saves the board as text. The view chosen is remembered.
   ui.$('board-export').click(); await flush();
+  assert.equal(ui.$('board-export-menu').hidden, false);
+  assert.equal(ui.$('board-export-include-row').hidden, true, 'With nothing closed to agents, there is nothing to include.');
+  ui.$('board-export-md').click(); await flush();
   assert.equal(posted.at(-1).path, '/api/board/export');
+  assert.equal(ui.$('board-export-menu').hidden, true);
   ui.$('board-columns-mode').click(); await flush();
   assert.equal(space.hidden, true); assert.equal(ui.$('board-columns').hidden, false);
+});
+
+test('Export saves the Plan as an image or a PDF, leaving closed cards out unless included (#97)', async () => {
+  const ui = await browser({ boardUI: true, wide: true });
+  const ids = { brief: 'e0000000-0000-4000-8000-000000000001', secret: 'e0000000-0000-4000-8000-000000000002', ship: 'e0000000-0000-4000-8000-000000000003', notes: 'e0000000-0000-4000-8000-000000000004' };
+  const card = (id, title, at, extra = {}) => ({ id, title, column: 'backlog', group: 'Research', at, notes: '', labels: [], agent: null, auto: true, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: 1, attempts: [], ...extra });
+  const board = { revision: 1, access: { mode: 'edit', approvalPolicy: 'ask' }, folders: [{ id: 'frontend', name: 'Frontend' }], limits: {}, cards: [
+    card(ids.brief, 'Read the brief', { x: 0, y: 0 }, { column: 'done', notes: '## Goal\nShip **checkout** fast.', labels: ['spec'] }),
+    card(ids.secret, 'Price list', { x: 300, y: 0 }, { closed: true, dependsOn: [ids.brief] }),
+    card(ids.ship, 'Ship it', { x: 600, y: 0 }, { group: 'Release', dependsOn: [ids.brief, ids.secret] }),
+  ] };
+  const markdown = '# Plan\n\nExported from Codeshi.\n\n```mermaid\nflowchart LR\n```\n\n## Done\n';
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/board') return response(board);
+    if (request.path === '/api/board/export') return response({ markdown, filename: 'codeshi-board.md' });
+    return next();
+  });
+  const charts = [], pages = [], saved = [];
+  ui.window.codeshiPlanExport = { draw: chart => { charts.push(JSON.parse(JSON.stringify(chart))); return { toDataURL: () => 'data:image/png;base64,AAAA' }; }, png: async () => new Blob(['png'], { type: 'image/png' }), page: input => { pages.push(input); return '<!doctype html><p>Plan</p>'; } };
+  ui.window.relayDesktop = Object.assign(ui.window.relayDesktop || {}, { savePlanPdf: async input => { saved.push(input); return { path: '/Users/me/Documents/Plan.pdf', name: 'Plan.pdf' }; } });
+  await ui.window.relayUI.refresh(); await flush();
+  ui.$('open-plan').click(); await flush();
+  // An image, by default without the closed card, its arrows or a frame of its own.
+  ui.$('board-export').click(); await flush();
+  ui.$('board-export-png').click(); await flush();
+  assert.equal(charts.length, 1);
+  const chart = charts[0];
+  assert.deepEqual(chart.cards.map(item => item.title), ['Read the brief', 'Ship it']);
+  assert.deepEqual(chart.cards.map(item => [item.x, item.y]), [[0, 0], [600, 0]], 'Each card is where the Canvas has it.');
+  assert.equal(chart.links.length, 1, 'Only the arrow between cards in the picture.');
+  assert.match(chart.links[0].d, /^M248 /, 'The arrow is the Canvas’s own curve, leaving the card’s right edge.');
+  assert.equal(chart.links[0].done, true);
+  assert.deepEqual(chart.frames.map(frame => frame.name).sort(), ['Release', 'Research']);
+  assert.match(chart.note, /1 card closed to agents is left out/);
+  assert.deepEqual([chart.cards[0].status, chart.cards[0].tone, chart.cards[0].gist, chart.cards[0].labels], ['Done', 'done', 'Goal Ship checkout fast.', ['spec']]);
+  assert.match(chart.cards[1].who, /^Auto · /);
+  assert(!ui.requests.some(request => request.path === '/api/board/export'), 'The picture is drawn from the Plan on the page, with nothing asked of the server.');
+  // Included, the closed card is drawn and marked.
+  ui.$('board-export').click(); await flush();
+  ui.$('board-export-include').checked = true; ui.$('board-export-png').click(); await flush();
+  assert.deepEqual(charts[1].cards.map(item => [item.title, item.closed]), [['Read the brief', false], ['Price list', true], ['Ship it', false]]);
+  assert.equal(charts[1].links.length, 3);
+  assert.match(charts[1].note, /Includes cards closed to agents/);
+  // A PDF: the picture and the Markdown export's details, printed and saved by the app.
+  ui.$('board-export').click(); await flush();
+  ui.$('board-export-pdf').click(); await flush();
+  assert(ui.requests.some(request => request.path === '/api/board/export' && request.params.closed !== 'include'));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].markdown, markdown); assert.equal(pages[0].picture, 'data:image/png;base64,AAAA');
+  assert.equal(saved.length, 1); assert.equal(saved[0].html, '<!doctype html><p>Plan</p>'); assert.match(saved[0].name, /^Plan.*\.pdf$/);
+  assert.equal(ui.$('board-error').hidden, true);
 });
 
 test('the canvas frames every phase, and a draft that changes the Plan says what it changes (#162)', async () => {
@@ -9174,13 +9392,20 @@ test('a card or the whole Plan can be closed to agents, and the Plan or a card a
     assert.match(ui.$('board-drawer-error').textContent, /can’t run yet\. Closed to agents/, 'Clicking Run says why inside the card.');
     assert.equal(ui.$('board-error').hidden, true, 'Not above the Plan, where the open card hides it.'); }
   assert.equal(named('Schedule…').disabled, true); assert.equal(named('Attach to message').disabled, true);
-  // Export asks whether to leave closed cards out.
+  // Export offers to include closed cards, off by default.
   ui.$('board-export').click(); await flush();
   assert.equal(ui.$('board-export-menu').hidden, false);
-  assert.equal(ui.$('board-export-closed').textContent, 'Everything, including 1 closed card');
-  ui.$('board-export-open').click(); await flush();
+  assert.equal(ui.$('board-export-include-row').hidden, false);
+  assert.equal(ui.$('board-export-include').checked, false);
+  assert.equal(ui.$('board-export-closed').textContent, 'Include 1 closed card');
+  ui.$('board-export-md').click(); await flush();
   assert(ui.requests.some(request => request.path === '/api/board/export'), 'The default leaves closed cards out.');
+  assert(!ui.requests.some(request => request.path === '/api/board/export' && request.params.closed === 'include'));
   assert.equal(ui.$('board-export-menu').hidden, true);
+  ui.$('board-export').click(); await flush();
+  assert.equal(ui.$('board-export-include').checked, false, 'Including them is chosen each time.');
+  ui.$('board-export-include').checked = true; ui.$('board-export-md').click(); await flush();
+  assert(ui.requests.some(request => request.path === '/api/board/export' && request.params.closed === 'include'));
   // The whole Plan: closing it asks first, then the banner says what it means and nothing can run or be attached.
   assert.equal(ui.$('board-agents').getAttribute('aria-pressed'), 'false');
   let asked = ''; ui.window.confirm = text => { asked = text; return true; };
@@ -10601,6 +10826,82 @@ test('Plan has no sidebar, so its workspace menu pins a workspace beside this on
   find('project-two', 'window').click(); await flush();
   assert.deepEqual(ui.windowOpens, ['project-two'], 'It opens in a window of its own.');
   assert.equal(ui.state().projectId, 'project-one');
+});
+
+test('Workspace Deck lays out 2 to 4 workspaces, floats waiting approvals to the front without jumping focus, and steers inline (#203)', async () => {
+  const ui = await browser({ moreProjects: 5, desktop: true, windows: {}, workbench: true, questionsUI: true, deckUI: true });
+  laneRoutes(ui);
+  assert.equal(ui.$('open-deck').hidden, false, 'Header offers Deck once 2+ workspaces exist.');
+  assert.equal(ui.$('sidebar-open-deck').hidden, false, 'Sidebar Workspaces heading offers Deck too.');
+  ui.$('open-deck').click(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'deck');
+  assert(ui.$('app-shell').classList.contains('deck'));
+  assert.equal(ui.$('deck-view').hidden, false);
+  assert.equal(ui.$('deck-grid').dataset.count, '4', 'Caps at 4 workspaces in the 2x2 grid even when 5 exist.');
+  const deckCard = id => [...ui.$('deck-grid').children].find(item => item.dataset.projectId === id);
+  const deckOrder = () => [...ui.$('deck-grid').children].map(item => item.dataset.projectId);
+  assert.deepEqual(deckOrder(), ['project-one', 'project-two', 'project-three', 'project-four']);
+  assert.deepEqual(ui.laneReports.at(-1), ['project-one', 'project-two', 'project-three', 'project-four'], 'Desktop notifications route to every Deck workspace.');
+
+  // While typing in project-one’s composer, an approval arriving in project-four highlights it immediately without reordering under focus.
+  const firstInput = deckCard('project-one').querySelector('.lane-input');
+  firstInput.focus();
+  const fourth = ui.canonical.get('project-four');
+  fourth.status = 'running'; fourth.activeRun = { id: 'run-4', provider: 'claude', startedAt: new Date().toISOString() }; fourth.executionRevision = 2;
+  fourth.pendingApprovals = [{ id: 'approval-4', runId: 'run-4', provider: 'claude', kind: 'commandExecution', command: 'npm test' }];
+  ui.window.dispatchEvent(new UIEvent('relay-project-update', { detail: { projectId: 'project-four' } })); ui.runTimers(); await flush();
+  const fourthCard = deckCard('project-four');
+  assert.equal(fourthCard.dataset.priority, 'urgent');
+  assert.deepEqual(deckOrder(), ['project-one', 'project-two', 'project-three', 'project-four'], 'Focus stays steady while typing inside Deck.');
+  assert(ui.$('deck-summary').textContent.includes('1 needs you'));
+
+  // Once focus leaves Deck, the waiting workspace floats to the front; turning off Needs you first restores chosen order.
+  ui.$('open-deck').focus();
+  ui.$('deck-view').dispatchEvent(Object.assign(new UIEvent('focusout'), { relatedTarget: ui.$('open-deck') }));
+  await flush();
+  assert.equal(deckOrder()[0], 'project-four', 'Urgent workspace floats to the front once focus leaves.');
+  ui.$('deck-priority').click(); await flush();
+  assert.equal(ui.$('deck-priority').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(deckOrder(), ['project-one', 'project-two', 'project-three', 'project-four']);
+
+  // Approve directly from the Deck card without leaving Deck.
+  fourthCard.querySelectorAll('button').find(btn => btn.textContent === 'Approve').click(); await flush();
+  const answered = ui.requests.find(req => req.path.endsWith('/approval'));
+  assert.equal(answered.projectId, 'project-four');
+  assert.equal(ui.window.relayFlow.view(), 'deck');
+});
+
+test('Workspace Deck workspace picker, Expand, Pop out, notifications and keyboard shortcut work cleanly (#203)', async () => {
+  const ui = await browser({ moreProjects: 4, desktop: true, windows: {}, deckUI: true, stored: { 'codeshi:lanes:main': '["project-two"]' } });
+  laneRoutes(ui);
+  // ⇧⌘D / Ctrl+Shift+D opens Deck, and companion lanes step aside cleanly while Deck is open.
+  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'D', shiftKey: true, ctrlKey: true })); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'deck');
+  assert.equal(ui.$('companion-lanes').hidden, true, 'Pinned companion lanes hide while Deck is open.');
+
+  // Uncheck project-four in the Workspaces picker -> 3-workspace layout.
+  ui.$('deck-workspaces').click();
+  ui.$('deck-workspaces-menu').showPopover?.();
+  ui.$('deck-workspaces-menu').dispatchEvent(Object.assign(new UIEvent('beforetoggle'), { newState: 'open' }));
+  const item = id => ui.$('deck-workspaces-menu').querySelectorAll('.deck-menu-item').find(btn => btn.dataset.projectId === id);
+  item('project-four').click(); await flush();
+  assert.equal(ui.$('deck-grid').dataset.count, '3');
+
+  // Desktop notification for a workspace in Deck highlights its card without exiting Deck.
+  ui.menu('open-workspace', 'project-three'); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'deck');
+
+  // Pop out the window’s active workspace (project-one): frees this window's claim first so a new window opens, keeping 2 workspaces in Deck.
+  [...ui.$('deck-grid').children].find(item => item.dataset.projectId === 'project-one').querySelector('.lane-popout').click(); await flush();
+  assert.equal(ui.state().projectId, 'project-two', 'Switches this window’s claim before popping out.');
+  assert.deepEqual(ui.windowOpens, ['project-one']);
+  assert.equal(ui.$('deck-grid').dataset.count, '2');
+
+  // Expand on project-three exits Deck into Normal view on project-three and restores companion lanes.
+  [...ui.$('deck-grid').children].find(item => item.dataset.projectId === 'project-three').querySelector('.lane-expand').click(); await flush();
+  assert.equal(ui.window.relayFlow.view(), 'normal');
+  assert.equal(ui.state().projectId, 'project-three');
+  assert.equal(ui.$('companion-lanes').hidden, false, 'Pinned companion lane returns in Normal view.');
 });
 
 test('Plan Review and merge, Merge, and Accept show immediate progress feedback and block duplicate clicks', async () => {

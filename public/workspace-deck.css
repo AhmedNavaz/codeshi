@@ -1,0 +1,132 @@
+/* Workspace Deck (#203 Slice 3): 2 to 4 workspaces side by side or in an adaptive 2x2 grid, reusing .lane cards. */
+
+/* Header entry beside Plan, and in the sidebar's Workspaces heading. */
+.deck-entry { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-left: 6px; padding: 0 10px 0 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; -webkit-app-region: no-drag; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
+.deck-entry:hover:enabled { background: var(--hover); color: var(--text-strong); }
+.deck-entry[aria-pressed="true"] { border-color: var(--border-strong); background: var(--surface-raised); color: var(--text-strong); box-shadow: var(--shadow-sm); }
+.deck-entry[aria-pressed="true"] .icon { color: var(--accent); }
+.deck-entry:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.deck-entry[hidden] { display: none; }
+.deck-entry .icon { flex: none; width: 14px; height: 14px; }
+.deck-entry-state { flex: none; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--warning); color: var(--bg, #000); font-size: var(--font-ui-xs, 10.5px); font-weight: 700; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.deck-entry-state[hidden] { display: none; }
+.sidebar-deck-button { position: relative; margin-left: auto; }
+.sidebar-deck-button + .new-workspace { margin-left: 2px; }
+.sidebar-deck-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+.sidebar-deck-dot[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .deck-entry { transition: none; } }
+
+/* Full-window Deck shell: lifted header across the top, Deck grid in the middle, status bar at the bottom. */
+#app-shell.deck, #app-shell.deck:has(.side-panel:not([hidden])), #app-shell.deck:has(#review-panel:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 56px minmax(0, 1fr) var(--statusbar-height);
+  overflow: hidden;
+}
+#app-shell.deck > .conversation-header { border-bottom: 1px solid var(--border); }
+#app-shell.deck > .main-panel, #app-shell.deck > #flow-lounge-left, #app-shell.deck > #board-view { display: none; }
+#app-shell.deck :is(#header-more, #open-local, #toggle-flow-lounge, #open-plan, #status-terminal, #status-run, #status-cli), #app-shell.plan #open-deck { display: none !important; }
+#app-shell.deck > .deck-view { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#app-shell.deck > .status-bar { grid-column: 1; grid-row: 3; }
+
+.deck-view { background: var(--panel-bg); color: var(--text); }
+.deck-view[hidden] { display: none !important; }
+
+/* Deck toolbar: live summary on the left, priority and workspace picker on the right. */
+.deck-head { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.deck-summary { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.deck-summary[data-attention="true"] { color: var(--text-strong); font-weight: 500; }
+.deck-controls { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.deck-priority, .deck-workspaces-button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--muted); font: 12px var(--font); font-weight: 500; cursor: pointer; }
+.deck-priority:hover, .deck-workspaces-button:hover { border-color: var(--border-strong); background: var(--hover); color: var(--text-strong); }
+.deck-priority[aria-pressed="true"] { border-color: color-mix(in srgb, var(--warning) 48%, var(--border-strong)); background: color-mix(in srgb, var(--warning) 9%, var(--surface-raised)); color: var(--text-strong); }
+.deck-priority-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.deck-priority[aria-pressed="true"] .deck-priority-dot { background: var(--warning); }
+.deck-workspaces-button .icon { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.deck-picker-wrap { position: relative; display: inline-flex; }
+.deck-workspaces-button { anchor-name: --deck-workspaces; }
+.deck-workspaces-menu { position-anchor: --deck-workspaces; position-area: bottom span-left; min-width: 260px; max-width: 340px; margin-top: 6px; }
+.deck-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; }
+.deck-menu-check { flex: none; width: 15px; height: 15px; border: 1px solid var(--border-strong); border-radius: 4px; background: transparent; display: grid; place-items: center; }
+.deck-menu-check.checked { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.deck-menu-check.checked::after { content: ""; width: 9px; height: 5px; border-left: 1.8px solid currentColor; border-bottom: 1.8px solid currentColor; transform: rotate(-45deg) translate(0.5px, -1px); }
+.deck-menu-check.window { border: 0; background: var(--muted); -webkit-mask: var(--icon-window) center / 13px no-repeat; mask: var(--icon-window) center / 13px no-repeat; }
+.deck-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.deck-menu-state { flex: none; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.deck-menu-state.waiting { color: var(--warning); font-weight: 600; }
+.deck-menu-state.running { color: var(--link); font-weight: 500; }
+
+/* Adaptive grid: 2 columns for 2 workspaces, 3 columns (or 2x2 under 1220px) for 3, and a 2x2 grid for 4. */
+.deck-grid {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+.deck-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); place-items: center; }
+.deck-grid[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+.deck-grid[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 2040px) {
+  .deck-grid[data-count="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+}
+@media (max-width: 1220px) {
+  .deck-grid[data-count="3"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
+  .deck-grid, .deck-grid[data-count="3"], .deck-grid[data-count="4"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: minmax(360px, 1fr);
+    overflow-y: auto;
+  }
+  .deck-priority > span:not(.deck-priority-dot) { display: none; }
+}
+
+/* Cards inside the Deck override fixed companion-lane width and window-drag headers. */
+.deck-view .lane.deck-lane {
+  flex: initial;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: border-color .16s, box-shadow .16s;
+}
+.mac-titlebar .deck-view .lane-head { -webkit-app-region: no-drag; user-select: auto; }
+.deck-view .lane-head { height: 40px; padding: 0 8px 0 12px; background: color-mix(in srgb, var(--surface-raised) 55%, var(--bg)); }
+.deck-view .lane-expand { --lane-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3'/%3E%3C/svg%3E"); }
+.deck-view .lane-status { padding: 6px 12px 5px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.deck-view .lane-body { padding: 8px 12px 12px; }
+.deck-view .lane-dock { max-height: 58%; }
+
+/* Needs you priority highlighting: workspaces waiting on an approval, question, failed check or review stand out. */
+.deck-view .lane.deck-lane[data-priority="urgent"] {
+  border-color: color-mix(in srgb, var(--warning) 68%, var(--border-strong));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 24%, transparent), var(--shadow-sm);
+}
+.deck-view .lane.deck-lane[data-priority="urgent"] > .lane-head {
+  background: color-mix(in srgb, var(--warning) 10%, var(--bg));
+}
+.deck-view .lane.deck-lane[data-priority="attention"][data-state="failed"] {
+  border-color: color-mix(in srgb, var(--danger) 58%, var(--border-strong));
+}
+.deck-view .lane.deck-lane[data-priority="attention"]:is([data-state="review"], [data-state="attention"]) {
+  border-color: color-mix(in srgb, var(--success) 52%, var(--border-strong));
+}
+.deck-grid.priority-on .lane.deck-lane[data-priority="quiet"] {
+  opacity: .96;
+}
+@media (prefers-reduced-motion: reduce) { .deck-view .lane.deck-lane { transition: none; } }
+
+/* Empty fallback when all other workspaces are already open in separate windows. */
+.deck-empty { display: grid; gap: 10px; justify-items: center; max-width: 460px; padding: 28px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); text-align: center; }
+.deck-empty-title { margin: 0; color: var(--text-strong); font-size: 15px; font-weight: 600; }
+.deck-empty-note { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.deck-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }

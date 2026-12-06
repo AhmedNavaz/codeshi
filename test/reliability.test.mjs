@@ -453,6 +453,21 @@ test('Claude native rate-limit metadata distinguishes warnings from quota reject
   const picked = { id: 'credits-picked', c, provider: 'claude', model: 'claude-fable-5-2', routing: { mode: 'ultra', selectedBy: 'you' }, failed: false };
   broker.event(picked, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, errorCode: 'credits_required' } });
   assert.equal(c.messages.filter(m => m.role === 'error').length, before + 1);
+  // Claude Code also words the stop as an assistant message with `error` set, then a failed result. Neither is a reply,
+  // so routing still moves the turn, and the stop is said once.
+  const said = 'Fable requires usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue.';
+  const worded = { id: 'credits-worded', c, provider: 'claude', model: 'claude-fable-5-2', routing: { mode: 'ultra' }, failed: false, tools: new Map() };
+  broker.event(worded, { type: 'assistant', error: 'billing_error', message: { id: 'm1', content: [{ type: 'text', text: said }] } });
+  broker.event(worded, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, errorCode: 'credits_required' } });
+  broker.event(worded, { type: 'result', subtype: 'success', is_error: true, result: said });
+  assert.equal(c.messages.some(m => m.runId === 'credits-worded' && m.role === 'assistant'), false, 'The error text is not saved as a reply.');
+  assert.equal(worded.creditsRequired?.model, 'claude-fable-5-2', 'Routing can still move the turn.');
+  assert.equal(c.messages.filter(m => m.role === 'error').length, before + 1, 'Nothing is shown while another model may take the turn.');
+  const chosen = { id: 'credits-chosen', c, provider: 'claude', model: 'claude-fable-5-2', routing: { mode: 'ultra', selectedBy: 'you' }, failed: false, tools: new Map() };
+  broker.event(chosen, { type: 'assistant', error: 'billing_error', message: { id: 'm2', content: [{ type: 'text', text: said }] } });
+  broker.event(chosen, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, errorCode: 'credits_required' } });
+  broker.event(chosen, { type: 'result', subtype: 'success', is_error: true, result: said });
+  assert.equal(c.messages.filter(m => m.role === 'error').length, before + 2, 'Your own pick shows one notice, not the SDK’s repeats.');
 });
 
 test('fresh Codex CLI reconstruction retains non-Git opt-in and installed process guards', { skip: scriptCLIs }, async t => {

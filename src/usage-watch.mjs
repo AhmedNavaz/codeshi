@@ -75,7 +75,7 @@ export function usualWindowSpend(c, provider, account = null) {
   const readings = (c?.quotaHistory?.[quotaKey(provider, id)] || []).filter(reading => Number.isFinite(Date.parse(reading.observedAt))).sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
   const runs = (c?.runs || []).filter(item => item.provider === provider && runAccount(item) === id && !item.local && item.endedAt && (!item.status || item.status === 'complete'));
   if (!readings.length || !runs.length) return null;
-  const byWindowList = {}, byTierList = { standard: [], deep: [] }, shortList = [], weeklyList = [];
+  const byWindowList = {}, byTierList = { standard: [], deep: [] }, shortList = [], weeklyList = [], byModelList = {};
   const seen = runs.map(item => limitMoves(readings, item, { includeScoped: true }));
   runs.forEach((item, index) => {
     const { after, moves } = seen[index];
@@ -87,15 +87,22 @@ export function usualWindowSpend(c, provider, account = null) {
       if (move.label && move.label !== key) (byWindowList[move.label] ||= []).push(move.points);
       byTierList[tier].push(move.points);
       if (/week|7[- ]?d/i.test(`${move.label || ''} ${move.id || ''}`)) weeklyList.push(move.points);
-      else shortList.push(move.points);
+      else {
+        shortList.push(move.points);
+        // What one run of a model at an effort level takes out of a short limit, so Smart learns each model's real cost
+        // on this account rather than guessing it from the plan (#214).
+        if (item.model) (byModelList[`${item.model}|${item.effort || ''}`] ||= []).push(move.points);
+      }
     }
   });
   const byWindow = Object.fromEntries(Object.entries(byWindowList).filter(([, list]) => list.length).map(([key, list]) => [key, percentile(list, .5)]));
   const byTier = Object.fromEntries(Object.entries(byTierList).filter(([, list]) => list.length).map(([key, list]) => [key, percentile(list, .5)]));
   const short = shortList.length ? percentile(shortList, .5) : null;
   const weekly = weeklyList.length ? percentile(weeklyList, .5) : null;
+  // Two runs at least, so one unusual run doesn't set a model's cost.
+  const byModel = Object.fromEntries(Object.entries(byModelList).filter(([, list]) => list.length >= 2).map(([key, list]) => [key, percentile(list, .5)]));
   if (!Object.keys(byWindow).length && !short && !weekly) return null;
-  return { byWindow, byTier, ...(short !== null ? { short } : {}), ...(weekly !== null ? { weekly } : {}) };
+  return { byWindow, byTier, ...(short !== null ? { short } : {}), ...(weekly !== null ? { weekly } : {}), ...(Object.keys(byModel).length ? { byModel } : {}) };
 }
 
 // One limit filling up over several runs is one thing to say: the first large move, then only when it reaches the near mark

@@ -1306,8 +1306,8 @@ export class Broker extends EventEmitter {
           if (run.errorCategory === 'quota' && this.handoff.atLimit(run)) { run.limitNotice ||= notice; continuing = true; }
           else {
             if (run.limitNotice) this.message(c, 'error', run.limitNotice, provider);
-            // A handoff says itself why the run stopped, so it is not shown as an error.
-            if (!run.handoff) this.message(c, 'error', notice, provider);
+            // A handoff says itself why the run stopped, so it is not shown as an error; nor is the SDK's repeat of a credits stop.
+            if (!run.handoff && !(run.creditsExplained && !run.stopped && !run.budgetStop)) this.message(c, 'error', notice, provider);
           }
         }
         for (const message of c.messages.filter(m => m.runId === runId && m.role === 'assistant')) this.record(c, { type: 'message_update', id: message.id, update: { status: success ? 'complete' : 'incomplete' } });
@@ -1577,7 +1577,7 @@ export class Broker extends EventEmitter {
             run.unofferedModel = null;
             const credits = run.creditsRequired; run.creditsRequired = null;
             // No other model can take the turn: the stop is explained as it would have been.
-            const stop = () => { if (credits) this.agentError(run, credits.notice); return complete(code, signal, run.spawnError); };
+            const stop = () => { if (credits) { this.agentError(run, credits.notice); run.creditsExplained = true; } return complete(code, signal, run.spawnError); };
             (async () => {
               try {
                 const fallback = await this.findRoutingFallback(c, run, { failedProvider: provider, failedModel: missed.model, failedAccount: account, offeredModels: missed.offered, tryOtherAccount: false });
@@ -1593,7 +1593,7 @@ export class Broker extends EventEmitter {
             })();
             return;
           }
-          if (run.creditsRequired) { this.agentError(run, run.creditsRequired.notice); run.creditsRequired = null; }
+          if (run.creditsRequired) { this.agentError(run, run.creditsRequired.notice); run.creditsRequired = null; run.creditsExplained = true; }
           complete(code, signal, run.spawnError);
         });
         const pidStart = processStart(run.child.pid);
@@ -1727,7 +1727,9 @@ export class Broker extends EventEmitter {
             return;
           }
         }
+        if (info.errorCode === 'credits_required' && run.creditsExplained) return;
         this.agentError(run, notice);
+        if (info.errorCode === 'credits_required') run.creditsExplained = true;
       }
     }
     if (event.type === 'assistant' && event.error) { run.failed = true; run.errorCategory = classifyError(event.error + ' ' + JSON.stringify(event.message?.content || [])); }
@@ -1745,7 +1747,9 @@ export class Broker extends EventEmitter {
       const content = event.message?.content || [];
       const text = content.filter(block => block.type === 'text').map(block => block.text).join('\n');
       const id = `${run.id}:${event.message?.id || run.currentClaudeMessage || 'response'}`;
-      if (text) this.message(c, 'assistant', text, provider, id, 'complete');
+      // Claude Code words an API failure (such as "Fable requires usage credits") as an assistant message with `error` set.
+      // It isn't a reply: saved as one, it would stop routing from moving the turn to another model. The result says it once.
+      if (text && !event.error) this.message(c, 'assistant', text, provider, id, 'complete');
       for (const tool of content.filter(block => block.type === 'tool_use')) {
         run.tools.set(tool.id, tool.name);
         if (tool.name === 'Skill' && run.nativeSkills && !event.parent_tool_use_id) (run.skillCalls ||= new Map()).set(tool.id, String(tool.input?.skill || ''));
@@ -1776,7 +1780,8 @@ export class Broker extends EventEmitter {
         if (!run.budgetStop) this.budget.nativeStop(run, { allowed: c.activeRun?.budgetEnforcement?.maxSpendUSD ?? null, agent: 'Claude' });
       } else if (!run.terminalSuccess) {
         run.failed = true; if (run.errorCategory !== 'quota') run.errorCategory = classifyError(event.result || event.errors?.join(' '));
-        this.agentError(run, clip(event.result || event.errors?.join('\n') || event.subtype || 'Claude could not complete this turn.'));
+        // A model needing credits was already explained in Codeshi's words, or waits for routing to try another model.
+        if (!run.creditsRequired && !run.creditsExplained) this.agentError(run, clip(event.result || event.errors?.join('\n') || event.subtype || 'Claude could not complete this turn.'));
       } else if (event.result && !c.messages.some(m => m.runId === run.id && m.role === 'assistant')) {
         this.message(c, 'assistant', event.result, provider, `${run.id}:response`, 'complete');
       }

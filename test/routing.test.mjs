@@ -915,6 +915,59 @@ test('Smart weekly pacing pools all connected subscriptions and accounts, adapts
   assert.equal(lightUserPace.posture, 'generous', String(lightUserPace.ratio));
   assert.equal(heavyUserPace.posture, 'conserve', String(heavyUserPace.ratio));
 
+  // 8b. Cost-aware steps up (#214): weekly surplus steps an account up only while one run of the step-up costs at most a
+  // tenth of its 5-hour limit (and a third of what's left), measured on the account or estimated from its plan, model
+  // tier and effort level. Effort scales differ by agent, so Claude's max and Gemini's high are costed separately.
+  const { planRoom, runCost } = globalThis.relayRouting;
+  assert.equal(planRoom({ provider: 'claude', usage: { plan: 'Pro' } }).size, 'entry');
+  assert.equal(planRoom({ provider: 'claude', usage: { plan: 'Max 5x' } }).size, 'large');
+  assert.equal(planRoom({ provider: 'claude', usage: { plan: 'Max 20x' } }).size, 'xlarge');
+  assert.equal(planRoom({ provider: 'codex', usage: { plan: 'plus' } }).size, 'entry');
+  assert.equal(planRoom({ provider: 'codex', usage: { plan: 'pro' } }).size, 'large', 'ChatGPT Pro is the large plan.');
+  assert.equal(planRoom({ provider: 'gemini', usage: { plan: 'Google AI Pro' } }).size, 'entry');
+  assert.equal(planRoom({ provider: 'gemini', usage: { plan: 'Google AI Ultra' } }).size, 'large');
+  assert.equal(runCost({ provider: 'claude' }, { id: 'opus', tier: 'deep' }, 'max'), null, 'Unknown plan with no measurements has no estimate.');
+  const claudeMax = runCost({ provider: 'claude', usage: { plan: 'Pro' } }, { id: 'opus', tier: 'deep' }, 'max').points;
+  const geminiHigh = runCost({ provider: 'gemini', usage: { plan: 'Google AI Pro' } }, { id: 'gemini-4-argon', tier: 'deep' }, 'high').points;
+  assert(claudeMax > 3 * geminiHigh, 'Gemini on Google AI Pro burns far slower than Claude Pro at the top of its scale.');
+  assert.deepEqual(runCost({ provider: 'claude', usage: { plan: 'Pro' }, usualSpend: { byModel: { 'opus|high': 6 } } }, { id: 'opus', tier: 'deep' }, 'high'), { points: 6, measured: true }, 'A measured cost replaces the estimate.');
+  assert.equal(runCost({ provider: 'claude', usualSpend: { byModel: { 'opus|high': 6 } } }, { id: 'opus', tier: 'deep' }, 'max').points, 12, 'Another effort of a measured model is scaled.');
+
+  const deepTask = { tier: 'deep', effort: 'high', reason: 'a complex redesign' };
+  const standardTask = { tier: 'standard', effort: 'medium', reason: 'a focused change' };
+  const withPlan = (pool, planName, extra = {}) => pool.map(row => ({ ...row, ...extra, usage: { ...row.usage, plan: planName } }));
+  const proAbundant = route({ text: 'Redesign the lock manager', assessment: deepTask, mode: 'smart', candidates: withPlan([abundantPool[0]], 'Pro'), now });
+  assert.equal(proAbundant.pacing.posture, 'abundant', 'Pooled weekly posture is unchanged.');
+  assert.equal(proAbundant.model, 'opus', 'Fable costs too much of Claude Pro’s 5-hour limit.');
+  assert.equal(proAbundant.effort, 'high', 'Max and xhigh on Claude Pro step back to high.');
+  assert.match(proAbundant.reason, /Max effort on Opus 5\.5 would use about 36% of Claude’s 5-hour limit \(estimated for the Pro plan\), so high effort/);
+  assert.equal(route({ text: 'Redesign the sync engine', assessment: deepTask, mode: 'smart', candidates: withPlan(generousPool, 'Pro'), now }).effort, 'high');
+  const proStandard = route({ text: 'Add validation middleware', assessment: standardTask, mode: 'smart', candidates: withPlan([abundantPool[0]], 'Pro'), now });
+  assert.equal(proStandard.model, 'sonnet', 'Opus for standard work costs too much on Claude Pro.');
+  assert.equal(proStandard.effort, 'high', 'Sonnet at high is cheap enough to keep.');
+  assert.match(proStandard.reason, /A deep model would use about 14% of Claude’s 5-hour limit/);
+  const maxAbundant = route({ text: 'Redesign the lock manager', assessment: deepTask, mode: 'smart', candidates: withPlan([abundantPool[0]], 'Max 20x'), now });
+  assert.equal(maxAbundant.model, 'claude-fable-5-2');
+  assert.equal(maxAbundant.effort, 'max');
+  // Codex Plus: Astra is held back, but Sol may still go above high.
+  const plusAbundant = route({ text: 'Redesign the lock manager', assessment: deepTask, mode: 'smart', candidates: withPlan([abundantPool[1]], 'plus'), now });
+  assert.equal(plusAbundant.model, 'gpt-6.1-sol');
+  assert.match(plusAbundant.reason, /GPT-6-Astra would use about 13% of Codex’s 5-hour limit/);
+  // Gemini on Google AI Pro: its top level is high and cheap there, so nothing is held back.
+  const geminiAbundant = route({ text: 'Redesign the lock manager', assessment: deepTask, mode: 'smart', candidates: [{ provider: 'gemini', eligible: true, billingSource: 'subscription', models: catalogs.gemini, usage: { ...makeUsage({ weekly: 10, weeklyHours: 36 }), plan: 'Google AI Pro' } }], now });
+  assert.equal(geminiAbundant.model, 'gemini-4-argon');
+  assert.equal(geminiAbundant.effort, 'high');
+  assert.doesNotMatch(geminiAbundant.reason, /5-hour limit/);
+  // Measured costs on this account decide, whatever the plan is called.
+  const measured = route({ text: 'Redesign the lock manager', assessment: deepTask, mode: 'smart', candidates: [{ ...abundantPool[0], usualSpend: { byModel: { 'claude-fable-5-2|max': 30, 'fable|max': 30, 'opus|max': 22 } } }], now });
+  assert.equal(measured.model, 'opus');
+  assert.equal(measured.effort, 'high');
+  assert.match(measured.reason, /measured on this account/);
+  // Each account's own 5-hour window must hold about three runs before it is stepped up, even with weekly surplus.
+  const hotShort = route({ text: 'Redesign the sync engine', assessment: deepTask, mode: 'smart', candidates: [{ ...generousPool[0], usualSpend: { short: 12 }, usage: makeUsage({ weekly: 35, weeklyHours: 84, short: 66 }) }], now });
+  assert.equal(hotShort.effort, 'high');
+  assert.match(hotShort.reason, /5-hour limit has 34% left, so not stepping up/);
+
   // 9. replay forwards habits and adapts Smart as weekly quota drains across steps.
   const report = replay([
     { text: 'Add validation middleware', assessment: { tier: 'standard', effort: 'medium', reason: 'a focused change' }, spend: { weekly: 72, short: 10 } },

@@ -102,6 +102,9 @@ test('usualWindowSpend summarizes recorded per-run window moves for standard and
   const spend = usualWindowSpend(c, 'codex');
   assert.equal(spend.short, 15);
   assert.equal(spend.byWindow.primary, 15);
+  assert.equal(spend.byModel, undefined, 'Runs without a model name give no per-model cost.');
+  for (const run of c.runs) Object.assign(run, { model: 'opus', effort: 'max' });
+  assert.deepEqual(usualWindowSpend(c, 'codex').byModel, { 'opus|max': 15 }, 'Each model and effort level keeps its own measured cost.');
 });
 
 test('a run shorter than a minute keeps its before and after readings apart', () => {

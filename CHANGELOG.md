@@ -2,6 +2,22 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-06
+
+### Added
+- **Workspace Deck** ([#203](https://github.com/AhmedNavaz/codeshi/issues/203)). See two to four workspaces side by side, follow their runs, answer approvals and questions, and send or queue messages in each. **Needs you first** highlights and brings forward workspaces needing attention; **Expand** opens a full workspace and **Pop out** opens its own desktop window.
+- **Public help requests** ([#158](https://github.com/AhmedNavaz/codeshi/issues/158)). From **Ask a friend**, review and post a context-only request as a public GitHub gist, optionally linked from an issue in a public repository. Collect solutions on demand and review their patches before applying them; anyone can open a request link and return a solution. Posting uses your own signed-in GitHub CLI account.
+- **Export a Plan as an image or PDF** ([#97](https://github.com/AhmedNavaz/codeshi/issues/97)). Save the canvas as a PNG or a PDF with the Plan's details, alongside the existing Markdown export. Cards closed to agents stay out unless you explicitly include them.
+- **See what Auto routing chose.** The Agents panel shows the recent routed runs, their agents, models, effort and recorded reasons, along with a breakdown by agent.
+
+### Changed
+- **Smart routing considers the cost of a run on each account** ([#214](https://github.com/AhmedNavaz/codeshi/issues/214)). When weekly allowance has room, Smart checks shorter limits and estimates model and effort cost before stepping up. Estimates use the plan and model when available, and measured usage from earlier runs on that account when there is enough history. The routing reason explains when a cost or short limit holds a step-up back.
+- **More resilient task assessment.** Auto can read common variations in an assessor's response and try another permitted assessor when the first cannot be used. Proceeding near a limit retains the assessment for the same request.
+
+### Fixed
+- **Claude model credit errors and fallback.** A model's credit error no longer appears as an assistant reply that prevents routing from trying another model, and repeated copies of the same credit notice are suppressed.
+- **Google quota window order.** Five-hour usage appears before other windows within each model group.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

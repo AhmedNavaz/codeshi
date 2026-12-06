@@ -2572,7 +2572,21 @@
       state.effort = conversation.effort ?? conversation.efforts?.[state.provider]?.[state.model || "default"] ?? null;
     }
     if (conversation.status === "running" && state.status && !state.taskId) state.status.runningConversationId = conversation.id;
+    releaseSendHold();
     if (previousStatus === "running" && conversation.status !== "running") announce(conversation.status === "complete" ? `${label(conversation.provider)} finished its response.` : "The assistant stopped. You can continue this conversation.");
+  }
+  // Auto's assessment (#12) can take half a minute before Send hears back. Once the conversation shows it under way, it is
+  // a run like any other: Queue and workspace switching work again, and Send finishes in the background.
+  function releaseSendHold() {
+    const hold = state.sendHold;
+    if (!hold || hold.released || !["send", "continue"].includes(state.pending) || state.projectId !== hold.projectId || state.conversation?.id !== hold.conversationId || state.conversation?.activeRun?.purpose !== "routing") return;
+    hold.released = true; state.pending = null;
+  }
+  // A message refused after you moved to another workspace goes back to its own conversation's saved draft.
+  // Saved drafts are kept per workspace (storageKey), so this names the sending workspace rather than the one on screen.
+  function returnDraftTo(projectId, conversationId, draft) {
+    const key = `ai-relay:project:${projectId}:draft:${conversationId}`;
+    try { const typed = localStorage.getItem(key) || ""; localStorage.setItem(key, typed.trim() ? `${draft}\n${typed}` : draft); } catch { /* The app also works without browser storage. */ }
   }
   async function ensureCanonicalConversation() {
     if (!state.projectId || !state.ready) throw new Error('Choose an available workspace first.');
@@ -2745,7 +2759,11 @@
       const sent = window.relayFiles?.take?.(projectId, attachments) || [];
       state.sending = { projectId, conversationId: state.taskDraft ? null : state.conversation?.id || null, after: state.conversation?.messages?.at(-1)?.id || null, message: { role: "user", text, createdAt: new Date().toISOString(), ...(sent.length ? { attachments: sent } : {}) } };
     }
-    let accepting = false;
+    let accepting = false, hold = null;
+    const mine = state.sending;
+    const clearSending = () => { if (mine && state.sending === mine) state.sending = null; };
+    // After the hold is released you may have moved on: Send then finishes for its own workspace, not the one on screen.
+    const away = () => Boolean(hold?.released) && (state.projectId !== hold.projectId || state.conversation?.id !== hold.conversationId);
     render(taken);
     hideNotice();
     try {
@@ -2774,15 +2792,18 @@
           state.retrySubmission.localContext = catalog.context;
         }
         await post('/api/local-models/start', { model:localChoice.model, digest:localChoice.digest, task:continuing ? 'Continue the unfinished task from the saved conversation. Inspect current files first.' : text, ...(continuing ? { continuing:true } : {}), attachments, requestId, context:state.retrySubmission.localContext }, projectId);
-      } else accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
-      state.retrySubmission = null;
+      } else {
+        hold = state.sendHold = { projectId, conversationId: id, released: false };
+        accepted = await post(endpoint(id, continuing ? "continue" : "messages"), continuing ? { provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, billingConfirmed:window.relayBillingConfirmed === true } : { executionRevision: state.conversation?.execution?.defaults?.revision ?? 0, text, attachments, provider, ...(chosenAccount ? { account: chosenAccount } : {}), mode, approvalPolicy, requestId, model:model || undefined, effort:effort || null, routing, ...(automaticReview ? { automaticReview } : {}), ...(orchestrate ? { orchestrate: true } : {}), ...(orchestrate && asking?.replaces ? { replaces: asking.replaces } : {}), billingConfirmed:window.relayBillingConfirmed === true }, projectId);
+      }
+      if (!away()) state.retrySubmission = null;
       // Flow found separate parts (#107 stage 2): nothing started. The suggestion shows above the message box, holding the
       // message, or the parts are already running as tasks when you chose splitting without asking.
       if (accepted?.split) {
         window.relayFiles?.accepted(projectId, attachments);
         accepting = true;
-        if (taken) draftAccepted();
-        state.sending = null;
+        if (taken && !away()) draftAccepted();
+        clearSending();
         await refresh();
         render(true);
         const parts = state.conversation?.splitHistory?.findLast?.(item => item.id === accepted.split.id)?.cards?.length || state.conversation?.splitProposal?.parts?.length || 0;
@@ -2794,8 +2815,8 @@
         window.relayFiles?.accepted(projectId, attachments);
         asking?.sent();
         accepting = true;
-        if (taken) draftAccepted();
-        state.sending = null;
+        if (taken && !away()) draftAccepted();
+        clearSending();
         await refresh();
         render(true);
         announce("Every task slot is taken, so your message is next in the queue. It starts when a task finishes.");
@@ -2805,6 +2826,7 @@
       if (!continuing && !again) window.relayFiles?.accepted(projectId, attachments);
       asking?.sent();
       accepting = true;
+      if (away()) { announce(`${label(accepted?.provider || provider)} is working in ${state.projects.find(project => project.id === projectId)?.name || "the other workspace"}.`); return true; }
       if (taken) draftAccepted();
       state.conversation.status = "running";
       if (!localChoice) state.conversation.provider = accepted?.provider || provider;
@@ -2816,7 +2838,14 @@
       render(true);
       return true;
     } catch (error) {
-      if (taken && !accepting) { state.sending = null; returnDraft(originalDraft); window.relayFiles?.giveBack?.(projectId); }
+      if (away()) {
+        // Retrying from here would send in the workspace on screen, so the notice only says what happened and where.
+        if (taken && !accepting) { clearSending(); returnDraftTo(hold.projectId, hold.conversationId, originalDraft); window.relayFiles?.giveBack?.(projectId); }
+        const name = state.projects.find(project => project.id === projectId)?.name || "another workspace";
+        showNotice(taken && !accepting ? `Your message in ${name} wasn’t sent: ${error.message} It’s back in that workspace’s message box.` : `${name}: ${error.message}`);
+        return;
+      }
+      if (taken && !accepting) { clearSending(); returnDraft(originalDraft); window.relayFiles?.giveBack?.(projectId); }
       // A task limit can be raised for this task, by the person, right here.
       const budget = error.details?.budget;
       if (budget?.canExtend && window.relayLimits) {
@@ -2843,7 +2872,14 @@
       else if (error.details?.folderChoice && !continuing && !orchestrate && !state.taskId && !state.taskDraft) askFolder({ text, attachments, provider, model, effort, mode, approvalPolicy, requestId, originalDraft });
       else showNotice(error.message, () => run(continuing, again));
       await refresh();
-    } finally { state.pending = null; state.sending = null; render(); ui.input.focus(); }
+    } finally {
+      // A released hold no longer owns state.pending: a Queue or Stop since then may.
+      if (!hold?.released) state.pending = null;
+      clearSending();
+      if (state.sendHold === hold) state.sendHold = null;
+      render();
+      if (!hold?.released) ui.input.focus();
+    }
   }
 
   async function stop() {
@@ -3119,8 +3155,8 @@
       try { update = JSON.parse(event.data); } catch { return; }
       if (update.projectId === state.projectId) scheduleRefresh();
       else scheduleProjectsRefresh();
-      // Companion lanes (#203) follow the workspaces pinned beside this one.
-      if (update.projectId && update.projectId !== state.projectId) window.dispatchEvent(new CustomEvent("relay-project-update", { detail: { projectId: update.projectId } }));
+      // Companion lanes and Workspace Deck (#203) follow every workspace shown as a card.
+      if (update.projectId) window.dispatchEvent(new CustomEvent("relay-project-update", { detail: { projectId: update.projectId } }));
     });
     state.events.addEventListener("projects", scheduleProjectsRefresh);
     state.events.addEventListener("watch", () => window.dispatchEvent(new CustomEvent("relay-watch")));
@@ -3144,22 +3180,24 @@
 
   // The search bar at the top (⌘K) finds workspaces, files in every workspace and actions; ">" first shows actions
   // only. It never filters the sidebar. Enter runs the highlighted result, the first match at first, and Escape clears it.
-  // Plan view sets the terminal, Run and the CLI tab aside until Normal.
-  const workbenchAway = () => window.relayFlow?.view?.() === "plan";
+  // Plan and Workspace Deck views set the terminal, Run and the CLI tab aside until Normal.
+  const workbenchAway = () => ["plan", "deck"].includes(window.relayFlow?.view?.());
   const commandActions = [
     { label: "Review changes…", id: "open-review" }, { label: "Ask a friend…", id: "ask-friend" },
     { label: "Share live with a teammate…", id: "share-live" }, { label: "Watch a teammate’s conversation…", id: "watch-teammate" },
     { label: "Previous chats…", id: "open-import" }, { label: "Export conversation…", id: "open-export" }, { label: 'Compact context', id: 'compact-context' },
+    { label: "Workspace Deck: steer 2–4 workspaces side by side", noDeck: true, deckCapable: true, run: () => window.relayFlow?.deck() },
+    { label: "Exit Deck: return to your workspace", deckOnly: true, run: () => window.relayFlow?.leave() },
     { label: "Plan: plan, run and review this workspace’s cards", noPlan: true, run: () => window.relayFlow?.plan() },
     { label: "Exit Plan: return to chat and panels", planOnly: true, run: () => window.relayFlow?.leave() },
     { label: "Auto: Codeshi chooses the agent and model for each message", run: () => window.relayModelPicker?.open() },
-    { label: "Lounge: games and a break while agents work", noPlan: true, run: () => window.relayFlowLounge?.toggle() },
+    { label: "Lounge: games and a break while agents work", noPlan: true, noDeck: true, run: () => window.relayFlowLounge?.toggle() },
     { label: "Agents: plan usage and handoff", run: () => window.relayAgents?.open() },
     { label: "Brief: memory and skills every agent gets", run: () => window.relayBrief?.open() },
     { label: "Task limits…", run: () => window.relayLimits?.open?.() },
     { label: "Export task usage without prompts", run: () => window.relayLimits?.exportUsage?.() },
     { label: "Smart results", experimental: "smartResults", run: () => window.relaySmartResults?.open?.() },
-    { label: "New task beside this one", experimental: "tasks", noPlan: true, run: () => window.relayTaskThreads?.open() },
+    { label: "New task beside this one", experimental: "tasks", noPlan: true, noDeck: true, run: () => window.relayTaskThreads?.open() },
     { label: "Timeline: review and restore checkpoints", run: () => window.relayTimeline?.open() },
     { label: "Files: browse workspace files", workbench: true, run: () => window.relayFiles?.open?.({ focus: true }) },
     { label: "Git activity", run: () => { if (window.relayGit?.open) window.relayGit.open(); else if ($("git-panel").hidden) $("open-git").click(); } },
@@ -3193,14 +3231,16 @@
     }, 120);
   }
   async function openFound(file) {
+    if (window.relayFlow?.isDeck?.()) window.relayFlow.leave();
     if (file.projectId !== state.projectId) await selectProject(file.projectId);
     if (state.projectId === file.projectId) window.relayFiles?.openAt(file.folderId, file.path);
   }
   function commandResults() {
-    const { actionsOnly, text } = commandQuery();
-    const workspaces = actionsOnly ? [] : state.projects.filter(project => project.name.toLowerCase().includes(text)).slice(0, 6).map(project => ({ group: "Workspaces", label: project.name, detail: project.id === state.projectId ? "Open" : "", run: () => { selectProject(project.id); ui.input.focus(); } }));
+    const { actionsOnly, text } = commandQuery(), inDeck = Boolean(window.relayFlow?.isDeck?.());
+    const canDeck = state.projects.filter(project => project.available !== false).length >= 2;
+    const workspaces = actionsOnly ? [] : state.projects.filter(project => project.name.toLowerCase().includes(text)).slice(0, 6).map(project => ({ group: "Workspaces", label: project.name, detail: inDeck ? (window.relayDeck?.ids?.().includes(project.id) ? "In Deck" : "") : project.id === state.projectId ? "Open" : "", run: async () => { if (window.relayFlow?.isDeck?.()) await window.relayDeck?.expand?.(project.id); else await selectProject(project.id); ui.input.focus(); } }));
     const files = actionsOnly || commandFiles.query !== text ? [] : commandFiles.files.slice(0, 10).map(file => ({ group: "Files", label: file.path.split("/").pop(), detail: [state.projects.length > 1 ? file.projectName : "", file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : file.folderName].filter(Boolean).join(" · "), run: () => openFound(file) }));
-    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.noPlan || !window.relayFlow?.isPlan?.()).filter(action => !action.planOnly || window.relayFlow?.isPlan?.()).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
+    const actions = commandActions.filter(action => !action.workbench || !workbenchAway()).filter(action => !action.noPlan || !window.relayFlow?.isPlan?.()).filter(action => !action.planOnly || window.relayFlow?.isPlan?.()).filter(action => !action.noDeck || !inDeck).filter(action => !action.deckOnly || inDeck).filter(action => !action.deckCapable || canDeck).filter(action => !action.experimental || window.relayExperimental?.enabled(action.experimental) !== false).filter(action => !text || action.label.toLowerCase().includes(text)).filter(action => !action.id || ($(action.id) && !$(action.id).disabled && (action.id !== 'compact-context' || !$(action.id).hidden)))
       .map(action => ({ group: "Actions", label: action.label, detail: "", run: action.run || (() => $(action.id).click()) }));
     // Companion lanes (#203): another workspace pinned beside this one, or unpinned. Listed once something is typed.
     const lanes = window.relayLanes, laneActions = !lanes || !text ? [] : state.projects.filter(project => project.id !== state.projectId && (lanes.has(project.id) || lanes.canPin(project.id)))
@@ -3348,7 +3388,7 @@
     "focus-message": () => { if (!ui.input.disabled) ui.input.focus(); return true; },
     git: () => { $("open-git").click(); return true; },
     stop: () => { if (!isRunning()) return false; stop(); return true; },
-    workspace: number => { const project = filteredProjects()[number - 1]; if (!project) return false; selectProject(project.id); return true; },
+    workspace: number => { const project = filteredProjects()[number - 1]; if (!project) return false; if (window.relayFlow?.isDeck?.()) window.relayDeck?.expand?.(project.id); else selectProject(project.id); return true; },
     settings: press("relay-settings"), "setup-guide": press("open-setup-guide"), "new-workspace": press("create-workspace"), review: press("open-review"),
     // Settings may already be open on another tab; any other dialog waits.
     "alert-settings": () => { if ([...document.querySelectorAll("dialog")].some(dialog => dialog.open && dialog.id !== "settings") || !window.relaySettings) return false; window.relaySettings.open("alerts"); return true; },
@@ -3366,10 +3406,13 @@
     agent: provider => ["codex", "claude", "gemini"].includes(provider) && press("select-" + provider)(),
     continue: () => !ui.continuation.hidden && press("continue-button")(),
     'compact-context': press('compact-context'),
+    deck: () => !covered() && Boolean(window.relayFlow?.toggleDeck?.()),
     "open-approval": async target => {
       if (!target || typeof target.projectId !== "string" || !state.projects.some(project => project.id === target.projectId)) return false;
-      // A workspace chat's request in a companion lane (#203) is answered there, without leaving this workspace.
+      // A workspace chat's request in Workspace Deck or a companion lane (#203) is answered right in its card.
+      if (!target.taskId && window.relayDeck?.reveal?.(target.projectId, target.approvalId)) return true;
       if (target.projectId !== state.projectId && !target.taskId && window.relayLanes?.reveal?.(target.projectId, target.approvalId)) return true;
+      if (window.relayFlow?.isDeck?.()) window.relayFlow.leave();
       if (target.projectId !== state.projectId) await selectProject(target.projectId); else await refresh();
       // A task's approval, such as a scheduled run's (#132), is answered in that task.
       if (typeof target.taskId === "string" && window.relayTaskThreads) { await window.relayTaskThreads.select(target.taskId); await new Promise(resolve => requestAnimationFrame(resolve)); }
@@ -3377,7 +3420,7 @@
       if (card) { card.scrollIntoView?.({ behavior: "smooth", block: "center" }); card.focus?.(); card.classList.add("approval-highlight"); setTimeout(() => card.classList.remove("approval-highlight"), 2000); }
       return true;
     },
-    "open-workspace": id => { if (typeof id !== "string" || !state.projects.some(project => project.id === id)) return false; if (id !== state.projectId && !window.relayLanes?.reveal?.(id)) selectProject(id); return true; },
+    "open-workspace": id => { if (typeof id !== "string" || !state.projects.some(project => project.id === id)) return false; if (window.relayDeck?.reveal?.(id)) return true; if (window.relayFlow?.isDeck?.()) window.relayFlow.leave(); if (id !== state.projectId && !window.relayLanes?.reveal?.(id)) selectProject(id); return true; },
     appearance: value => { if (!["system", "light", "dark", "graphite"].includes(value)) return false; window.relayTheme?.choose(value); return true; },
     "workspace-settings": () => { if (covered() || !state.projectId) return false; openWorkspaceOptions(state.projectId); return true; },
     "toggle-sidebar": () => !covered() && Boolean(window.relayLayout?.toggleSidebar()),
@@ -3391,6 +3434,7 @@
     if (key === "k" && !event.shiftKey) run("filter-workspaces");
     else if (key === "l" && !event.shiftKey) run("focus-message");
     else if (key === "g" && event.shiftKey) run("git");
+    else if (key === "d" && event.shiftKey) run("deck");
     else if (key === "b" && !event.shiftKey) run("toggle-sidebar");
     else if (key === ".") run("stop");
     else if (/^[1-9]$/.test(event.key) && !event.shiftKey) run("workspace", Number(event.key));

@@ -27,21 +27,139 @@
     finally { busy = false; render(); }
   }
 
-  // The answers to "who answers each message", as radio rows with a line on what each does.
+  const currentMode = () => { const current = routing(); return window.relayRouting?.normalizeMode?.(current?.mode) || current?.mode || null; };
+  // The modes as one segmented switch, the same choice as Auto in the model picker; the chosen mode's line shows under it.
   function renderOptions(host) {
-    const current = routing(), currentMode = window.relayRouting?.normalizeMode?.(current?.mode) || current?.mode || null, locked = busy || !api.getState().projectId || api.isRunning();
+    const current = routing(), mode = currentMode(), locked = busy || !api.getState().projectId || api.isRunning();
     host.replaceChildren(...options.map(option => {
-      const selected = currentMode === option.mode, row = node('button', 'routing-option');
+      const selected = mode === option.mode, row = node('button', 'routing-option');
       row.type = 'button'; row.disabled = locked;
       row.setAttribute('role', 'radio'); row.setAttribute('aria-checked', String(selected));
       row.setAttribute('aria-label', option.name); row.setAttribute('aria-description', option.hint);
+      row.title = locked && api.isRunning() ? `${option.name}: changes when the current run finishes` : `${option.name}: ${option.hint}`;
       row.dataset.mode = option.mode || 'off';
-      const text = node('span', 'routing-option-text');
-      text.append(node('strong', '', option.name), node('small', '', option.hint));
-      row.append(node('span', 'routing-option-mark'), text);
+      if (option.mode) { const icon = node('i', `agent-icon auto ${option.mode}`); icon.setAttribute('aria-hidden', 'true'); row.append(icon); }
+      row.append(node('strong', '', option.name));
       row.addEventListener('click', () => { if (!selected) choose(option.mode ? { mode: option.mode, allowApi: current?.allowApi === true, check: current?.check === true } : { mode: null }); });
       return row;
     }));
+    $('routing-mode-hint').textContent = (options.find(option => option.mode === mode) || options[0]).hint;
+  }
+
+  // What routing did (#107): its rules at a glance, where the chat's routed messages went, and the latest picks with the
+  // reason recorded when each was chosen. Read from the saved runs, with no model call; a reason is shown as recorded.
+  const agentNames = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini' };
+  const tierWords = { light: 'Small task', standard: 'Medium task', deep: 'Complex task' };
+  const PICKS_COUNTED = 20, PICKS_SHOWN = 4;
+  const isLocal = run => run?.connection === 'local' || run?.local === true;
+  const agentKey = run => isLocal(run) ? 'local' : run?.provider || 'unknown';
+  const agentLabel = key => key === 'local' ? 'Local model' : agentNames[key] || 'Agent';
+  const modelLabel = run => run?.model ? (window.relayModelPicker?.modelName?.(run.provider, run.model) || run.model) : '';
+  function ago(at) {
+    const seconds = Math.round((Date.now() - Date.parse(at || '')) / 1000);
+    if (!Number.isFinite(seconds)) return '';
+    if (seconds < 60) return 'just now';
+    const minutes = Math.floor(seconds / 60); if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.floor(minutes / 60); return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+  }
+  function picks() {
+    const c = api.getState().conversation; if (!c) return [];
+    const list = (c.runs || []).filter(run => run?.routing && !run.purpose && !['assessment', 'review'].includes(run.relation));
+    const active = api.isRunning() && c.activeRun?.routing && !c.activeRun.purpose ? c.activeRun : null;
+    if (active && !list.some(run => run.id === active.id)) list.push(active);
+    return list.slice(-PICKS_COUNTED).reverse().map(run => ({ run, live: Boolean(active && run.id === active.id && !run.endedAt) }));
+  }
+  // How the run ended; a plain finish says nothing, so only what's worth noticing shows.
+  function outcome(run, live) {
+    if (live) return { word: 'Working', tone: 'live' };
+    if (run.errorCategory === 'quota') return { word: 'Hit a limit', tone: 'bad' };
+    if (run.status === 'interrupted') return { word: 'Stopped', tone: 'muted' };
+    if (['failed', 'incomplete'].includes(run.status)) return { word: 'Didn’t finish', tone: 'bad' };
+    if (run.check?.status === 'passed') return { word: 'Tests passed', tone: 'good' };
+    if (run.check?.status === 'failed') return { word: 'Tests failed', tone: 'bad' };
+    return { word: '', tone: 'done' };
+  }
+  // The recorded reason without its opening size, which the pick already shows: "A complex task (refactoring) · …"
+  // reads "refactoring · …".
+  function reasonText(run) {
+    const parts = String(run.routing?.reason || '').split(' · ').map(part => part.trim()).filter(Boolean);
+    // A retry's own reason repeats what "Retry, one step up" already says.
+    if (run.retryOf && /^the tests failed\b/i.test(parts[0] || '')) parts.shift();
+    else if (parts.length && run.routing?.tier) {
+      const sized = parts[0].match(/^an? (?:small|medium|complex|large|quick|focused)\b[^(]*?task\s*\((.+)\)$/i);
+      if (sized) parts[0] = sized[1];
+    }
+    return parts.join(' · ');
+  }
+  // Why this run, in a few words beside the reason: a retry, a takeover or the size routing gave the task.
+  function kind(run) {
+    const from = run.fallback?.from || run.routing?.fallbackFrom;
+    if (run.retryOf) return 'Retry, one step up';
+    if (from && from !== run.provider) return `Took over from ${agentLabel(from)}`;
+    return tierWords[run.routing?.tier] || 'Routed';
+  }
+  function pickRow({ run, live }) {
+    const item = node('li', 'routing-pick'), key = agentKey(run), ended = outcome(run, live), model = modelLabel(run);
+    item.dataset.agent = key; item.dataset.tone = ended.tone;
+    const head = node('div', 'routing-pick-head'), icon = node('i', `agent-icon ${key === 'local' ? 'local' : key}`), who = node('span', 'routing-pick-who');
+    icon.setAttribute('aria-hidden', 'true');
+    who.append(node('strong', '', agentLabel(key)));
+    if (model) who.append(node('span', 'routing-pick-model', model));
+    if (run.effort) who.append(node('span', 'routing-pick-effort', run.effort));
+    const state = node('span', 'routing-pick-state');
+    if (live) { const dot = node('span', 'routing-pulse'); dot.setAttribute('aria-hidden', 'true'); state.append(dot, node('span', '', ended.word)); }
+    else state.append(node('span', '', ago(run.endedAt || run.startedAt)));
+    head.append(icon, who, state);
+    const why = node('p', 'routing-pick-why'), reason = reasonText(run), full = String(run.routing?.reason || '').trim();
+    if (ended.word && !live) why.append(node('span', 'routing-pick-outcome', ended.word));
+    why.append(node('span', 'routing-pick-kind', kind(run)));
+    if (reason) why.append(node('span', 'routing-pick-reason', reason));
+    if (full) why.title = full;
+    item.append(head, why);
+    item.setAttribute('aria-label', [agentLabel(key), model, run.effort ? `${run.effort} effort` : '', kind(run), reason, ended.word].filter(Boolean).join(', '));
+    return item;
+  }
+  // Where the counted picks went, as one bar split by agent with a legend.
+  function mixBar(list) {
+    const counts = new Map();
+    for (const { run } of list) { const key = agentKey(run); counts.set(key, (counts.get(key) || 0) + 1); }
+    const order = [...counts.entries()].sort((a, b) => b[1] - a[1]), total = list.length;
+    const wrap = node('div', 'routing-mix'), bar = node('div', 'routing-mix-bar'), legend = node('div', 'routing-mix-legend');
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', `Last ${total} routed message${total === 1 ? '' : 's'}: ${order.map(([key, count]) => `${agentLabel(key)} ${count}`).join(', ')}`);
+    for (const [key, count] of order) {
+      const part = node('span', 'routing-mix-part'); part.dataset.agent = key; part.style.flexGrow = String(count); bar.append(part);
+      const entry = node('span', 'routing-mix-entry'), swatch = node('i', 'routing-mix-swatch'); swatch.dataset.agent = key; swatch.setAttribute('aria-hidden', 'true');
+      entry.append(swatch, node('span', '', agentLabel(key)), node('b', '', String(count))); legend.append(entry);
+    }
+    wrap.append(bar, legend);
+    return wrap;
+  }
+  let statusSignature = '';
+  function renderStatus(host) {
+    const current = routing(), mode = currentMode(), c = api.getState().conversation, list = picks();
+    const assessing = api.isRunning() && c?.activeRun?.purpose === 'routing' ? c.activeRun : null;
+    const threshold = mode ? window.relayRouting?.handoffThresholds?.[mode] ?? null : null;
+    const rules = mode ? [threshold ? `Hands off at ${threshold}%` : '', current?.allowApi ? 'API billing allowed' : 'Subscriptions only', current?.check ? 'Checks with tests' : ''].filter(Boolean) : [];
+    const signature = JSON.stringify([mode, rules, assessing ? [assessing.provider, assessing.phase] : null, list.map(({ run, live }) => [run.id, run.provider, run.model, run.effort, run.status, run.check?.status, run.routing?.tier, run.routing?.reason, run.endedAt, live, ago(run.endedAt || run.startedAt)])]);
+    if (signature === statusSignature && host.childElementCount) return;
+    statusSignature = signature;
+    host.hidden = !mode && !list.length;
+    if (host.hidden) { host.replaceChildren(); return; }
+    const parts = [];
+    if (rules.length) { const chips = node('ul', 'routing-rules'); chips.setAttribute('aria-label', 'Routing rules'); for (const rule of rules) chips.append(node('li', 'routing-rule', rule)); parts.push(chips); }
+    if (assessing) {
+      const now = node('div', 'routing-now'), dot = node('span', 'routing-pulse'); dot.setAttribute('aria-hidden', 'true');
+      now.append(dot, node('strong', '', 'Choosing an agent'), node('span', '', `${agentLabel(agentKey(assessing))} is ${assessing.phase === 'probing' ? 'checking usage' : 'rating the task'}`));
+      parts.push(now);
+    }
+    if (list.length) {
+      const head = node('div', 'routing-status-head');
+      head.append(node('span', 'routing-status-title', 'Recent picks'), node('span', 'routing-status-count', `last ${list.length} in this chat`));
+      const rows = node('ol', 'routing-picks'); rows.append(...list.slice(0, PICKS_SHOWN).map(pickRow));
+      parts.push(head, mixBar(list), rows);
+    } else if (!assessing) parts.push(node('p', 'routing-empty', 'No routed messages in this chat yet. Each pick shows here with the agent, model and reason.'));
+    host.replaceChildren(...parts);
   }
 
   // Check with tests (#12) uses the command marked for it in Run, so the panel says which one, or that none is marked.
@@ -79,6 +197,7 @@
     $('agents-handoff').hidden = Boolean(current);
     if (panel.hidden) return;
     renderOptions($('routing-options'));
+    renderStatus($('routing-status'));
     $('routing-api-row').hidden = !current;
     $('routing-allow-api').checked = current?.allowApi === true;
     $('routing-allow-api').disabled = busy || api.isRunning();
@@ -98,7 +217,7 @@
 
   const remember = value => { try { localStorage.setItem(PANEL_KEY, value); } catch { /* The panel choice is a convenience. */ } };
   const preferred = () => { try { const value = localStorage.getItem(PANEL_KEY) || 'agents'; return value === 'tasks' ? 'agents' : value; } catch { return 'agents'; } };
-  const flowing = () => window.relayFlow?.view?.() === 'plan' || Boolean($('app-shell')?.classList.contains('plan'));
+  const flowing = () => ['plan', 'deck'].includes(window.relayFlow?.view?.()) || Boolean($('app-shell')?.classList.contains('plan') || $('app-shell')?.classList.contains('deck'));
   // Plan usage lists Ollama when it has models downloaded (#99). This only reads what's installed: nothing is downloaded and
   // no model runs. With no Ollama there's simply no row.
   let localRequest = 0;

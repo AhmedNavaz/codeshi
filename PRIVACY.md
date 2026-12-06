@@ -20,6 +20,11 @@ providers, or when you send them to your phone through remote access, which encr
 - **Update checks.** The app asks GitHub whether a new version is out. GitHub sees your IP address, as with any visit,
   under [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 - **Sharing is opt-in.** If you set up a sharing service yourself, what you choose to share goes to that service.
+- **Public help requests are opt-in.** **Post publicly** in Ask a friend sends the request you approve to GitHub with
+  your own `gh` login, as a public gist and, if you choose, an issue. Anyone can read them, and copies can outlast
+  taking them down. Codeshi reads the comments on them only when you choose **Check for solutions**, and runs no
+  server for any of it. GitHub's handling is under
+  [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Remote access and the Codeshi app for iPhone
 

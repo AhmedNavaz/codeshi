@@ -9,7 +9,7 @@ const clip = (value, limit) => {
   const text = String(value || '');
   return text.length > limit ? `${text.slice(0, limit)}\n[Excerpt truncated]` : text;
 };
-export async function command(bin, args, { cwd, signal, timeout = 4000, maxBuffer = 512 * 1024 }) {
+export async function command(bin, args, { cwd, signal, timeout = 4000, maxBuffer = 512 * 1024, input }) {
   // Resolve gh from absolute PATH entries; Windows otherwise also searches the project directory.
   if (bin === 'gh') {
     const env = commandEnvironment(), search = (env.PATH || env.Path || '').split(path.delimiter);
@@ -26,7 +26,10 @@ export async function command(bin, args, { cwd, signal, timeout = 4000, maxBuffe
     const child = execFile(bin, args, { cwd, signal, timeout, maxBuffer, shell: false,
       env: { ...commandEnvironment(), GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' } },
     (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin?.end();
+    // A request body goes in on stdin (gh api --input -), not on the command line, which Windows limits to 32K
+    // characters. A process that exits before reading all of it closes the pipe; its exit reports the failure.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
   });
 }
 

@@ -36,7 +36,15 @@ test('assessment sees a bounded task brief and quoted conversation, without hist
   const prompt = assessmentPrompt(c, { text: 'Do it', attachments: [] }, { workspaceFolders: [{ id: 'folder', name: 'api' }], attachments: { select: () => [] } });
   assert.match(prompt, /Repair a concurrent worker queue/); assert.match(prompt, /Do it/); assert.doesNotMatch(prompt, /PRIVATE-TOOL-OUTPUT/);
   assert.deepEqual(parseAssessment(JSON.stringify(assessment)), { ...assessment, source: 'agent' });
-  for (const value of ['not json', '{}', JSON.stringify({ ...assessment, provider: 'claude', allowApi: true }), JSON.stringify({ ...assessment, effort: 'ultra' })]) assert.throws(() => parseAssessment(value), /assessment/);
+  for (const value of ['not json', '{}', JSON.stringify({ ...assessment, tier: 'galactic' }), '[]']) assert.throws(() => parseAssessment(value), /assessment/);
+  // Anything beyond tier, effort and reason is ignored, so an answer can't choose an agent, a model or billing.
+  assert.deepEqual(parseAssessment(JSON.stringify({ ...assessment, provider: 'claude', model: 'fable', allowApi: true })), { ...assessment, source: 'agent' });
+  // Near-miss answers keep the rating instead of falling back to the local guess.
+  assert.deepEqual(parseAssessment('Here is my rating:\n```json\n{"tier":"Standard","effort":"xhigh","reason":"  A focused   change "}\n```'), { tier: 'standard', effort: 'high', reason: 'A focused change', source: 'agent' });
+  assert.deepEqual(parseAssessment('Sure. {"tier":"deep","effort":"ultra","reason":"Hard bug"} Done.'), { tier: 'deep', effort: 'high', reason: 'Hard bug', source: 'agent' });
+  const filled = parseAssessment(JSON.stringify({ tier: 'light' }));
+  assert.equal(filled.effort, 'low'); assert.match(filled.reason, /small task/);
+  assert.equal(parseAssessment(JSON.stringify({ ...assessment, reason: 'y'.repeat(400) })).reason.length, 298);
   const long = 'x'.repeat(50000), huge = { messages: Array.from({ length: 40 }, () => ({ role: 'user', text: long })), context: { goal: long, summary: long, decisions: [long, long, long, long], tasks: [long, long, long, long, long] }, lastRun: { plan: { steps: Array.from({ length: 20 }, () => ({ text: long, status: 'pending' })) } } };
   assert(assessmentPrompt(huge, { text: long, attachments: [] }, { workspaceFolders: [], attachments: { select: () => [] } }).length < 13000, 'However long the thread, a rating costs about the same.');
 });
@@ -264,6 +272,7 @@ test('Proceed with remaining allowance starts the paused queue instead of pausin
   broker.queueAction(c, { action: 'resume', proceedWithNearQuota: true });
   await until(() => launches() === 2 && !broker.running && !c.queue.length, 'Proceed starts the queue instead of pausing again, and the next prompt goes ahead on the same go-ahead.');
   assert.equal(c.lastRun.routing.remainder, 'asked'); assert.equal(c.lastRun.routingRemainder.reason, 'asked');
+  assert.deepEqual(c.messages.filter(message => message.role === 'user').map(message => message.routing?.ratedBy), ['agent', 'agent'], 'An agent past its safety margin still rates: a rating costs next to nothing, so it isn’t left to the local guess.');
   assert.deepEqual(c.messages.filter(message => message.role === 'user').map(message => /Spending Codex's remaining allowance as you asked/.test(message.routing?.reason)), [true, true], 'Each prompt says why it ran near the limit.');
   assert.equal(c.messages.filter(message => message.role === 'activity' && /Spending Codex's remaining allowance as you asked \(Weekly: 2% left/.test(message.text)).length, 2);
   assert.equal(c.queuePaused, null); assert.equal(c.queueResumeProceed, undefined, 'The go-ahead ends with the queue.');

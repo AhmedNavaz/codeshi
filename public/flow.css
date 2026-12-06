@@ -1,4 +1,4 @@
-/* Plan view, Normal-mode cards (Activity and Your app), the Plan detail sheet, and the Lounge (#107, #162, #194). */
+/* Plan & Deck views, Normal-mode cards (Activity and Your app), the detail sheet, and the Lounge (#107, #162, #194, #203). */
 
 /* The Plan button at the right of the header: opens Plan, and becomes Exit Plan while inside it (#162). */
 .plan-entry { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-left: 6px; padding: 0 10px 0 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; -webkit-app-region: no-drag; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
@@ -11,26 +11,26 @@
 .flow-entry-mark { stroke: currentColor; }
 @media (prefers-reduced-motion: reduce) { .plan-entry { transition: none; } }
 
-/* Plan hides the sidebar and docked panels; large tools open in #flow-detail instead. */
-#app-shell.plan > .sidebar { display: none; }
-#app-shell.plan .side-panel, #app-shell.plan .review-panel { display: none; }
+/* Plan and Deck hide the sidebar and docked panels; large tools open in #flow-detail instead. */
+:is(#app-shell.plan, #app-shell.deck) > .sidebar { display: none; }
+:is(#app-shell.plan, #app-shell.deck) :is(.side-panel, .review-panel) { display: none; }
 /* Legacy split progress shows only in Normal view when needed; split offers stay hidden. */
-#app-shell.plan :is(#split-progress, #split-offer), #split-offer { display: none !important; }
+:is(#app-shell.plan, #app-shell.deck) :is(#split-progress, #split-offer), #split-offer { display: none !important; }
 
-/* In Plan view the header spans the window: the Plan badge beside the window controls, search in the middle,
-   and Exit Plan at the far right. */
-#app-shell.plan > .conversation-header { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 420px) minmax(max-content, 1fr); align-items: center; gap: 16px; height: 56px; padding: 0 18px; border-bottom: 0; }
-.mac-titlebar #app-shell.plan .flow-brand { margin-left: 64px; }
-#app-shell.plan .workspace-chip, #app-shell.plan #layout-toggles, #app-shell.plan .panel-toggles { display: none; }
-#app-shell.plan .command-bar { grid-column: 2; grid-row: 1; width: 100%; max-width: none; margin: 0; }
-#app-shell.plan .command-bar input { border-color: var(--border); background: transparent; }
-#app-shell.plan .command-bar input:hover { border-color: var(--border-strong); }
-#app-shell.plan .command-bar input:focus { border-color: var(--focus); background: var(--surface-input); }
-#app-shell.plan .header-actions { grid-column: 3; grid-row: 1; justify-self: end; }
-#app-shell.plan .header-lead { grid-column: 1; grid-row: 1; }
-#app-shell.plan .flow-brand:not([hidden]) { margin-right: 14px; }
+/* In Plan and Deck views the header spans the window: the view badge beside the window controls, search in the middle,
+   and Exit Plan / Exit Deck at the far right. */
+:is(#app-shell.plan, #app-shell.deck) > .conversation-header { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 420px) minmax(max-content, 1fr); align-items: center; gap: 16px; height: 56px; padding: 0 18px; border-bottom: 0; }
+.mac-titlebar :is(#app-shell.plan, #app-shell.deck) .flow-brand { margin-left: 64px; }
+:is(#app-shell.plan, #app-shell.deck) :is(.workspace-chip, #layout-toggles, .panel-toggles) { display: none; }
+:is(#app-shell.plan, #app-shell.deck) .command-bar { grid-column: 2; grid-row: 1; width: 100%; max-width: none; margin: 0; }
+:is(#app-shell.plan, #app-shell.deck) .command-bar input { border-color: var(--border); background: transparent; }
+:is(#app-shell.plan, #app-shell.deck) .command-bar input:hover { border-color: var(--border-strong); }
+:is(#app-shell.plan, #app-shell.deck) .command-bar input:focus { border-color: var(--focus); background: var(--surface-input); }
+:is(#app-shell.plan, #app-shell.deck) .header-actions { grid-column: 3; grid-row: 1; justify-self: end; }
+:is(#app-shell.plan, #app-shell.deck) .header-lead { grid-column: 1; grid-row: 1; }
+:is(#app-shell.plan, #app-shell.deck) .flow-brand:not([hidden]) { margin-right: 14px; }
 .flow-brand { display: none; grid-column: 1; grid-row: 1; align-items: center; gap: 8px; min-width: 0; }
-#app-shell.plan .flow-brand:not([hidden]) { display: inline-flex; animation: flow-in .5s cubic-bezier(.2, .8, .2, 1) both; }
+:is(#app-shell.plan, #app-shell.deck) .flow-brand:not([hidden]) { display: inline-flex; animation: flow-in .5s cubic-bezier(.2, .8, .2, 1) both; }
 .flow-brand-mark { flex: none; width: 20px; height: 20px; }
 .flow-brand-title { display: grid; gap: 1px; align-content: center; line-height: 1.1; }
 .flow-brand:not([data-view="plan"]) .flow-brand-experimental { display: none; }
@@ -47,9 +47,9 @@
 .flow-brand-workspace:hover, .flow-brand-workspace[aria-expanded="true"] { background: var(--hover); color: var(--text-strong); }
 .flow-brand-workspace:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
-/* Only the header drags in Plan view. */
+/* Only the header drags in Plan and Deck views. */
 .flow-detail { -webkit-app-region: no-drag; }
-.mac-titlebar #app-shell.plan :is(button, a, input, textarea, select, summary) { -webkit-app-region: no-drag; }
+.mac-titlebar :is(#app-shell.plan, #app-shell.deck) :is(button, a, input, textarea, select, summary) { -webkit-app-region: no-drag; }
 
 /* Weather options and sound volume in the Lounge ambient bar. */
 .flow-lounge-weather { flex: none; display: grid; gap: 6px; justify-items: end; }
@@ -234,7 +234,7 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
 .flow-split-num { flex: none; min-width: 14px; color: var(--faint); font-variant-numeric: tabular-nums; }
 /* With the side panel showing, Activity and Tasks carry the parts, so the strip above the message box steps aside. */
 @media (min-width: 1181px) {
-  #app-shell:not(.flow-lounge):not(.plan):has(#agents-panel:not([hidden])) #split-progress { display: none !important; }
+  #app-shell:not(.flow-lounge):not(.plan):not(.deck):has(#agents-panel:not([hidden])) #split-progress { display: none !important; }
 }
 .flow-task-note { flex-basis: 100%; margin: 0; padding: 0 8px 5px 30px; color: var(--muted); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .flow-task-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; padding: 0 8px 6px 30px; }
@@ -296,7 +296,7 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
 }
 
 @media (max-width: 1180px) {
-  #app-shell.plan > .conversation-header { grid-template-columns: minmax(max-content, 1fr) minmax(0, 260px) minmax(max-content, 1fr); }
+  :is(#app-shell.plan, #app-shell.deck) > .conversation-header { grid-template-columns: minmax(max-content, 1fr) minmax(0, 260px) minmax(max-content, 1fr); }
   .flow-brand-workspace { max-width: 150px; }
 }
 @keyframes flow-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -353,7 +353,7 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
   cursor: pointer;
   transition: all .2s cubic-bezier(.2, .8, .2, 1);
 }
-#app-shell:not(.plan) .flow-lounge-entry:not([hidden]) {
+#app-shell:not(.plan):not(.deck) .flow-lounge-entry:not([hidden]) {
   display: inline-flex;
 }
 .flow-lounge-entry:hover:enabled {
@@ -382,21 +382,21 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
 }
 
 /* Lounge sliding out of window & sliding in (#14) */
-#app-shell:not(.plan) .flow-lounge-side {
+#app-shell:not(.plan):not(.deck) .flow-lounge-side {
   transform: translate3d(0, 0, 0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   will-change: transform, opacity;
 }
 
-#app-shell:not(.plan) .flow-lounge-side.flow-slide-out-left {
+#app-shell:not(.plan):not(.deck) .flow-lounge-side.flow-slide-out-left {
   display: flex !important;
   pointer-events: none !important;
   z-index: 1;
   animation: flow-slide-out-left .4s cubic-bezier(.35, 0, .25, 1) forwards !important;
 }
 
-#app-shell:not(.plan) .flow-lounge-side.flow-slide-in-left {
+#app-shell:not(.plan):not(.deck) .flow-lounge-side.flow-slide-in-left {
   animation: flow-slide-in-left .48s cubic-bezier(.16, 1, .3, 1) both !important;
   animation-delay: .12s !important;
   z-index: 2;
@@ -439,7 +439,7 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
   box-shadow: var(--shadow-sm);
 }
 /* The stage leaves quickly: the chat is on its way back to the middle, which the stage still covers. */
-#app-shell:not(.plan) .flow-lounge-left.flow-slide-out-left { animation-duration: .2s !important; }
+#app-shell:not(.plan):not(.deck) .flow-lounge-left.flow-slide-out-left { animation-duration: .2s !important; }
 .flow-lounge-home, .flow-lounge-view { flex: 1 1 auto; min-height: 0; }
 .flow-lounge-home[hidden], .flow-lounge-view[hidden], .flow-lounge-panel[hidden] { display: none !important; }
 
@@ -622,8 +622,8 @@ button.flow-task-row:focus-visible { outline: 2px solid var(--focus); outline-of
 
 /* The Lounge in Normal: its stage takes the left of the window, where the sidebar and chat were, and the chat moves to
    a column on the right. The sidebar and side panels step aside while it shows and come back as they were. */
-#app-shell.flow-lounge:not(.plan) { grid-template-columns: minmax(0, 1fr) clamp(440px, 38vw, 600px); }
-#app-shell.flow-lounge:not(.plan) > :is(.sidebar, .side-panel, .review-panel, .git-panel) { display: none; }
-#app-shell.flow-lounge:not(.plan) > .main-panel { grid-column: 2; grid-row: 1; min-width: 0; }
-#app-shell.flow-lounge:not(.plan) > .flow-lounge-left { grid-column: 1; grid-row: 1; margin: 10px 4px 10px 10px; }
-#app-shell.flow-lounge:not(.plan) :is(.messages, .composer-region) { width: calc(100% - 16px); }
+#app-shell.flow-lounge:not(.plan):not(.deck) { grid-template-columns: minmax(0, 1fr) clamp(440px, 38vw, 600px); }
+#app-shell.flow-lounge:not(.plan):not(.deck) > :is(.sidebar, .side-panel, .review-panel, .git-panel) { display: none; }
+#app-shell.flow-lounge:not(.plan):not(.deck) > .main-panel { grid-column: 2; grid-row: 1; min-width: 0; }
+#app-shell.flow-lounge:not(.plan):not(.deck) > .flow-lounge-left { grid-column: 1; grid-row: 1; margin: 10px 4px 10px 10px; }
+#app-shell.flow-lounge:not(.plan):not(.deck) :is(.messages, .composer-region) { width: calc(100% - 16px); }

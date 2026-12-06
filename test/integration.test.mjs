@@ -28,6 +28,9 @@ test('HTTP acceptance: both providers unavailable, private friend patch reviewed
  const prepared=await owner.local('/api/collaboration/handoffs/prepare','POST',{conversationId:conversation.id,mode:'source',goal:'Fix value while preserving notes',problem:'Wrong value',expectedOutcome:'Value is 3',files:['main.js','helper.js'],newPaths:[],messageIds:[],decisions:[],tasks:[]});
  assert.equal(prepared.package.files[0].content,baseline);assert.equal(JSON.stringify(prepared.package).includes(workspace),false);
  const approved=await owner.local('/api/collaboration/handoffs/approve','POST',{conversationId:conversation.id,package:prepared.package,approvedIntegrity:prepared.package.integrity});
+ // Public requests (#158) are wired in, and refuse before reaching GitHub: posting needs confirming, and only GitHub links open.
+ await assert.rejects(owner.local(`/api/collaboration/handoffs/${approved.id}/public/post`,'POST',{}),e=>e.status===400&&/anyone can read/.test(e.message));
+ await assert.rejects(owner.local('/api/collaboration/public/open','POST',{link:'https://example.com/request'}),e=>e.status===400&&/gist or issue/.test(e.message));
  const delivery=await owner.local(`/api/collaboration/handoffs/${approved.id}/publish`,'POST',{});assert.equal(delivery.localOnly,true);assert.equal(delivery.ownerToken,undefined);
  const link=new URL(delivery.viewURL),caps=new URLSearchParams(link.hash.slice(1)),remoteId=link.pathname.split('/').pop();
  const exported=await fetch(sharingURL+`/api/requests/${remoteId}/package`,{headers:{Authorization:'Bearer '+caps.get('view')}}).then(r=>r.json());

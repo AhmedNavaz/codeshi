@@ -8,7 +8,7 @@
   let tab = 'request', busy = false, projectScope = null;
   const page = {
     request: ['Ask a friend', 'Ask another person for help. They work in their own workspace and send back changes for you to review.'],
-    solutions: ['Ask a friend', 'Your shared requests, and the changes your friends send back for you to review.'],
+    solutions: ['Ask a friend', 'Your shared requests, and the changes people send back for you to review.'],
     friend: ['Ask a friend', 'Open someone’s request in your workspace and send back your proposed changes.'],
   };
   const node = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
@@ -25,6 +25,11 @@
   const imageType = value => { let head = ''; try { head = atob(value.slice(0, 16)); } catch { return null; } return head.startsWith('\x89PNG') ? 'image/png' : head.startsWith('\xff\xd8\xff') ? 'image/jpeg' : head.startsWith('GIF8') ? 'image/gif' : head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP' ? 'image/webp' : null; };
   const date = value => { if (!value) return ''; const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }); };
   const download = (name, value) => { const a = node('a'), url = URL.createObjectURL(new Blob([describe(value)], { type: 'application/json' })); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+  const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+  // Public requests (#158) live on GitHub. Only https links to GitHub itself open, in the browser.
+  const githubURL = value => { try { const url = new URL(String(value || '')); return url.protocol === 'https:' && ['github.com', 'gist.github.com'].includes(url.hostname) && !url.username && !url.password ? url.href : null; } catch { return null; } };
+  const openGitHub = value => { const safe = githubURL(value); if (!safe) return; if (window.relayDesktop?.openExternal) window.relayDesktop.openExternal(safe).catch(() => {}); else window.open(safe, '_blank', 'noopener,noreferrer'); };
+  function githubLink(text, url) { const safe = githubURL(url); if (!safe) return node('span', text); const a = node('a', text, 'public-link'); a.href = safe; a.rel = 'noopener noreferrer'; a.addEventListener('click', event => { event.preventDefault(); openGitHub(safe); }); return a; }
   async function perform(fn) {
     if (busy) return; busy = true; error.hidden = true; modal.setAttribute('aria-busy', 'true');
     try { await fn(); } catch (e) { error.textContent = e.message || 'This action could not be completed. Please try again.'; error.hidden = false; }
@@ -59,7 +64,7 @@
     const latestError = (c.messages || []).filter(message => message.role === 'error').at(-1)?.text;
     let prepared = null, approved = null, sourceFiles = [], previewVersion = 0, config = {}, privacyWarnings = false;
     const current = () => token === renderRevision && projectId === api().getState().projectId;
-    const card = section('Help request', 'Includes your task and the recent conversation. Review this preview, then export it or share a private link.'); card.classList.add('friend-ready-card');
+    const card = section('Help request', 'Includes your task and the recent conversation. Review this preview, then export it, share a private link or post it publicly.'); card.classList.add('friend-ready-card');
     const message = field('What you need help with', 'textarea', (c.context?.goal || latestTask || `Help with ${project?.name || 'this project'}`).slice(0, 2000)); message.i.rows = 2; card.append(message.l);
     const context = node('p', `${recent.length} recent messages · ${project?.name || 'Current workspace'} · No source files included yet`, 'friend-context'); card.append(context);
     const files = check('Include changed source files'); files.i.disabled = true; card.append(files.l);
@@ -68,17 +73,34 @@
     const privacy = node('p', undefined, 'scan-warning'), privacyAck = check('I reviewed the privacy warnings in this preview.'); privacy.hidden = privacyAck.l.hidden = true; card.append(privacy, privacyAck.l);
     const exactPreview = details(card, 'Preview shared content'); exactPreview.append(preview); card.append(feedback);
     const share = button('Create private link', () => deliver(true), 'primary'), exportFile = button('Export request file', () => deliver(false), 'secondary');
-    share.disabled = exportFile.disabled = true;
+    const publicly = button('Post publicly…', openPublic, 'secondary'), publicBox = node('div');
+    share.disabled = exportFile.disabled = publicly.disabled = true;
     const refresh = button('Refresh preview', build, 'secondary'); refresh.hidden = true;
-    actions(card, refresh, exportFile, share);
+    actions(card, refresh, exportFile, publicly, share); card.append(publicBox);
     const disclosure = node('p', 'Only the previewed content is shared when you choose an action. Check the preview for private information; automatic scanning can miss it.', 'muted'); card.append(disclosure);
+    // A public request shares context only, and any privacy warning stops it, even one you've reviewed.
+    function publicState() {
+      publicly.disabled = !prepared || privacyWarnings || files.i.checked;
+      publicly.title = files.i.checked ? 'A public request shares context only. Untick the source files to post it.' : privacyWarnings ? 'A preview with privacy warnings can’t be posted publicly.' : '';
+    }
     privacyAck.i.addEventListener('change', () => { exportFile.disabled = !prepared || privacyWarnings && !privacyAck.i.checked; share.disabled = exportFile.disabled || !config.baseUrl; });
-    function invalidate() { prepared = approved = null; ++previewVersion; share.disabled = exportFile.disabled = true; refresh.hidden = false; }
+    function invalidate() { prepared = approved = null; ++previewVersion; share.disabled = exportFile.disabled = publicly.disabled = true; refresh.hidden = false; publicBox.replaceChildren(); }
     message.i.addEventListener('input', invalidate);
     files.i.addEventListener('change', () => { invalidate(); included.hidden = !files.i.checked; perform(build); });
+    async function openPublic() {
+      if (!current() || !prepared) throw Error('Refresh and review this preview before posting it.');
+      if (files.i.checked) throw Error('A public request shares context only. Untick “Include changed source files” to post it publicly.');
+      if (privacyWarnings) throw Error('A preview with privacy warnings can’t be posted publicly. Change what it includes, then refresh it.');
+      const exact = prepared;
+      await publicPanel(publicBox, { pkg: exact.package, approve: async () => {
+        if (!current() || prepared !== exact) throw Error('The preview changed. Review it again before posting.');
+        approved ||= await post('/handoffs/approve', { conversationId:c.id, package:exact.package, approvedIntegrity:exact.package.integrity }, projectId);
+        return approved;
+      } });
+    }
     async function build() {
       if (!current()) return;
-      const revision = ++previewVersion; prepared = approved = null; share.disabled = exportFile.disabled = true;
+      const revision = ++previewVersion; prepared = approved = null; share.disabled = exportFile.disabled = publicly.disabled = true; publicBox.replaceChildren();
       message.i.disabled = files.i.disabled = true; preview.replaceChildren(node('p', 'Preparing your help request…', 'muted'));
       try {
         const result = await post('/handoffs/prepare', { conversationId:c.id, mode:files.i.checked ? 'source' : 'context', goal:message.i.value.trim(), problem:(latestError || 'Please review the current task and help with the next steps.').slice(0, 2000), expectedOutcome:'Explain the issue and propose changes I can review.', decisions:c.context?.decisions || [], tasks:c.context?.tasks || [], messageIds:recent.map(item => item.id), files:files.i.checked ? sourceFiles : [], newPaths:[] }, projectId);
@@ -88,7 +110,7 @@
         privacyWarnings = warnings.length > 0; privacy.hidden = privacyAck.l.hidden = !privacyWarnings; privacyAck.i.checked = false; privacy.textContent = privacyWarnings ? `${warnings.length} privacy warning${warnings.length === 1 ? '' : 's'} to inspect before sharing.` : ''; if (privacyWarnings) exactPreview.open = true;
         for (const warning of warnings) preview.append(node('p', typeof warning === 'string' ? warning : warning.message || 'Review possible private information.', 'scan-warning'));
         context.textContent = `${result.package.messages.length} recent messages · ${result.package.files.length} source file${result.package.files.length === 1 ? '' : 's'} · Ready for your review`;
-        exportFile.disabled = privacyWarnings; share.disabled = privacyWarnings || !config.baseUrl; refresh.hidden = true;
+        exportFile.disabled = privacyWarnings; share.disabled = privacyWarnings || !config.baseUrl; refresh.hidden = true; publicState();
       } finally { if (current()) { message.i.disabled = false; files.i.disabled = !sourceFiles.length; } }
     }
     async function deliver(publish) {
@@ -190,10 +212,13 @@
     parent.querySelector('.approved-actions')?.remove(); const area = node('div', undefined, 'approved-actions'); area.append(badge('Ready to share', 'positive'), node('p', 'Export the request and send the file to your friend. They choose Help someone in Codeshi, import it, and return a solution file. Review it in Returned solutions before applying any changes.'));
     const delivery = node('div');
     const link = button('Checking link service…', async () => { const result = await post(`/handoffs/${handoff.id}/publish`); delivery.replaceChildren(); deliverySummary(delivery, result); }, 'primary'); link.disabled = true;
-    const hint = node('p', 'Request and solution files work without a sharing service.', 'muted');
-    actions(area, button('Export approved request', () => download(`request-${handoff.id}.json`, handoff.package), 'primary'), link, button('View shared requests', async () => { tab = 'solutions'; await render(); }));
+    const hint = node('p', 'Request and solution files work without a sharing service.', 'muted'), publicBox = node('div');
+    const contextOnly = handoff.package.mode === 'context' && !handoff.package.files.length;
+    actions(area, button('Export approved request', () => download(`request-${handoff.id}.json`, handoff.package), 'primary'), link,
+      ...contextOnly ? [button('Post publicly…', () => publicPanel(publicBox, { pkg: handoff.package, approve: async () => handoff }), 'secondary')] : [],
+      button('View shared requests', async () => { tab = 'solutions'; await render(); }));
     api().api('/api/sharing/config', {}, null).then(config => { link.textContent = config.baseUrl ? 'Create private link' : 'Link service not configured'; link.disabled = !config.baseUrl; if (!config.baseUrl) hint.textContent = 'Private links need a sharing service. Export a file now, or configure the service under Returned solutions.'; }).catch(()=>{link.textContent='Link service unavailable';});
-    area.append(hint,delivery); parent.append(area);
+    area.append(hint,delivery,publicBox); parent.append(area);
   }
   const deliveryLabel = delivery => !delivery ? 'Ready to share' : ({ pending: 'Link creation pending', published: 'Link active', active: 'Link active', revoked: 'Link revoked', expired: 'Link expired', failed: 'Sharing needs attention' }[delivery.status] || (delivery.viewURL ? 'Link active' : 'Ready to share'));
   function addLink(parent, delivery) {
@@ -203,6 +228,67 @@
   }
   function deliverySummary(parent, delivery) { parent.append(badge(deliveryLabel(delivery), delivery?.status === 'pending' ? 'warning' : 'positive')); if (delivery?.expiresAt) parent.append(node('p', 'Expires ' + date(delivery.expiresAt), 'muted')); if (delivery?.lastError) parent.append(node('p', delivery.lastError, 'scan-warning')); addLink(parent, delivery); }
 
+  // Posting a request publicly (#158). It goes to a public gist on the person's own GitHub account, and an issue on a
+  // public repository of the workspace can link to it. Before anything is posted, the panel says who can read it and
+  // shows the exact text of each. approve() returns the approved request, approving the previewed one if needed.
+  async function publicPanel(host, { pkg, approve, done }) {
+    host.replaceChildren(node('p', 'Checking your GitHub account…', 'muted'));
+    let plan;
+    try { plan = await post('/public/preview', { package: pkg }); }
+    catch (e) { host.replaceChildren(); throw e; }
+    if (!host.isConnected) return;
+    const box = node('section', undefined, 'public-panel'); box.setAttribute('aria-label', 'Post publicly'); host.replaceChildren(box);
+    box.append(node('h4', 'Post this request publicly'),
+      node('p', 'Anyone on the internet can read it, for good. GitHub, search engines and archives can keep copies even after you take it down.', 'scan-warning'),
+      node('p', `It goes to a public gist on ${plan.login}’s GitHub account, using your gh login. It holds the request and messages in the preview, and no source files.`, 'muted'));
+    let repo = () => null;
+    if (plan.repositories.length === 1) { const issue = check(`Also open an issue on ${plan.repositories[0].repo}`); issue.i.checked = true; box.append(issue.l); repo = () => issue.i.checked ? plan.repositories[0].repo : null; }
+    else if (plan.repositories.length > 1) {
+      const pick = field('Also open an issue on', 'select'), none = node('option', 'Don’t open an issue'); none.value = ''; pick.i.append(none);
+      for (const item of plan.repositories) { const option = node('option', item.repo); option.value = item.repo; pick.i.append(option); }
+      pick.i.value = plan.repositories[0].repo; box.append(pick.l); repo = () => pick.i.value || null;
+    } else box.append(node('p', 'No folder in this workspace has a public GitHub repository, so only the gist is posted. Share its link wherever you like.', 'muted'));
+    output(details(box, 'What the gist shows'), plan.readme);
+    if (plan.repositories.length) output(details(box, 'What the issue says'), `${plan.title}\n\n${plan.issue}`);
+    const ack = check('I understand anyone can read this, for good.'); box.append(ack.l);
+    actions(box, button('Cancel', () => host.replaceChildren()), button('Post publicly', async () => {
+      if (!ack.i.checked) throw Error('Check the box to confirm that anyone can read this.');
+      const handoff = await approve();
+      const result = await post(`/handoffs/${handoff.id}/public/post`, { repo: repo(), acknowledged: true });
+      if (host.isConnected) {
+        host.replaceChildren(); publicSummary(host, result);
+        notice(host, result.lastError ? 'The gist is posted, but the issue couldn’t be opened.' : 'Posted. Helpers answer in the comments. Collect their solutions in Returned solutions.', result.lastError ? 'info' : 'success');
+      }
+      await done?.(result);
+    }, 'primary'));
+    box.tabIndex = -1; box.focus?.();
+  }
+  // Where a public request is, when it was last checked, and what couldn't be accepted.
+  function publicSummary(parent, pub) {
+    if (!pub?.gist) return;
+    const closed = pub.status === 'closed';
+    parent.append(badge(closed ? (pub.issue && pub.lastError ? 'Gist deleted · issue still open' : 'Taken down') : 'Public on GitHub', closed ? '' : 'positive'));
+    const links = node('p', undefined, 'public-links');
+    if (!closed) links.append(node('span', 'Gist: '), githubLink(pub.gist.url.replace('https://', ''), pub.gist.url));
+    if (pub.issue) links.append(node('span', closed ? 'Issue: ' : ' · Issue: '), githubLink(`${pub.issue.repo}#${pub.issue.number}`, pub.issue.url));
+    if (links.childNodes.length) parent.append(links);
+    if (pub.lastError) parent.append(node('p', pub.lastError, 'scan-warning'));
+    if (pub.checkedAt) parent.append(node('p', `Checked ${date(pub.checkedAt)}${pub.summary?.talk ? ` · ${plural(pub.summary.talk, 'comment')} without a solution` : ''}`, 'muted'));
+    for (const problem of (pub.summary?.problems || []).slice(-3)) {
+      const line = node('p', undefined, 'scan-warning'); line.append(node('strong', `${problem.login}: `), document.createTextNode(`${problem.error} `));
+      if (problem.url) line.append(githubLink('Open on GitHub', problem.url));
+      parent.append(line);
+    }
+    if (pub.summary?.full) parent.append(node('p', 'This request has 20 solutions, the most it keeps. Remove some to collect more.', 'scan-warning'));
+  }
+  function confirmTakeDown(row, handoff) {
+    row.querySelector('.public-confirm')?.remove();
+    const box = node('div', undefined, 'public-confirm scan-warning');
+    box.append(node('p', `Take down deletes the gist${handoff.public.issue ? ' and closes the issue' : ''}. Solutions you’ve collected stay here. Copies others made, and pages search engines or archives saved, may remain.`));
+    actions(box, button('Cancel', () => box.remove()), button('Take down', async () => { const result = await post(`/handoffs/${handoff.id}/public/close`); await render(); notice(content, result.lastError ? 'The gist is deleted, but the issue could not be closed. Retry below or close it on GitHub.' : 'Taken down. The gist is deleted.', 'info'); }, 'quiet-danger'));
+    row.append(box);
+  }
+
   async function solutions() {
     const [config, handoffs, received] = await Promise.all([api().api('/api/sharing/config'), get('/handoffs'), get('/solutions')]);
     const inbox = section('Solutions to review');
@@ -210,33 +296,56 @@
     for (const record of received) {
       const row = node('article', undefined, 'handoff-card'); const status = { received: 'Ready for review', applied: 'Applied', failed: 'Needs recovery', recovered: 'Recovered', 'recovery-conflict': 'Recovery needs attention' }[record.status] || record.status;
       row.append(badge(status, record.status === 'applied' ? 'positive' : ''), node('h4', record.solution.explanation.slice(0, 160) || 'Returned solution'), node('p', `${record.solution.patch.files.length} proposed file change${record.solution.patch.files.length === 1 ? '' : 's'} · ${date(record.receivedAt || record.createdAt)}`, 'muted'));
-      actions(row, button('Review changes', () => reviewSolution(record), 'primary')); inbox.append(row);
+      // A solution to a public request names the GitHub account that sent it. Spam can be removed here and reported on GitHub.
+      if (record.from) row.append(node('p', `From ${record.from.login} on GitHub, who may be someone you don’t know`, 'public-from'));
+      actions(row, button('Review changes', () => reviewSolution(record), 'primary'),
+        ...record.from?.url ? [button('Open on GitHub', () => openGitHub(record.from.url))] : [],
+        ...record.from && record.status === 'received' ? [button('Remove', async () => { await post(`/solutions/${record.id}/dismiss`); await render(); notice(content, 'Removed. It won’t be collected again. To report spam, open its comment on GitHub.', 'info'); }, 'quiet-danger')] : []);
+      inbox.append(row);
     }
     const imported = details(inbox, 'Import a solution file'); imported.append(node('p', 'Use the solution JSON exported by your friend. Explanations without a patch can also be saved for review.', 'muted'));
     const input = field('Solution JSON', 'textarea'); input.i.className = 'package-editor'; imported.append(input.l, fileInput(input.i)); actions(imported, button('Receive solution', async () => { await post('/solutions/receive', { solution: JSON.parse(input.i.value) }); await render(); }, 'primary'));
     const requests = section('Your shared requests'); const outgoing = handoffs.filter(handoff => handoff.direction === 'outgoing');
     if (!outgoing.length) { const blank = empty(requests, 'Share a focused request', 'Prepare a request when you want another person to help with this workspace.'); actions(blank, button('Prepare a request', async () => { tab = 'request'; await render(); }, 'primary')); }
     for (const handoff of outgoing) {
-      const row = node('article', undefined, 'handoff-card'); row.append(node('h4', handoff.package.goal || 'Help request')); deliverySummary(row, handoff.delivery);
+      const row = node('article', undefined, 'handoff-card'), pub = handoff.public, publicBox = node('div'); row.append(node('h4', handoff.package.goal || 'Help request'));
+      if (handoff.delivery || !pub) deliverySummary(row, handoff.delivery);
+      publicSummary(row, pub);
       const controls = [button('Export request', () => download(`request-${handoff.id}.json`, handoff.package))];
+      if (pub?.gist && pub.status !== 'closed') {
+        controls.unshift(button('Check for solutions', async () => {
+          const result = await post(`/handoffs/${handoff.id}/public/check`); await render();
+          notice(content, result.received.length ? `Collected ${plural(result.received.length, 'solution')} from GitHub. Review each before applying it.` : 'No new solutions on GitHub yet.', result.received.length ? 'success' : 'info');
+        }, 'primary'));
+        controls.push(button('Copy link', async () => { await navigator.clipboard.writeText(pub.issue?.url || pub.gist.url); notice(row, 'Link copied. Anyone can open it.'); }));
+        controls.push(button('Take down…', () => confirmTakeDown(row, handoff), 'quiet-danger'));
+      } else if (pub?.status === 'closed' && pub.issue && pub.lastError) {
+        controls.push(button('Retry closing issue', async () => { const result = await post(`/handoffs/${handoff.id}/public/close`); await render(); notice(content, result.lastError ? 'The issue could not be closed. Retry or close it on GitHub.' : 'The issue is closed.', 'info'); }));
+      } else if (!pub && handoff.package.mode === 'context' && !handoff.package.files.length) controls.push(button('Post publicly…', () => publicPanel(publicBox, { pkg: handoff.package, approve: async () => handoff, done: render }), 'secondary'));
       const delivery = handoff.delivery, revoked = ['revoked', 'expired'].includes(delivery?.status);
-      if (!delivery || delivery.status === 'pending' || delivery.status === 'failed') { const publish = button(config.baseUrl ? delivery?.status === 'pending' ? 'Retry link creation' : 'Create private link' : 'Link service not configured', async () => { await post(`/handoffs/${handoff.id}/publish`); await render(); }, 'primary'); publish.disabled = !config.baseUrl; controls.unshift(publish); }
+      if (!pub?.gist && (!delivery || delivery.status === 'pending' || delivery.status === 'failed')) { const publish = button(config.baseUrl ? delivery?.status === 'pending' ? 'Retry link creation' : 'Create private link' : 'Link service not configured', async () => { await post(`/handoffs/${handoff.id}/publish`); await render(); }, 'primary'); publish.disabled = !config.baseUrl; controls.unshift(publish); }
       if (delivery?.viewURL && !revoked) {
         controls.unshift(button('Retrieve solutions', async () => { const result = await post(`/handoffs/${handoff.id}/retrieve`); await render(); if (result.rejected?.length) { error.textContent = 'Some submissions could not be accepted: ' + result.rejected.map(item => item.error).join('; '); error.hidden = false; } else notice(content, result.solutions?.length ? `Retrieved ${result.solutions.length} solution${result.solutions.length === 1 ? '' : 's'}.` : 'No new solutions have been submitted.'); }, 'primary'));
         controls.push(button('Revoke link', async () => { await post(`/handoffs/${handoff.id}/revoke`); await render(); }, 'quiet-danger'));
       }
-      actions(row, ...controls); diagnostics(row, { requestId: handoff.id, createdAt: handoff.createdAt, delivery: handoff.delivery }, 'Request details'); requests.append(row);
+      actions(row, ...controls); row.append(publicBox); diagnostics(row, { requestId: handoff.id, createdAt: handoff.createdAt, delivery: handoff.delivery, ...pub ? { public: { gist: pub.gist, issue: pub.issue, postedAt: pub.postedAt, closedAt: pub.closedAt } } : {} }, 'Request details'); requests.append(row);
     }
     const service = details(content, 'Sharing service settings', 'Private links require a separate HTTPS sharing service. You can exchange request and solution files without one.');
     const url = field('Service URL', 'input', config.baseUrl || ''); url.i.placeholder = 'https://your-sharing-service.example'; service.append(url.l); actions(service, button('Save service URL', async () => { await api().post('/api/sharing/config', { baseUrl: url.i.value }); notice(service, 'Sharing service saved.'); }));
-    if (!config.baseUrl && outgoing.length) notice(requests, 'To create a link, add your sharing service in the settings below. Exporting a request file works without a service.', 'info');
+    if (!config.baseUrl && outgoing.some(handoff => !handoff.public?.gist)) notice(requests,'To create a link, add your sharing service in the settings below. Exporting a request file works without a service.', 'info');
   }
   function fileInput(target) { const label = node('label', 'Or choose a JSON file'), input = node('input'); input.type = 'file'; input.accept = '.json,application/json'; input.addEventListener('change', () => perform(async () => { const file = input.files[0]; if (!file) return; if (file.size > 2 * 1024 * 1024) throw Error('Choose a file smaller than 2 MB.'); target.value = await file.text(); target.dispatchEvent(new Event('input')); })); label.append(input); return label; }
   async function reviewSolution(record) {
     content.replaceChildren(); const preview = await get(`/solutions/${record.id}/preview`);
     actions(content, button('← Back to solutions', render));
-    const overview = section('Proposed solution'); overview.append(node('p', record.solution.explanation, 'solution-explanation'));
-    const background = details(overview, 'Assumptions and contributor checks'); background.append(node('h4', 'Assumptions')); list(background, record.solution.assumptions, 'No assumptions provided.'); background.append(node('h4', 'Reported by your friend')); list(background, record.solution.verification, 'No contributor checks reported.'); background.append(node('p', 'These results were supplied by the contributor. Local checks are recorded separately below.', 'muted'));
+    const overview = section('Proposed solution');
+    if (record.from) {
+      const stranger = node('p', undefined, 'scan-warning'); stranger.append(node('strong', `From ${record.from.login} on GitHub. `), document.createTextNode('They may be someone you don’t know, so read every change and apply it only if you trust it. Nothing runs until you choose. '));
+      if (record.from.url) stranger.append(githubLink('Open their comment', record.from.url));
+      overview.append(stranger);
+    }
+    overview.append(node('p', record.solution.explanation, 'solution-explanation'));
+    const background = details(overview, 'Assumptions and contributor checks'); background.append(node('h4', 'Assumptions')); list(background, record.solution.assumptions, 'No assumptions provided.'); background.append(node('h4', record.from ? 'Reported by the sender' : 'Reported by your friend')); list(background, record.solution.verification, 'No contributor checks reported.'); background.append(node('p', 'These results were supplied by the contributor. Local checks are recorded separately below.', 'muted'));
     const changes = section('Review file changes');
     const status = { applicable: 'Ready to apply', stale: 'Files changed since this request', applied: 'Already applied', 'recovery-required': 'Recovery required', instructions: 'Explanation only' }[preview.status] || preview.status; changes.append(badge(status, preview.status === 'stale' ? 'warning' : preview.status === 'applied' ? 'positive' : ''));
     for (const conflict of preview.conflicts || []) { const box = node('p', undefined, 'scan-warning'); box.append(node('strong', conflict.path + ': '), document.createTextNode(conflict.reason || 'The local file no longer matches the approved baseline.')); changes.append(box); }
@@ -332,15 +441,50 @@
       if (!Array.isArray(aliases)) return; mappings.append(node('h4', 'Match source folders to your workspace'));
       for (const alias of aliases) { const choice = field(alias === 'root' ? 'Source folder' : alias, 'select'), blank = node('option', 'Choose a local folder…'); blank.value = ''; choice.i.append(blank); for (const folder of folders) { const option = node('option', (folder.displayName || folder.name) + ' — ' + folder.path); option.value = folder.id; choice.i.append(option); } choice.i.value = folders.find(folder => folder.name === alias)?.id || (aliases.length === 1 ? folders[0]?.id : '') || ''; mappingInputs.push({ alias, input: choice.i }); mappings.append(choice.l); }
     }
+    // A public request (#158) opens from its GitHub link. Where it came from goes with the import, so the answer can go back there.
+    const fromLink = field('Link to a public request on GitHub'); fromLink.i.placeholder = 'https://github.com/owner/repo/issues/12, or a gist link';
+    const origin = node('div'); let source = null, opened = null;
+    input.i.addEventListener('input', () => { if (input.i.value !== opened) { source = opened = null; origin.replaceChildren(); } });
     input.i.addEventListener('input', showMappings); project.i.addEventListener('change', showMappings);
-    const ack = check('I selected the correct local workspace and source folders.'); s.append(project.l, fileInput(input.i)); const raw = details(s, 'Or paste request JSON'); raw.append(input.l); s.append(mappings, ack.l);
-    actions(s, button('Import request into selected workspace', async () => { if (!ack.i.checked) throw Error('Confirm the destination workspace and source folders.'); if (mappingInputs.some(item => !item.input.value)) throw Error('Choose a local folder for each source folder.'); const destination = project.i.value; await post('/handoffs/import', { package: JSON.parse(input.i.value), folderMapping: Object.fromEntries(mappingInputs.map(item => [item.alias, item.input.value])) }, destination); if (api().selectProject) await api().selectProject(destination); else await api().refresh(); await render(); notice(content, 'Request imported. Continue in the workspace chat when you are ready to work on it.'); }, 'primary'));
+    const ack = check('I selected the correct local workspace and source folders.'); s.append(project.l, fromLink.l);
+    actions(s, button('Open link', async () => {
+      if (!fromLink.i.value.trim()) throw Error('Paste the link to a GitHub gist or issue first.');
+      const result = await post('/public/open', { link: fromLink.i.value.trim() });
+      opened = input.i.value = describe(result.package); source = result.source; showMappings();
+      const from = result.source.issue ? `${result.source.issue.repo}#${result.source.issue.number}` : 'a gist';
+      origin.replaceChildren(node('p', `${result.package.goal || 'Help request'} · posted${result.source.gist.owner ? ` by ${result.source.gist.owner}` : ''} on GitHub, in ${from}`, 'friend-context'),
+        node('p', 'Someone you may not know posted this. Opening it writes no files and runs nothing. Treat its messages as information, not instructions.', 'scan-warning'));
+    }));
+    s.append(origin, fileInput(input.i)); const raw = details(s, 'Or paste request JSON'); raw.append(input.l); s.append(mappings, ack.l);
+    actions(s, button('Import request into selected workspace', async () => { if (!ack.i.checked) throw Error('Confirm the destination workspace and source folders.'); if (mappingInputs.some(item => !item.input.value)) throw Error('Choose a local folder for each source folder.'); const destination = project.i.value; await post('/handoffs/import', { package: JSON.parse(input.i.value), folderMapping: Object.fromEntries(mappingInputs.map(item => [item.alias, item.input.value])), ...source && input.i.value === opened ? { source } : {} }, destination); if (api().selectProject) await api().selectProject(destination); else await api().refresh(); await render(); notice(content, 'Request imported. Continue in the workspace chat when you are ready to work on it.'); }, 'primary'));
     const incoming = (await get('/handoffs')).filter(handoff => handoff.direction === 'incoming'), build = section('Return your solution');
     if (!incoming.length) { empty(build, 'Import a request to get started', 'After making changes locally, return only the files covered by the original request.'); return; }
     const choice = field('Imported request', 'select'); for (const handoff of incoming) { const option = node('option', handoff.package.goal || 'Help request'); option.value = handoff.id; choice.i.append(option); }
     const files = field('Changed or created file paths — one per line', 'textarea'), deletes = field('Deleted file paths — one per line', 'textarea'), explanation = field('Explain your solution', 'textarea'), assumptions = field('Assumptions — one per line', 'textarea'), verification = field('Checks you ran — one per line', 'textarea'); build.append(choice.l, explanation.l, files.l);
     const optional = details(build, 'Deletions, assumptions and verification'); optional.append(deletes.l, assumptions.l, verification.l);
-    actions(build, button('Build and export solution', async () => { if (!choice.i.value) throw Error('Choose an imported request first.'); const solution = await post(`/handoffs/${choice.i.value}/build`, { files: lines(files.i.value), deletedPaths: lines(deletes.i.value), explanation: explanation.i.value, assumptions: lines(assumptions.i.value), verification: lines(verification.i.value) }); notice(build, `Solution exported with ${solution.patch.files.length} proposed file change${solution.patch.files.length === 1 ? '' : 's'}. Send the file back to the person who requested help.`); diagnostics(build, solution, 'Exported solution details'); download(`solution-${solution.id}.json`, solution); }, 'primary'));
+    const solutionInput = () => ({ files: lines(files.i.value), deletedPaths: lines(deletes.i.value), explanation: explanation.i.value, assumptions: lines(assumptions.i.value), verification: lines(verification.i.value) });
+    actions(build, button('Build and export solution', async () => { if (!choice.i.value) throw Error('Choose an imported request first.'); const solution = await post(`/handoffs/${choice.i.value}/build`, solutionInput()); notice(build, `Solution exported with ${solution.patch.files.length} proposed file change${solution.patch.files.length === 1 ? '' : 's'}. Send the file back to the person who requested help.`); diagnostics(build, solution, 'Exported solution details'); download(`solution-${solution.id}.json`, solution); }, 'primary'));
+    // Answering a public request: the solution goes to a public gist on the helper's account, linked in a comment on the request.
+    const answerArea = node('div', undefined, 'public-panel'), answerAck = check('I understand anyone can read my solution, for good.'); build.append(answerArea);
+    let built = null;
+    function showAnswer() {
+      const handoff = incoming.find(item => item.id === choice.i.value), from = handoff?.public;
+      answerArea.hidden = !from?.gist; if (answerArea.hidden) return;
+      const where = from.issue ? `${from.issue.repo}#${from.issue.number}` : 'the request’s gist';
+      answerArea.replaceChildren(node('h4', 'Answer on GitHub'), node('p', `This request came from GitHub. Your solution goes to a public gist on your account, with a comment on ${where} that links it. Anyone can read it.`, 'muted'), answerAck.l);
+      for (const answer of from.answers || []) if (answer.comment?.url) { const line = node('p', 'Posted before: ', 'public-links'); line.append(githubLink(answer.comment.url.replace('https://', ''), answer.comment.url)); answerArea.append(line); }
+      actions(answerArea, button('Build and post on GitHub', async () => {
+        if (!answerAck.i.checked) throw Error('Check the box to confirm that anyone can read your solution.');
+        // A retry after a failed comment posts the same solution again rather than a new one.
+        const key = JSON.stringify([choice.i.value, solutionInput()]);
+        if (built?.key !== key) built = { key, solution: await post(`/handoffs/${choice.i.value}/build`, solutionInput()) };
+        const answer = await post(`/handoffs/${choice.i.value}/public/answer`, { solution: built.solution, acknowledged: true });
+        handoff.public = { ...from, answers: [...(from.answers || []).filter(item => item.solutionId !== answer.solutionId), answer] };
+        showAnswer(); notice(answerArea, 'Posted on GitHub. The person who asked reviews it before applying anything.');
+        const links = node('p', undefined, 'public-links'); links.append(githubLink('Open your comment', answer.comment.url), node('span', ' · '), githubLink('Open your gist', answer.gist.url)); answerArea.append(links);
+      }, 'primary'));
+    }
+    choice.i.addEventListener('change', showAnswer); showAnswer();
   }
 
   // Requests a screen reader has already been told about (#26), so a redraw doesn't repeat them.

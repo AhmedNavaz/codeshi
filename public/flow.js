@@ -1,7 +1,7 @@
 (() => {
   'use strict';
-  // Normal-mode status cards (Activity in Agents, Your app in Run), Plan view shell transitions, and the Plan
-  // detail modal sheet (#107, #162, #194).
+  // Normal-mode status cards (Activity in Agents, Your app in Run), Plan / Deck shell transitions, and the detail
+  // modal sheet (#107, #162, #194, #203).
   const $ = id => document.getElementById(id), api = window.relayUI, shell = $('app-shell');
   const t = text => window.codeshiText ? window.codeshiText.t(text) : text; // i18n-ignore
   if (!api || !shell) return;
@@ -14,11 +14,15 @@
   const agentNames = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini' };
   const agentName = (provider, local = false) => local ? 'The local model' : agentNames[provider] || 'The agent';
 
-  // The window shows one of two views: Normal or Plan (#162). Auto routing is its own setting, chosen in the
-  // model picker in either view.
+  // The window shows Normal, Plan (#162) or Workspace Deck (#203). Auto routing is its own setting, chosen in the
+  // model picker.
   const VIEW_KEY = 'throughline:view';
   let view = 'normal', saved = null, scheduled = false, restored = false;
   const planButton = $('open-plan'), planLabel = $('open-plan-label');
+  const deckButton = $('open-deck'), deckLabel = $('open-deck-label'), deckBadge = $('open-deck-state');
+  const sidebarDeck = $('sidebar-open-deck'), sidebarDeckDot = $('sidebar-deck-dot');
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || ''), deckShortcut = mac ? '⇧⌘D' : 'Ctrl+Shift+D';
+  const availableProjects = () => (api.getState().projects || []).filter(project => project.available !== false);
   const routing = () => api.getState().conversation?.routing || null, routed = () => Boolean(routing());
   const modeChanged = () => window.dispatchEvent(new CustomEvent('relay-flow', { detail: { on: false, view, routed: routed() } }));
 
@@ -49,7 +53,7 @@
   };
   const panelAPI = name => { const key = { agents: 'relayAgents', timeline: 'relayTimeline', git: 'relayGit', brief: 'relayBrief', review: 'relayReviews' }[name]; return key ? window[key] : null; };
 
-  // Plan has no docked side panels: any panel opened there, such as Agents from ⌘K, shows in this sheet instead.
+  // Plan and Deck have no docked side panels: any panel opened there, such as Agents from ⌘K, shows in this sheet instead.
   const sheeted = () => view !== 'normal';
   function releaseDetail() {
     if (!detailPanel) return;
@@ -64,6 +68,9 @@
     detailPanel = name;
     detailScope = scope();
     const [title, description] = panelInfo[name];
+    const surface = view === 'deck' ? 'Deck' : 'Plan', eyebrow = detail?.querySelector('.flow-detail-eyebrow'), closeBtn = $('flow-detail-close');
+    if (eyebrow) eyebrow.textContent = `${surface} / Details`;
+    if (closeBtn) { const x = node('span', '', '×'); x.setAttribute('aria-hidden', 'true'); closeBtn.replaceChildren(`Back to ${surface} `, x); }
     $('flow-detail-title').textContent = title; $('flow-detail-description').textContent = description;
     detailBody.append($(`${name}-panel`));
     if (!detail.open) detail.showModal();
@@ -132,7 +139,7 @@
     move();
     if (focused && focused !== document.body && focused !== document.activeElement && focused.isConnected && !focused.closest('[hidden]')) focused.focus({ preventScroll: true });
   }
-  // In Plan view the header spans the whole window; returning to Normal puts it back in the main column.
+  // In Plan and Deck views the header spans the whole window; returning to Normal puts it back in the main column.
   const header = $('conversation-header');
   let headerMarker = null;
   function liftHeader() {
@@ -389,7 +396,7 @@
   }
 
   const renderers = { activity: renderActivity, app: renderApp };
-  const VIEW_NOTES = { normal: 'Normal view.', plan: 'Plan view. The chat is on the right.' };
+  const VIEW_NOTES = { normal: 'Normal view.', plan: 'Plan view. The chat is on the right.', deck: 'Workspace Deck.' };
   function applyView(target, remember) {
     const from = view;
     if (from === target) return false;
@@ -399,6 +406,7 @@
       if (saved.bottom) window.relayPanel?.hide?.();
     } else closeDetail();
     if (from === 'plan') { shell.classList.remove('plan'); window.relayBoard?.hide?.(); }
+    if (from === 'deck') { shell.classList.remove('deck'); window.relayDeck?.hide?.(); }
     view = target;
     if (target === 'normal') {
       window.relayPanel?.hide?.();
@@ -406,22 +414,27 @@
       keepFocus(dropHeader);
       if (previous?.panel) api.showSidePanel?.(previous.panel);
       if (previous?.bottom) window.relayPanel?.show?.(previous.bottom);
-    } else {
+    } else if (target === 'plan') {
       keepFocus(liftHeader);
       shell.classList.add('plan');
       window.relayBoard?.show?.();
+    } else if (target === 'deck') {
+      keepFocus(liftHeader);
+      shell.classList.add('deck');
+      window.relayDeck?.show?.();
     }
-    if (remember) write(VIEW_KEY, view === 'plan' ? 'plan' : 'chat');
+    if (remember) write(VIEW_KEY, view === 'plan' ? 'plan' : view === 'deck' ? 'deck' : 'chat');
     render();
     modeChanged();
     api.announce?.(VIEW_NOTES[view]);
     return true;
   }
   function changeView(target, remember = true) {
-    if (!['normal', 'plan'].includes(target)) return false;
+    if (!['normal', 'plan', 'deck'].includes(target)) return false;
     if (target === view) return true;
     if (target === 'plan' && window.relayExperimental?.enabled('plan') === false) { api.showNotice?.('The Plan is turned off. Turn it on in Settings › Experimental.'); return false; }
-    if (!api.getState().projectId) { if (target === 'plan') api.showNotice?.('Open a workspace to use the Plan.'); return false; }
+    if (target === 'plan' && !api.getState().projectId) { api.showNotice?.('Open a workspace to use the Plan.'); return false; }
+    if (target === 'deck' && availableProjects().length < 2) { api.showNotice?.('Add a second workspace to use Workspace Deck.'); return false; }
     // A card with unsaved edits asks before the Plan goes.
     if (view === 'plan' && window.relayBoard?.canLeave?.() === false) return false;
     return applyView(target, remember);
@@ -433,10 +446,14 @@
       mark.hidden = view === 'normal';
       mark.dataset.view = view;
       const word = mark.querySelector('.flow-brand-name');
-      if (word && word.textContent !== 'Plan') word.textContent = 'Plan';
-      // The workspace name opens the workspace menu, since Plan has no sidebar to switch from.
-      const name = state.projects?.find(project => project.id === state.projectId)?.name || '', button = $('flow-brand-workspace');
-      if (button) {
+      const titleWord = view === 'deck' ? 'Deck' : 'Plan';
+      if (word && word.textContent !== titleWord) word.textContent = titleWord;
+      const button = $('flow-brand-workspace');
+      if (button && view === 'deck') {
+        button.hidden = true;
+      } else if (button) {
+        // The workspace name opens the workspace menu, since Plan has no sidebar to switch from.
+        const name = state.projects?.find(project => project.id === state.projectId)?.name || '';
         const others = (state.projects || []).filter(project => project.id !== state.projectId && project.available !== false);
         const waiting = others.reduce((sum, project) => sum + (project.pendingApprovals || 0), 0), working = others.filter(project => project.runningConversationId).length;
         const note = [waiting ? `${plural(waiting, 'approval')} waiting in other workspaces` : '', working ? `${working === 1 ? 'An agent is' : `${working} agents are`} working in ${working === 1 ? 'another workspace' : 'other workspaces'}` : ''].filter(Boolean).join('; ');
@@ -453,7 +470,28 @@
     }
   }
   function render() {
-    const state = api.getState(), noWorkspace = !state.projectId, inPlan = view === 'plan';
+    const state = api.getState(), noWorkspace = !state.projectId, inPlan = view === 'plan', inDeck = view === 'deck';
+    const others = availableProjects().filter(project => project.id !== state.projectId);
+    const otherWaiting = others.reduce((sum, project) => sum + (project.pendingApprovals || 0), 0);
+    const canDeck = availableProjects().length >= 2;
+    if (deckButton) {
+      deckButton.hidden = !canDeck && !inDeck;
+      deckButton.setAttribute('aria-pressed', String(inDeck));
+      const label = inDeck ? t('Exit Deck') : t('Deck');
+      if (deckLabel && deckLabel.textContent !== label) deckLabel.textContent = label;
+      const deckTitle = inDeck ? t('Exit Deck: return to your workspace') : `${t('Workspace Deck: steer 2–4 workspaces side by side')}${otherWaiting ? ` · ${plural(otherWaiting, 'approval')} waiting` : ''} (${deckShortcut})`;
+      if (deckButton.title !== deckTitle) { deckButton.title = deckTitle; deckButton.setAttribute('aria-label', deckTitle); }
+      if (deckBadge) {
+        deckBadge.hidden = inDeck || !otherWaiting;
+        if (otherWaiting) deckBadge.textContent = String(otherWaiting);
+      }
+    }
+    if (sidebarDeck) {
+      sidebarDeck.hidden = !canDeck;
+      const sideTitle = `${t('Workspace Deck: steer 2–4 workspaces side by side')}${otherWaiting ? ` · ${plural(otherWaiting, 'approval')} waiting` : ''} (${deckShortcut})`;
+      if (sidebarDeck.title !== sideTitle) { sidebarDeck.title = sideTitle; sidebarDeck.setAttribute('aria-label', sideTitle); }
+      if (sidebarDeckDot) sidebarDeckDot.hidden = !otherWaiting;
+    }
     if (planButton) {
       planButton.setAttribute('aria-pressed', String(inPlan));
       planButton.setAttribute('aria-disabled', 'false');
@@ -471,8 +509,8 @@
       }
     }
     brand();
-    // The Lounge opens in Normal view; the Plan has its own canvas.
-    const lounge = Boolean(state.projectId) && !inPlan, loungeToggle = $('toggle-flow-lounge');
+    // The Lounge opens in Normal view; Plan and Deck have their own full-window surfaces.
+    const lounge = Boolean(state.projectId) && view === 'normal', loungeToggle = $('toggle-flow-lounge');
     if (loungeToggle) loungeToggle.hidden = !lounge;
     if (window.relayFlowLounge?.sync) window.relayFlowLounge.sync(lounge);
     renderNormal();
@@ -497,6 +535,8 @@
   function schedule() { if (scheduled) return; scheduled = true; Promise.resolve().then(() => { scheduled = false; render(); }); }
 
   planButton?.addEventListener('click', () => changeView(view === 'plan' ? 'normal' : 'plan'));
+  deckButton?.addEventListener('click', () => changeView(view === 'deck' ? 'normal' : 'deck'));
+  sidebarDeck?.addEventListener('click', () => changeView('deck'));
   window.relayExperimental?.onChange(() => { if (view === 'plan' && window.relayExperimental.enabled('plan') === false) changeView('normal'); schedule(); });
   api.wireWorkspaceButton?.($('flow-brand-workspace'));
   $('flow-detail-close')?.addEventListener('click', closeDetail);
@@ -522,9 +562,12 @@
     const has = Boolean(api.getState().projectId);
     if (has && api.getState().ready && !restored) {
       restored = true;
-      if (read(VIEW_KEY) === 'plan' && view === 'normal' && window.relayExperimental?.enabled('plan') !== false) applyView('plan', false);
+      const remembered = read(VIEW_KEY);
+      if (remembered === 'plan' && view === 'normal' && window.relayExperimental?.enabled('plan') !== false) applyView('plan', false);
+      else if (remembered === 'deck' && view === 'normal' && availableProjects().length >= 2) applyView('deck', false);
     }
     if (!has && view !== 'normal') applyView('normal', false);
+    if (view === 'deck' && api.getState().projectsLoaded && availableProjects().length < 2) applyView('normal', false);
     const idle = has && api.getState().ready && !api.isRunning();
     if (idle && needsManualControl()) releaseRouting();
     schedule();
@@ -533,10 +576,13 @@
 
   window.relayFlow = {
     plan: () => changeView('plan'),
+    deck: () => changeView('deck'),
+    toggleDeck: () => changeView(view === 'deck' ? 'normal' : 'deck'),
     leave: () => changeView('normal'),
     setView: changeView,
     view: () => view,
     isPlan: () => view === 'plan',
+    isDeck: () => view === 'deck',
     isRouted: routed,
     isOn: () => false,
     isLocked: () => false,

@@ -1634,16 +1634,60 @@ button.commit-hash:hover { text-decoration: underline; }
 .memory-copy-retire input { margin: 2px 0 0; }
 .brief-label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
 .brief-note { display: block; width: 100%; padding: 6px 8px; border: 1px solid var(--input-border); border-radius: var(--radius); background: var(--surface-input); color: var(--text); font: inherit; resize: vertical; }
-.routing-options { display: grid; gap: 2px; }
-.routing-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; transition: background .12s; }
-.routing-option:hover:enabled, .routing-option:focus-visible { background: var(--hover); outline: 0; }
-.routing-option:disabled { opacity: .6; }
-.routing-option-mark { position: relative; flex: none; width: 14px; height: 14px; margin-top: 2px; border: 1.5px solid var(--faint); border-radius: 50%; }
-.routing-option[aria-checked="true"] .routing-option-mark { border-color: var(--link); }
-.routing-option[aria-checked="true"] .routing-option-mark::after { content: ""; position: absolute; inset: 2.5px; border-radius: 50%; background: var(--link); }
-.routing-option-text { display: grid; gap: 1px; min-width: 0; }
-.routing-option-text strong { color: var(--text-strong); font-size: 12.5px; font-weight: 500; }
-.routing-option-text small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+/* Routing: the mode as one segmented switch, the chosen mode's line, then what routing did in this chat. */
+.routing-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 8px; background: var(--chip-bg); }
+.routing-option { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; transition: background .12s, color .12s; }
+.routing-option strong { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.routing-option .agent-icon { flex: none; opacity: .75; }
+.routing-option:hover:enabled { color: var(--text); }
+.routing-option:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.routing-option[aria-checked="true"] { background: var(--surface-strong); color: var(--text-strong); box-shadow: var(--shadow-sm); }
+.routing-option[aria-checked="true"] .agent-icon { opacity: 1; }
+.routing-option:disabled { cursor: default; }
+.routing-option:disabled:not([aria-checked="true"]) { opacity: .55; }
+.routing-mode-hint { margin: 8px 2px 0; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.routing-status { display: grid; gap: 10px; margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface-strong) 45%, transparent); }
+.routing-rules { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.routing-rule { padding: 1px 7px; border-radius: 999px; background: var(--chip-bg); color: var(--muted); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.routing-now { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--muted); font-size: 12px; }
+.routing-now strong { color: var(--text-strong); font-weight: 500; white-space: nowrap; }
+.routing-now span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.routing-pulse { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.routing-status-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.routing-status-title { color: var(--text-strong); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.routing-status-count { color: var(--faint); font-size: 11px; }
+.routing-mix { display: grid; gap: 6px; }
+.routing-mix-bar { display: flex; gap: 2px; height: 6px; overflow: hidden; border-radius: 999px; }
+.routing-mix-part { flex-basis: 0; min-width: 4px; background: var(--muted); }
+.routing-mix-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; }
+.routing-mix-entry { display: inline-flex; align-items: center; gap: 5px; }
+.routing-mix-entry b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.routing-mix-swatch { width: 7px; height: 7px; border-radius: 2px; background: var(--muted); }
+:is(.routing-mix-part, .routing-mix-swatch)[data-agent="codex"] { background: var(--codex); }
+:is(.routing-mix-part, .routing-mix-swatch)[data-agent="claude"] { background: var(--claude); }
+:is(.routing-mix-part, .routing-mix-swatch)[data-agent="gemini"] { background: var(--gemini); }
+.routing-picks { display: grid; gap: 2px; margin: 0 -4px; padding: 0; list-style: none; }
+.routing-pick { display: grid; gap: 2px; padding: 6px 4px; border-radius: 6px; }
+.routing-pick + .routing-pick { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 0; }
+.routing-pick-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.routing-pick .agent-icon { flex: none; color: var(--muted); }
+.routing-pick[data-agent="codex"] .agent-icon { color: var(--codex); }
+.routing-pick[data-agent="claude"] .agent-icon { color: var(--claude); }
+.routing-pick[data-agent="gemini"] .agent-icon { color: var(--gemini); }
+.routing-pick-who { display: flex; align-items: baseline; gap: 6px; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.routing-pick-who strong { color: var(--text-strong); font-size: 12px; font-weight: 500; }
+.routing-pick-model { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; }
+.routing-pick-effort { flex: none; padding: 0 5px; border-radius: 4px; background: var(--chip-bg); color: var(--muted); font-size: 10.5px; line-height: 16px; }
+.routing-pick-state { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.routing-pick[data-tone="live"] .routing-pick-state { color: var(--text); }
+.routing-pick-why { display: -webkit-box; margin: 0; padding-left: 19px; overflow: hidden; color: var(--muted); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.routing-pick-outcome { margin-right: 6px; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); font-size: 10.5px; line-height: 16px; white-space: nowrap; }
+.routing-pick[data-tone="bad"] .routing-pick-outcome { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.routing-pick[data-tone="muted"] .routing-pick-outcome { background: var(--chip-bg); color: var(--muted); }
+.routing-pick-kind { color: var(--text); }
+.routing-pick-reason::before { content: " · "; color: var(--faint); }
+.routing-empty { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) { .routing-pulse { animation: none; } }
 .agents-switch { display: flex; align-items: flex-start; gap: 8px; margin: 10px 8px 0; color: var(--text); font-size: 12px; line-height: 1.45; cursor: pointer; }
 .agents-switch input { margin-top: 2px; }
 .agents-switch small { display: block; color: var(--faint); font-size: 11.5px; }
