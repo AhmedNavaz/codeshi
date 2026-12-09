@@ -2,7 +2,7 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
-## [1.5.0] - 2026-12-09
+## [1.5.0] - 2026-12-10
 
 ### Added
 - **Race mode** ([#16](https://github.com/AhmedNavaz/codeshi/issues/16)). Ask two agents to work on the same task in separate copies, compare their results and choose one to review and merge.
