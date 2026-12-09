@@ -44,7 +44,21 @@
 .terminal-start { display: grid; justify-items: start; gap: 8px; padding: 14px 18px; }
 .terminal-start[hidden] { display: none; }
 .terminal-start-title { margin: 0; color: var(--text-strong); font-size: 12.5px; font-weight: 600; }
-.terminal-folders { margin: 0; }
+.terminal-start-description { margin: 0; color: var(--muted); font-size: 13px; }
+.terminal-picker { overflow-y: auto; }
+.terminal-picker .terminal-start { width: min(100%, 520px); margin: auto; padding: 36px 24px; gap: 8px; }
+.terminal-picker .terminal-start-title { font-size: 20px; font-weight: 600; letter-spacing: -.3px; }
+.terminal-picker-icon { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
+.terminal-picker-icon::before { content: ''; width: 22px; height: 22px; background: currentColor; mask: var(--icon-terminal) center / contain no-repeat; -webkit-mask: var(--icon-terminal) center / contain no-repeat; }
+.terminal-folders, .terminal-folders.command-chips { display: grid; gap: 4px; width: 100%; min-width: 0; margin: 12px 0 0; padding: 5px; border: 1px solid var(--border); border-radius: 10px; background: transparent; }
+.terminal-folder { display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%; min-height: 62px; padding: 10px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; }
+.terminal-folder::before { content: ''; width: 20px; height: 20px; flex: none; background: var(--muted); mask: var(--icon-folder) center / contain no-repeat; -webkit-mask: var(--icon-folder) center / contain no-repeat; }
+.terminal-folder::after { content: '→'; margin-left: auto; color: var(--faint); font-size: 17px; }
+.terminal-folder-details { display: grid; gap: 3px; min-width: 0; }
+.terminal-folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
+.terminal-folder-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font: 11px/1.4 var(--mono); }
+.terminal-folder:hover:enabled { background: var(--hover); color: var(--text-strong); }
+.terminal-folder:focus-visible { background: var(--hover); outline: 2px solid var(--focus); outline-offset: -2px; }
 
 /* The body: the open shell's panes, with the list of shells at the right. */
 .terminal-body { display: flex; flex: 1; min-height: 0; }

@@ -73,7 +73,7 @@
     }
     const checkpointBytes = summary.workspaces.reduce((sum, item) => sum + item.checkpointBytes, 0);
     const extras = node('fieldset', undefined, 'backup-list'); extras.append(node('legend', t('Also include'), 'brief-label'));
-    if (checkpointBytes) extras.append(check(t('Checkpoints'), t('Undo and Timeline restore keep working on the other computer. Adds up to {size}.', { size: bytes(checkpointBytes) }), exportChoice.checkpoints, on => { exportChoice.checkpoints = on; total(); }));
+    if (checkpointBytes) extras.append(check(t('Checkpoints'), t('Undo and History restore keep working on the other computer. Adds up to {size}.', { size: bytes(checkpointBytes) }), exportChoice.checkpoints, on => { exportChoice.checkpoints = on; total(); }));
     extras.append(check(t('Settings'), t('Theme, language, alerts, handoffs, testing and the default agent.'), exportChoice.settings, on => { exportChoice.settings = on; }));
     const size = node('p', '', 'backup-note'); size.id = 'backup-size';
     return [list, extras, size];

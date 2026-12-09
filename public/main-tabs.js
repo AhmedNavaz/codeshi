@@ -8,6 +8,18 @@
   const project = () => api.getState().projectId;
   const normal = () => window.relayFlow?.view?.() !== 'plan';
   const node = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  function actionIcon(button, paths) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) { const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', d); svg.append(path); }
+    button.append(svg);
+  }
+  const tools = node('div', 'main-tab-tools'), split = node('button', 'tab-action main-tab-split');
+  split.type = 'button'; split.id = 'main-tab-split'; split.title = 'Open the selected tab beside chat';
+  actionIcon(split, ['M4 5h16v14H4z', 'M12 5v14']);
+  split.append(node('span', '', 'Split'));
+  split.addEventListener('click', () => { const ws = workspace(); if (ws.active !== 'chat') openBeside(ws.active); });
+  tools.append(split, $('main-tab-new')); strip.append(tools);
   let serial = 0, dragged = null, dragging = null, rendering = false, renaming = null;
   function workspace(id = project()) {
     if (!workspaces.has(id)) {
@@ -21,11 +33,12 @@
     const ws = workspace(id), previous = Array.isArray(saved[id]?.tabs) ? saved[id].tabs : [];
     // Modules restore asynchronously. Keep descriptors and original order until the person reorders tabs.
     const seen = new Set(), tabs = [];
-    const currentOf = key => { const e = ws.entries.get(key); return { id: e.id, title: e.title, ...(e.customTitle ? { customTitle: e.customTitle } : {}), kind: e.kind, restore: e.restore }; };
+    const currentOf = key => { const e = ws.entries.get(key); return { id: e.id, title: e.title, ...(e.customTitle ? { customTitle: e.customTitle } : {}), ...(e.ephemeral ? { ephemeral: true } : {}), kind: e.kind, restore: e.restore }; };
     if (ws.savedOrder.length) for (const old of previous) { if (ws.removed?.has(old.id) || seen.has(old.id)) continue; seen.add(old.id); tabs.push(ws.entries.has(old.id) ? currentOf(old.id) : old); }
     for (const key of ws.order) if (!seen.has(key)) { seen.add(key); tabs.push(currentOf(key)); }
     for (const old of previous) if (!seen.has(old.id) && !ws.removed?.has(old.id)) { seen.add(old.id); tabs.push(old); }
-    saved[id] = { tabs: tabs.slice(0, 60), active: ws.active, beside: ws.beside, ratio: ws.ratio };
+    // An ephemeral tab (a file that can't be read again after a restart) isn't remembered.
+    saved[id] = { tabs: tabs.filter(tab => !tab.ephemeral).slice(0, 60), active: ws.active, beside: ws.beside, ratio: ws.ratio };
     try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch { /* Tabs still work without storage. */ }
   }
   const isVisible = (id, projectId = project()) => projectId === project() && normal() && (workspace(projectId).active === id || workspace(projectId).beside === id && workspace(projectId).active === 'chat');
@@ -46,6 +59,8 @@
       $('tab-beside-title').textContent = beside?.title || '';
       $('main-tab-chat').setAttribute('aria-selected', String(!active));
       $('main-tab-chat').tabIndex = active ? -1 : 0;
+      split.disabled = !active;
+      split.setAttribute('aria-label', active ? `Open ${active.title} beside chat` : 'Select a tab to open beside chat');
       for (const [scope, other] of workspaces) for (const entry of other.entries.values()) {
         const front = on && scope === id && (entry === active || entry === beside);
         const host = front ? entry === beside ? $('tab-secondary') : $('tab-primary') : $('tab-parking');
@@ -55,13 +70,16 @@
         entry.button.tabIndex = scope === id && entry === active ? 0 : -1;
         entry.row.hidden = scope !== id;
         entry.row.dataset.state = entry.state || 'stopped';
+        entry.row.dataset.kind = entry.kind || '';
+        // A preview tab (opened with one click) is replaced by the next one until it's kept, as in VS Code.
+        entry.row.classList.toggle('tab-transient', Boolean(entry.transient));
+        entry.row.classList.toggle('tab-dirty', Boolean(entry.dirty));
         entry.row.classList.toggle('tab-unread', Boolean(entry.unread));
         entry.row.classList.toggle('tab-in-split', scope === id && entry === beside);
         entry.marker.textContent = entry.state === 'failed' ? '!' : entry.state === 'finished' ? '✓' : entry.state === 'restart' ? '↻' : '•';
         entry.marker.setAttribute('aria-label', `${entry.state || 'stopped'}${entry.unread ? ', new output' : ''}`);
         entry.label.textContent = entry.title;
-        entry.button.title = `${entry.title} · ${entry.state || 'stopped'}${entry.unread ? ' · New output' : ''}`;
-        entry.besideButton?.setAttribute('aria-label', `Open ${entry.title} beside chat`);
+        entry.button.title = entry.tooltip || `${entry.title} · ${entry.state || 'stopped'}${entry.unread ? ' · New output' : ''}`;
         entry.closeButton?.setAttribute('aria-label', `Close ${entry.title}`);
       }
       // Rows move only when they are out of order: moving a row takes focus from a tab name being typed in it, and
@@ -135,18 +153,19 @@
       const row = node('span', 'work-tab'), button = node('button', 'main-tab'), label = node('span', 'main-tab-label'), marker = node('span', 'main-tab-state');
       button.type = 'button'; button.id = `work-tab-${++serial}`; button.setAttribute('role', 'tab'); row.dataset.tabId = spec.id;
       button.append(marker, label); row.append(button);
-      const beside = node('button', 'tab-action', '◧'); beside.type = 'button'; beside.title = 'Open beside chat'; beside.setAttribute('aria-label', `Open ${entry.title} beside chat`);
-      beside.addEventListener('click', () => openBeside(entry.id));
-      const end = node('button', 'tab-action', '×'); end.type = 'button'; end.title = 'Close tab'; end.setAttribute('aria-label', `Close ${entry.title}`);
-      end.addEventListener('click', () => close(entry.id, entry.projectId)); row.append(beside, end);
-      button.addEventListener('click', () => select(entry.id)); button.addEventListener('dblclick', () => rename(entry));
+      const end = node('button', 'tab-action tab-action-close'); end.type = 'button'; end.title = 'Close tab'; end.setAttribute('aria-label', `Close ${entry.title}`);
+      actionIcon(end, ['M6.5 6.5l11 11', 'M17.5 6.5l-11 11']);
+      end.addEventListener('click', () => close(entry.id, entry.projectId)); row.append(end);
+      row.addEventListener('auxclick', e => { if (e.button === 1) { e.preventDefault(); close(entry.id, entry.projectId); } });
+      // A tab that can't be renamed (a file) is kept open by a double-click instead.
+      button.addEventListener('click', () => select(entry.id)); button.addEventListener('dblclick', () => { if (entry.renamable === false) { if (entry.transient) call(entry.onPin); } else rename(entry); });
       button.draggable = true;
       button.addEventListener('dragstart', e => { dragged = entry.id; e.dataTransfer?.setData('text/plain', entry.id); });
       button.addEventListener('dragend', () => { dragged = null; area.classList.remove('tab-drop-beside'); });
       row.addEventListener('dragover', e => { if (dragged) e.preventDefault(); });
       row.addEventListener('drop', e => { if (dragged) { e.preventDefault(); move(dragged, entry.id); dragged = null; } });
-      button.addEventListener('keydown', e => { if (e.key === 'F2') { e.preventDefault(); rename(entry); } if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); const next = ws.order[ws.order.indexOf(entry.id) + (e.key === 'ArrowRight' ? 1 : -1)]; if (next) move(entry.id, next); button.focus(); } });
-      Object.assign(entry, { row, button, label, marker, besideButton: beside, closeButton: end }); ws.entries.set(spec.id, entry); ws.order.push(spec.id);
+      button.addEventListener('keydown', e => { if (e.key === 'F2' && entry.renamable !== false) { e.preventDefault(); rename(entry); } if (e.altKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); const next = ws.order[ws.order.indexOf(entry.id) + (e.key === 'ArrowRight' ? 1 : -1)]; if (next) move(entry.id, next); button.focus(); } });
+      Object.assign(entry, { row, button, label, marker, closeButton: end }); ws.entries.set(spec.id, entry); ws.order.push(spec.id);
       if (ws.savedOrder.length) ws.order.sort((a, b) => (ws.savedOrder.includes(a) ? ws.savedOrder.indexOf(a) : 1000) - (ws.savedOrder.includes(b) ? ws.savedOrder.indexOf(b) : 1000));
     } else {
       const customTitle = spec.customTitle ?? entry.customTitle;
@@ -204,6 +223,6 @@
   let lastProject;
   window.addEventListener('relay-state', () => { if (lastProject === project()) return; lastProject = project(); render(); const ws = workspace(); call(ws.entries.get(ws.active === 'chat' ? ws.beside : ws.active)?.onSelect); });
   window.addEventListener('relay-flow', render);
-  window.relayTabs = { upsert, select, remove, close, openBeside, notify, isVisible, adopt, renaming: () => Boolean(renaming?.isConnected), isActive: (id, scope = project()) => scope === project() && workspace(scope).active === id, active: () => workspace().focused || workspace().active, showChat: () => select('chat'), getSaved: (id, kind) => (Array.isArray(saved[id]?.tabs) ? saved[id].tabs : []).filter(t => !kind || t.kind === kind).map(t => ({ ...t })), render };
+  window.relayTabs = { upsert, select, remove, close, openBeside, move, notify, isVisible, adopt, renaming: () => Boolean(renaming?.isConnected), isActive: (id, scope = project()) => scope === project() && workspace(scope).active === id, active: () => workspace().focused || workspace().active, showChat: () => select('chat'), getSaved: (id, kind) => (Array.isArray(saved[id]?.tabs) ? saved[id].tabs : []).filter(t => !kind || t.kind === kind).map(t => ({ ...t })), render };
   render();
 })();

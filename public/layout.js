@@ -37,11 +37,11 @@
   window.addEventListener('pagehide', () => endDrag());
   document.addEventListener('visibilitychange', () => { if (document.hidden) endDrag(); });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && dragging) { event.preventDefault(); endDrag(); } }, true);
-  const sidePanels = () => ['agents-panel', 'brief-panel', 'timeline-panel', 'review-panel'].map($).filter(Boolean);
+  const sidePanels = () => ['agents-panel', 'brief-panel', 'review-panel'].map($).filter(Boolean);
 
   // name: [how to measure the current size, how to apply a size, min, max, axis, sign, label]
   const sections = {
-    sidebar: { measure: () => document.querySelector('.sidebar')?.getBoundingClientRect().width, apply: value => value ? root.style.setProperty('--sidebar-width', value + 'px') : root.style.removeProperty('--sidebar-width'), min: 260, max: 520, axis: 'x', sign: 1, label: 'Resize the sidebar' },
+    sidebar: { measure: () => document.querySelector('.sidebar')?.getBoundingClientRect().width, apply: value => value ? root.style.setProperty('--sidebar-width', value + 'px') : root.style.removeProperty('--sidebar-width'), min: 300, max: 520, axis: 'x', sign: 1, label: 'Resize the sidebar' },
     inspector: { measure: () => sidePanels().find(panel => !panel.hidden)?.getBoundingClientRect().width, apply: value => value ? root.style.setProperty('--inspector-width', value + 'px') : root.style.removeProperty('--inspector-width'), min: 360, max: 720, axis: 'x', sign: -1, label: 'Resize the side panel' },
   };
   function set(name, value) {
@@ -99,7 +99,7 @@
     $('toggle-sidebar')?.setAttribute('aria-pressed', String(!shell?.classList.contains('sidebar-collapsed')));
     $('toggle-side-panel')?.setAttribute('aria-pressed', String(sidePanels().some(panel => !panel.hidden)));
     for (const id of ['toggle-sidebar', 'toggle-side-panel']) if ($(id)) $(id).disabled = flowing();
-    for (const [id, name] of [['agents-panel', 'agents'], ['brief-panel', 'brief'], ['timeline-panel', 'timeline']]) if ($(id) && !$(id).hidden) write(LAST_PANEL_KEY, name);
+    for (const [id, name] of [['agents-panel', 'agents'], ['brief-panel', 'brief']]) if ($(id) && !$(id).hidden) write(LAST_PANEL_KEY, name);
   }
   function setSidebar(collapsed) {
     endDrag();
@@ -113,11 +113,17 @@
     if (flowing()) return;
     if (!$('agents-panel')?.hidden) { write(LAST_PANEL_KEY, 'agents'); $('open-agents')?.click(); }
     else if (!$('brief-panel')?.hidden) { write(LAST_PANEL_KEY, 'brief'); window.relayBrief?.close(); }
-    else if (!$('timeline-panel')?.hidden) { write(LAST_PANEL_KEY, 'timeline'); window.relayTimeline?.close(); }
     else if (!$('review-panel')?.hidden) window.relayReviews?.closePanel?.();
-    else { const last = read(LAST_PANEL_KEY); if (last === 'timeline') window.relayTimeline?.open(); else if (last === 'brief') window.relayBrief?.open(); else $('open-agents')?.click(); }
+    else { const last = read(LAST_PANEL_KEY); if (last === 'brief') window.relayBrief?.open(); else $('open-agents')?.click(); }
     sync();
   });
+  document.querySelectorAll('[data-open-panel]').forEach(button => button.addEventListener('click', () => {
+    const name = button.dataset.openPanel;
+    if (name === 'agents') window.relayAgents?.open();
+    else if (name === 'brief') window.relayBrief?.open();
+    const panel = $(`${name}-panel`);
+    panel?.querySelector(`[data-panel="${name}"]`)?.focus();
+  }));
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(sync);
     for (const target of [...sidePanels(), shell].filter(Boolean)) observer.observe(target, { attributes: true, attributeFilter: ['hidden', 'disabled', 'class'] });

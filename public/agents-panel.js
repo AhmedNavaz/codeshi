@@ -10,9 +10,9 @@
   // Off is choosing the agent and model yourself.
   const options = [
     { mode: null, name: 'Off', hint: 'You choose the agent, model and effort in the message box.' },
-    { mode: 'saver', name: 'Saver', hint: 'Local rules only; uses light and standard models at low effort and spends allowance where it resets soonest.' },
-    { mode: 'smart', name: 'Smart', hint: 'Matches the model and effort to each message, and spends allowance where it resets soonest.' },
-    { mode: 'ultra', name: 'Ultra', hint: 'Strongest models and deepest effort first; steps down one tier only when needed.' },
+    { mode: 'saver', name: 'Saver', hint: 'Uses lighter models and local rules to conserve allowance.' },
+    { mode: 'smart', name: 'Smart', hint: 'Matches the model and effort to each message.' },
+    { mode: 'ultra', name: 'Ultra', hint: 'Starts with the strongest available models and deepest effort.' },
   ];
   const node = (tag, cls, text) => { const value = document.createElement(tag); if (cls) value.className = cls; if (text !== undefined) value.textContent = text; return value; };
   const routing = () => api.getState().conversation?.routing || null;
@@ -50,7 +50,7 @@
   // reason recorded when each was chosen. Read from the saved runs, with no model call; a reason is shown as recorded.
   const agentNames = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini' };
   const tierWords = { light: 'Small task', standard: 'Medium task', deep: 'Complex task' };
-  const PICKS_COUNTED = 20, PICKS_SHOWN = 4;
+  const PICKS_COUNTED = 20;
   const isLocal = run => run?.connection === 'local' || run?.local === true;
   const agentKey = run => isLocal(run) ? 'local' : run?.provider || 'unknown';
   const agentLabel = key => key === 'local' ? 'Local model' : agentNames[key] || 'Agent';
@@ -154,11 +154,12 @@
       parts.push(now);
     }
     if (list.length) {
+      const history = node('div', 'routing-history');
       const head = node('div', 'routing-status-head');
-      head.append(node('span', 'routing-status-title', 'Recent picks'), node('span', 'routing-status-count', `last ${list.length} in this chat`));
-      const rows = node('ol', 'routing-picks'); rows.append(...list.slice(0, PICKS_SHOWN).map(pickRow));
-      parts.push(head, mixBar(list), rows);
-    } else if (!assessing) parts.push(node('p', 'routing-empty', 'No routed messages in this chat yet. Each pick shows here with the agent, model and reason.'));
+      head.append(node('span', 'routing-status-title', 'Agent usage'), node('span', 'routing-status-count', `Last ${list.length} in this chat`));
+      const rows = node('ol', 'routing-picks'); rows.setAttribute('aria-label', 'Latest routing choice'); rows.append(pickRow(list[0]));
+      history.append(head, mixBar(list), node('div', 'routing-latest-label', 'Latest choice'), rows); parts.push(history);
+    } else if (!assessing) parts.push(node('p', 'routing-empty', 'No routed messages in this chat yet.'));
     host.replaceChildren(...parts);
   }
 
@@ -235,7 +236,7 @@
     window.dispatchEvent(new CustomEvent('relay-side-panel'));
     if (open) {
       window.relayGit?.close();
-      window.relayReviews?.closePanel?.(); window.relayTimeline?.close();
+      window.relayReviews?.closePanel?.();
       window.relayBrief?.close();
       loadPreferences();
       loadLocalRow();

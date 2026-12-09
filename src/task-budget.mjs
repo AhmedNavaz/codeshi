@@ -51,6 +51,7 @@ const knownCost = value => typeof value === 'number' && Number.isFinite(value) &
 // { provider, tokens }, or null when the record finishes no run that started. For the day's activity (src/activity.mjs).
 export function finishingRun(c, record) {
   if (record.type === 'routing_assessment_end') record = { ...record, type: 'review_result' };
+  else if (record.type === 'board_suggest_result' || record.type === 'board_split_result') record = { ...record, type: 'review_result', result: { ...(record.budget || {}), status: record.status } };
   const id = record.type === 'run_end' ? c.budgetActive : record.type === 'review_result' ? record.id : null;
   const entry = id && c.taskBudgets?.[c.taskOfRun?.[id]]?.active[id];
   if (!entry?.began || (record.type === 'review_result' && !entry.background)) return null;
@@ -77,11 +78,17 @@ function addFailure(state, { signature, kind, what, how, provider, runId, at }) 
 
 // Called for every journal record, when a run happens and again when the journal is read at startup, so both always agree.
 export function applyBudgetRecord(c, record) {
-  // Assessments share the task's measured budget, without counting as a review or a handoff. Reuse the auxiliary-run
-  // accounting path so reported usage, partial results and interrupted runs have the same semantics as reviewers.
+  // Assessments and Plan background jobs share the auxiliary-run accounting path without counting as a review or a handoff,
+  // so reported usage, working time, partial results and interrupted runs have the same semantics as background reviewers.
   if (record.type === 'routing_assessment_start') record = { ...record, type: 'background_review', review: { id: record.id, provider: record.provider, model: record.model, assessment: true } };
   else if (record.type === 'routing_assessment_metadata') record = { ...record, type: 'review_budget', began: record.metadata?.began };
   else if (record.type === 'routing_assessment_end') record = { ...record, type: 'review_result' };
+  else if (record.type === 'board_suggest' || record.type === 'board_split') {
+    const item = record.suggest || record.split || {};
+    record = { ...record, type: 'background_review', taskId: item.id, review: { id: item.id, provider: item.provider, model: item.model, assessment: true } };
+  } else if (record.type === 'board_suggest_process' || record.type === 'board_split_process') record = { ...record, type: 'review_process' };
+  else if (record.type === 'board_suggest_budget' || record.type === 'board_split_budget') record = { ...record, type: 'review_budget' };
+  else if (record.type === 'board_suggest_result' || record.type === 'board_split_result') record = { ...record, type: 'review_result', result: { ...(record.budget || {}), status: record.status } };
   if (['submission', 'run_end', 'background_review', 'review_budget', 'review_result', 'task_policy', 'task_failure', 'task_budget_stop', 'task_budget_extend', 'task_budget_reset'].includes(record.type) || record.type === 'run_metadata' && (record.metadata?.usage || record.metadata?.costUSD !== undefined || record.metadata?.account || record.metadata?.budgetEnforcement || record.metadata?.routingFallback)) c.taskBudgetRevision = record.seq;
   if (record.type === 'task_policy') { c.taskPolicy = record.policy; return; }
   if (record.type === 'submission') {
@@ -103,7 +110,7 @@ export function applyBudgetRecord(c, record) {
   if (record.type === 'review_process' || record.type === 'review_budget') {
     const state = c.taskBudgets?.[c.taskOfRun?.[record.id]], entry = state?.active[record.id];
     if (!entry?.background) return;
-    if (record.type === 'review_process' || record.began || record.metadata?.effectiveModel || record.metadata?.usage) entry.began = true;
+    if (record.type === 'review_process' || record.began || record.metadata?.effectiveModel || record.metadata?.usage || typeof record.metadata?.costUSD === 'number') entry.began = true;
     const metadata = record.metadata || {};
     if (metadata.budgetEnforcement) entry.budgetEnforcement = metadata.budgetEnforcement;
     if (metadata.usage) entry.usage = normalizeUsage(entry.provider, metadata.usage);
@@ -124,7 +131,7 @@ export function applyBudgetRecord(c, record) {
       else if (c.budgetTotals && !c.budgetTotals[switched.to]) c.budgetTotals[switched.to] = { input: null, output: null, cacheRead: null, cacheWrite: null, reasoning: null, costEstimateUSD: null };
     }
     if (metadata.budgetEnforcement) entry.budgetEnforcement = metadata.budgetEnforcement;
-    if (metadata.effectiveModel || metadata.usage) entry.began = true;
+    if (metadata.effectiveModel || metadata.usage || typeof metadata.costUSD === 'number') entry.began = true;
     if (metadata.account?.billingSource) entry.billing = metadata.account.billingSource;
     if (metadata.usage) entry.usage = normalizeUsage(entry.provider, metadata.usage, { previous: c.budgetTotals?.[entry.provider] });
     if (entry.usage?.source === 'claude-model-usage-total') entry.costUSD = entry.usage.costEstimateUSD;
@@ -135,7 +142,7 @@ export function applyBudgetRecord(c, record) {
     const id = record.type === 'run_end' ? c.budgetActive : record.id, taskId = id && c.taskOfRun?.[id], state = taskId && c.taskBudgets?.[taskId], entry = state?.active[id];
     if (record.type === 'run_end') { c.budgetLast = entry ? { provider: entry.provider } : c.budgetLast; c.budgetActive = null; }
     if (!entry) return;
-    if (record.type === 'review_result') { const result = record.result || {}; if (result.usage) entry.usage = normalizeUsage(entry.provider, result.usage); if (entry.usage?.source === 'claude-model-usage-total') entry.costUSD = entry.usage.costEstimateUSD; else if (typeof result.costUSD === 'number') entry.costUSD = result.costUSD; if (result.billingSource) entry.billing = result.billingSource; if (result.budgetEnforcement) entry.budgetEnforcement = result.budgetEnforcement; if (result.usage || result.status === 'complete') entry.began = true; }
+    if (record.type === 'review_result') { const result = record.result || {}; if (result.usage) entry.usage = normalizeUsage(entry.provider, result.usage); if (entry.usage?.source === 'claude-model-usage-total') entry.costUSD = entry.usage.costEstimateUSD; else if (typeof result.costUSD === 'number') entry.costUSD = result.costUSD; if (result.billingSource) entry.billing = result.billingSource; if (result.budgetEnforcement) entry.budgetEnforcement = result.budgetEnforcement; if (result.usage || typeof result.costUSD === 'number' || result.status === 'complete') entry.began = true; }
     delete state.active[id];
     // A run refused before anything started used nothing, so what it reserved goes back.
     if (!entry.began) { state.runs--; if (entry.counted) state[entry.counted]--; return; }
@@ -233,15 +240,16 @@ export class TaskBudgets {
   // shared on the part's lane: it returns what the message and the other parts have used, or null for a task of its own.
   sharedOf(c, state) {
     const extra = c && state && this.shared ? this.shared(c, state.taskId) : null;
-    return extra ? { workingMs: 0, tokens: 0, spendUSD: 0, retries: 0, reviews: 0, handoffs: 0, runsWithoutUsage: 0, runsWithPartialUsage: 0, runsWithoutCost: 0, ...extra } : null;
+    return extra ? { workingMs: 0, tokens: 0, spendUSD: 0, retries: 0, reviews: 0, handoffs: 0, runsWithoutUsage: 0, runsWithPartialUsage: 0, runsWithoutCost: 0, running: 0, ...extra } : null;
   }
 
   policy(c) { return { ...defaultPolicy(), ...(c.taskPolicy || {}) }; }
   setPolicy(c, input) {
     const current = this.policy(c), policy = validatePolicy(input, current);
-    if (MEASURED_LIMITS.some(key => policy[key] !== null && policy[key] !== current[key]) && Object.values(c.taskBudgets || {}).some(state => Object.keys(state.active).length > 1)) throw fail('Wait until only one agent is working on each task before changing its measured limits.', 409);
+    if (MEASURED_LIMITS.some(key => policy[key] !== null && policy[key] !== current[key]) && (Object.values(c.taskBudgets || {}).some(state => Object.keys(state.active).length > 1) || this.broker.tasks?.cannotChangeMeasured?.(c, current, policy))) throw fail('Wait until only one agent is working on each task before changing its measured limits.', 409);
     this.broker.record(c, { type: 'task_policy', policy });
     for (const { run, ...context } of this.watches.values()) if (context.c === c) { this.check(run); this.watch(run, context); }
+    this.broker.tasks?.syncPolicies?.(c);
     return this.view(c);
   }
   limits(c, state) { const policy = this.policy(c), limits = { ...policy }; for (const [key, add] of Object.entries(state?.extra || {})) if (typeof limits[key] === 'number') limits[key] += add; return limits; }
@@ -277,19 +285,21 @@ export class TaskBudgets {
     const key = local ? 'local' : provider, permitted = this.allows(c, key, model);
     if (!permitted.allowed) return { limit: 'allowed', message: permitted.reason };
     if (!task?.id) return null;
-    const state = c.taskBudgets?.[task.id];
-    if (!state) return null;
-    const limits = this.limits(c, state), counted = relationOf(task.relation, key, previousProvider ?? c.lastRun?.provider), others = Object.keys(state.active).filter(id => id !== runId).length;
+    const state = c.taskBudgets?.[task.id], shared = this.sharedOf(c, state || { taskId: task.id });
+    if (!state && !shared) return null;
+    const target = state || emptyState(task.id);
+    const limits = this.limits(c, state), counted = relationOf(task.relation, key, previousProvider ?? c.lastRun?.provider);
+    const others = Object.keys(target.active).filter(id => id !== runId).length + (shared?.running || 0);
     if (others >= limits.maxConcurrent) return { limit: 'maxConcurrent', used: others, allowed: limits.maxConcurrent, message: `This task already has ${limits.maxConcurrent} agents working.` };
     // No adapter offers a reliable estimate for an entire run. Reserve the remaining measured allowance for one worker,
-    // rather than giving the same remaining tokens/dollars/minutes to a builder and reviewer at once. Other tasks are independent.
+    // rather than giving the same remaining tokens/dollars/minutes to a builder and reviewer or two sibling lanes at once.
     if (others && MEASURED_LIMITS.some(key => limits[key] !== null)) return { limit: 'reservation', message: 'This task’s remaining time, token or spending allowance is reserved by its running agent. Wait for it to finish before continuing or reviewing the same task.' };
     if (counted) {
       const limit = { retries: 'maxRetries', reviews: 'maxReviews', handoffs: 'maxHandoffs' }[counted], words = { retries: 'retries', reviews: 'reviews', handoffs: 'handoffs' }[counted];
-      const total = state[counted] + (this.sharedOf(c, state)?.[counted] || 0);
-      if (total >= limits[limit]) return { limit, used: total, allowed: limits[limit], message: `This task has used its ${limits[limit]} ${words}${total > state[counted] ? ', counting the other parts of its split' : ''}.` };
+      const total = target[counted] + (shared?.[counted] || 0);
+      if (total >= limits[limit]) return { limit, used: total, allowed: limits[limit], message: `This task has used its ${limits[limit]} ${words}${total > target[counted] ? ', counting the other parts of its split' : ''}.` };
     }
-    return this.exceeded(c, state);
+    return this.exceeded(c, target);
   }
   assertCanStart(c, plan) {
     const refused = this.refusal(c, plan);
@@ -315,8 +325,8 @@ export class TaskBudgets {
   }
   // The most an API-billed run may spend, for agents that can enforce it themselves.
   remainingSpend(c, taskId) {
-    const state = c.taskBudgets?.[taskId], { maxSpendUSD } = this.limits(c, state);
-    return maxSpendUSD === null ? null : state?.runsWithoutCost || this.sharedOf(c, state)?.runsWithoutCost ? 0 : Math.max(0, maxSpendUSD - (state ? this.used(state, c).spendUSD : 0));
+    const state = c.taskBudgets?.[taskId], { maxSpendUSD } = this.limits(c, state), shared = this.sharedOf(c, state || { taskId });
+    return maxSpendUSD === null ? null : state?.runsWithoutCost || shared?.runsWithoutCost ? 0 : Math.max(0, maxSpendUSD - (state || shared ? this.used(state || emptyState(taskId), c).spendUSD : 0));
   }
 
   // While a run works: the working-time limit, stopped on time, whatever the agent is doing. A quiet run is left alone otherwise.
@@ -345,11 +355,11 @@ export class TaskBudgets {
   }
   // An agent ended itself at the spending cap Codeshi gave it, such as Claude's --max-budget-usd. It has already stopped,
   // so this only saves why: the run ends as a task-limit stop, not as an agent error.
-  nativeStop(run, { limit = 'maxSpendUSD', allowed = null, agent = 'The agent' } = {}) {
+  nativeStop(run, { limit = 'maxSpendUSD', allowed = null, agent = 'The agent', c = run.c, taskId = run.taskId, recordRunId = run.id } = {}) {
     const message = `${agent} stopped itself at this task's API spending cap${typeof allowed === 'number' ? ` ($${allowed.toFixed(2)} was left when it started)` : ''}. Raise the spending limit in Task limits to continue.`;
     run.budgetStop = { limit, allowed, message, native: true }; run.errorCategory = 'budget';
-    this.broker.record(run.c, { type: 'task_budget_stop', taskId: run.taskId, runId: run.id, kind: limit, allowed, native: true });
-    this.broker.emit('notify', { conversationId: run.c.id, kind: 'stopped', title: 'Task limit reached', body: message });
+    this.broker.record(c, { type: 'task_budget_stop', taskId, runId: recordRunId, kind: limit, allowed, native: true });
+    this.broker.emit('notify', { conversationId: c.id, kind: 'stopped', title: 'Task limit reached', body: message });
   }
   // A step as it is saved. The same failure counts across runs and agents, because it is kept on the task.
   observeStep(c, message) {

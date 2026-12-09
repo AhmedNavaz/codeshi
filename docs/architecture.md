@@ -80,7 +80,7 @@ Disposable generated assets belong in `output/`, which is excluded from Git and 
 | `conversation-search.js` | Find in the conversation: match highlights, the match count and moving between matches |
 | `agent-review.js` | Cross-agent review selection, explicit preview/start, findings and fix drafts |
 | `automatic-review.js` | One-prompt review consent, scope selection and build/review phase status |
-| `rewind.js` | A run's checkpoint line, the Timeline panel, and undo/redo/restore previews |
+| `rewind.js` | The Undo pill on each prompt and its menu, the History dialog, and undo/redo/restore previews |
 | `alerts.js` | Alert sounds made with Web Audio, and channel/event controls on the Alerts page of Settings |
 | `settings.js`, `settings.css` | Searchable Settings dialog with General, Accounts, Alerts and Voice pages; a shared row/group kit used by feature modules |
 | `workbench.js` | Separate Ask a Friend dialog and review flow, plus pending approval and question cards |

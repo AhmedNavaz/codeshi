@@ -24,7 +24,7 @@
 .task-row:is([data-state="working"], [data-state="review"]) .task-row-state { color: var(--link); }
 .task-row:is([data-state="approval"], [data-state="question"], [data-state="paused"]) .task-row-state { color: var(--warning); }
 .task-row-sub { color: var(--faint); font-weight: 400; }
-.task-row-folder { flex: none; max-width: 78px; height: 17px; padding: 0 5px; overflow: hidden; border-radius: 4px; background: var(--chip-bg); color: var(--muted); font-size: var(--font-ui-xs); font-weight: 400; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.task-row-folder { flex: none; max-width: 70px; overflow: hidden; color: var(--faint); font-size: var(--font-ui-xs); font-weight: 400; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .task-row-badge { flex: none; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--warning); color: var(--bg); font-size: var(--font-ui-xs); font-weight: 700; line-height: 17px; text-align: center; }
 .task-row-review { flex: none; padding: 0 5px; border-radius: 8px; background: var(--chip-bg); color: var(--link); font-size: var(--font-ui-xs); font-weight: 600; line-height: 17px; }
 /* One icon set across workspace chat, standalone tasks and plan groups (#192). */
@@ -144,4 +144,64 @@ summary.task-merge-head { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .task-group-chevron, .task-earlier-chevron { transition: none; }
   .task-row[data-state="working"] :is(.task-row-icon, .task-row-main-icon), .task-group-holder[data-status="running"] .task-group-icon { animation: none; }
+}
+
+/* Race mode (#16): two agents' results for the same task, side by side. */
+.task-row-race { flex: none; height: 17px; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: var(--font-ui-xs); font-weight: 500; line-height: 17px; white-space: nowrap; }
+.task-draft-race-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.task-draft-race-note[hidden] { display: none; }
+/* The race chat: the prompt once, then a column for each agent inside the chat view. */
+/* These sit inside #chat-stage, so the workspace's own chat, its message box and find bar step aside while the race is open. */
+.main-panel.race-open #chat-stage > :is(#messages-scroll, #composer-region, #task-banner, #conversation-search, #previous-chats-notice) { display: none; }
+#chat-stage:has(> #file-preview:not([hidden])) > .race-pane { display: none; }
+.race-pane { display: flex; flex: 1; flex-direction: column; min-height: 0; background: var(--bg); }
+.race-pane[hidden] { display: none; }
+.race-head { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px 6px; }
+.race-head-text { flex: 1; min-width: 0; }
+.race-kicker { color: var(--accent); font-size: var(--font-ui-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.race-title { margin: 2px 0 0; overflow: hidden; color: var(--text-strong); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.race-summary { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.race-stop-both[hidden] { display: none; }
+.race-prompt { margin: 0 16px 10px; padding: 8px 12px; max-height: 96px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.race-error { margin: 0 16px 8px; }
+.race-columns { display: grid; flex: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; border-top: 1px solid var(--border); }
+.race-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.race-col + .race-col { border-left: 1px solid var(--border); }
+.race-col[data-kept="yes"] { box-shadow: inset 0 2px 0 var(--accent); }
+.race-col[data-kept="no"] { opacity: .6; }
+.race-col-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 10px 14px 0; }
+.race-col-slot { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--chip-bg); color: var(--text); font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; }
+.race-col-agent { flex: 1; min-width: 0; overflow: hidden; color: var(--text-strong); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.race-col-state { flex: none; color: var(--muted); font-size: 11.5px; }
+.race-col[data-state="working"] .race-col-state { color: var(--accent); }
+.race-col[data-state="approval"] .race-col-state, .race-col[data-state="question"] .race-col-state { color: var(--warning, var(--accent)); }
+.race-col[data-state="failed"] .race-col-state { color: var(--danger); }
+.race-col-stop[hidden] { display: none; }
+.race-col-usage { margin: 2px 14px 8px; color: var(--faint); font-size: 11.5px; }
+.race-col-body { flex: 1; min-height: 0; padding: 0 14px 12px; overflow: auto; }
+.race-feed { display: grid; gap: 10px; }
+.race-reply { min-width: 0; }
+.race-reply.error { color: var(--danger); }
+.race-empty, .race-plain { margin: 0; color: var(--muted); font-size: 12.5px; }
+.race-plain { color: var(--text); white-space: pre-wrap; }
+.race-step { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.race-step[hidden] { display: none; }
+.race-result { margin-top: 14px; }
+.race-result:empty { display: none; }
+.race-result-title { margin: 0 0 4px; color: var(--faint); font-size: 11px; font-weight: 500; letter-spacing: .02em; text-transform: uppercase; }
+.race-files-sum, .race-check { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.race-files-sum { color: var(--text); }
+.race-check[data-status="passed"] { color: var(--success); }
+.race-check[data-status="failed"], .race-check[data-status="timed-out"] { color: var(--danger); }
+.race-file-list .task-merge-diff { max-height: 200px; }
+.race-requests { padding: 8px 14px 0; border-top: 1px solid var(--border); }
+.race-requests[hidden] { display: none; }
+.race-col-foot { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 14px; border-top: 1px solid var(--border); }
+.race-col-foot:empty { display: none; }
+.race-kept { color: var(--muted); font-size: 12px; }
+@container main-panel (max-width: 720px) {
+  .race-pane { overflow: auto; }
+  .race-columns { flex: none; grid-template-columns: 1fr; }
+  .race-col + .race-col { border-top: 1px solid var(--border); border-left: 0; }
+  .race-col-body { max-height: 46vh; }
 }

@@ -22,7 +22,8 @@
   --control-sm: 24px;
   --control-md: 28px;
   --control-lg: 32px;
-  --sidebar-width: 300px;
+  /* The 40px icon rail plus 300px for the sidebar's content. */
+  --sidebar-width: 340px;
   --inspector-width-default: 380px;
   --content-width: 780px;
 

@@ -35,15 +35,18 @@ select, #setup-content select, #workbench select, .git-toolbar select, .import-d
 .explorer-footnote { margin: 0; padding: 8px 12px; font-size: 10px; line-height: 1.5; color: var(--faint); border-top: 1px solid var(--border); }
 .file-preview-open #messages-scroll { display: none; }
 .file-preview { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--bg); }
-.file-preview > header { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+.file-preview > header { display: flex; align-items: center; gap: 6px; min-height: 54px; padding: 8px 16px 8px 20px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .file-preview > header > div { flex: 1; min-width: 0; }
 .file-preview-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.file-preview strong { font-size: 12px; font-weight: 500; color: var(--text-strong); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-preview strong { font-size: 13px; font-weight: 600; color: var(--text-strong); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file-preview-dirty { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 1px 7px; border-radius: 999px; background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); font-size: 10px; font-weight: 500; line-height: 1.5; }
 .file-preview-dirty::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .file-preview-dirty[hidden] { display: none; }
-#file-preview-path { display: block; margin-top: 4px; font-size: 10px; color: var(--faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#edit-preview, #revert-preview, #save-preview, #attach-preview { font-size: 11px; min-height: 28px; height: 28px; padding: 0 10px; flex: none; }
+#file-preview-path { display: block; margin-top: 2px; font-size: 11px; color: var(--faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#edit-preview, #revert-preview, #save-preview, #attach-preview { font-size: 11px; min-height: 30px; height: 30px; padding: 0 11px; flex: none; border-radius: 7px; }
+#edit-preview, #attach-preview { background: var(--hover); border-color: transparent; }
+#edit-preview:hover:enabled, #attach-preview:hover:enabled { background: var(--chip-bg); }
+#close-file-preview { margin-left: 4px; }
 #undo-preview, #redo-preview { width: 28px; height: 28px; flex: none; }
 #undo-preview .icon, #redo-preview .icon { width: 14px; height: 14px; }
 .file-preview-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; flex: none; padding: 9px 20px; border-bottom: 1px solid var(--warning-border); background: var(--warning-bg); color: var(--text-strong); font-size: 12px; line-height: 1.45; }
@@ -55,8 +58,13 @@ select, #setup-content select, #workbench select, .git-toolbar select, .import-d
 .file-preview-content { overflow: auto; flex: 1; min-height: 0; position: relative; }
 .file-preview-content:has(img) { overflow: hidden; display: grid; place-items: center; padding: 24px; background: var(--code-bg); }
 .file-preview-content img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; border-radius: 4px; }
+.file-image-box { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; }
+.file-preview-note { margin: 0; padding: 20px; color: var(--muted); font-size: 12px; }
+/* In a tab the file fills the work area; the tab strip already names it, so the header stays a slim toolbar. */
+.file-tab-view > .file-preview > header { min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
 .file-source { margin: 0; padding: 14px 20px 24px 0; color: var(--syntax-text); font: 12.5px/1.6 var(--mono); tab-size: 2; }
 .source-line { display: flex; min-height: 1.8em; }.source-line code { font: inherit; white-space: pre; }
+.file-source-prose .source-line code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .line-number { display: inline-block; flex: 0 0 56px; padding-right: 20px; color: var(--faint); text-align: right; user-select: none; }
 .source-line:hover { background: var(--hover); }
 .file-editor { display: flex; align-items: stretch; min-height: 100%; min-width: 100%; width: max-content; background: var(--bg); font: 12.5px/1.6 var(--mono); tab-size: 2; }

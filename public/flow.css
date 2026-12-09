@@ -91,7 +91,9 @@
 .flow-panel[data-level="critical"] .flow-panel-state { color: var(--danger); font-weight: 600; }
 .flow-panel-tools { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .flow-panel-tools:empty { display: none; }
-.flow-panel-body { display: grid; gap: 8px; min-width: 0; padding: 0 6px 8px; }
+/* One column, never wider than the panel: a row with a wide control or a long line shrinks or wraps inside it instead of
+   running past its edge in a narrow sidebar. */
+.flow-panel-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 0 6px 8px; }
 .flow-panel-body:empty, .flow-panel-body:not(:has(> :not([hidden]))) { display: none; }
 .flow-panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent); }
 .flow-panel-foot > .flow-fold { margin: -3px -2px; }

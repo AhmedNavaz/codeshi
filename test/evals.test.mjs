@@ -464,6 +464,17 @@ test('specialist-team benchmark runs contract -> parallel specialists -> QA, enf
   assert.equal(team.plans[0].id, 'group:Promo feature');
   assert.equal(team.plans[0].steps, 4);
 
+  // Unattended team runs release end-of-card Plan-update holds without starting an unbudgeted Plan-update run.
+  const withPlanChanges = structuredClone(fixtureById('specialist-team-feature'));
+  const contractSay = withPlanChanges.trace[0].steps.find(step => step.type === 'say');
+  contractSay.text += '\n\n## Plan changes\n- Ensure Implement promo pricing uses Math.round.';
+  const releaseBudget = { maxRuns: 4, runs: 0, tokens: 0 };
+  const released = await runFixture(withPlanChanges, parsePolicy({ agent: 'codex', to: 'claude' }), { budget: releaseBudget });
+  assert.equal(released.failure, undefined);
+  assert.equal(released.check.passed, true, JSON.stringify(released.check));
+  assert.equal(released.coordination.cardsDone, 4);
+  assert.equal(released.runs.length, 4);
+
   // Team budget reserves all cards up front and skips before starting when maxRuns is too small.
   const tooSmall = { maxRuns: 3, runs: 0, tokens: 0 };
   const skipped = await runFixture(fixtureById('specialist-team-feature'), parsePolicy({ agent: 'codex' }), { budget: tooSmall });

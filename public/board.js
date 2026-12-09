@@ -3776,7 +3776,7 @@
   const onEscape = event => {
     if (!showing || event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
     if (document.querySelector('dialog[open]') || !$('board-export-menu')?.hidden || [...document.querySelectorAll('.approval-scope-menu')].some(menu => !menu.hidden)) return;
-    if (!$('file-preview')?.hidden || !$('conversation-search')?.hidden) return;
+    if ((window.relayFiles?.shown ? window.relayFiles.shown() : !$('file-preview')?.hidden) || !$('conversation-search')?.hidden) return;
     if (picked$) { event.preventDefault(); picked$ = null; drawLinks(); }
     else if (selected) { event.preventDefault(); closeDrawer(); }
   };

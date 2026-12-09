@@ -163,7 +163,7 @@ export class RoutingDispatcher {
     const limit = this.probeLimitFor(provider, options.bin);
     const models = Promise.resolve(broker.handoff.modelRows(provider, limit, options.account)).catch(error => { if (known?.models?.length) return known.models; throw error; });
     const work = timeout(Promise.all([
-      Promise.resolve(broker.handoff.account(provider, { ...options, workspace: broker.workspace })).catch(error => ({ installed: true, authenticated: true, billingSource: 'unknown', error: error?.message })),
+      Promise.resolve(broker.handoff.account(provider, { ...options, workspace: broker.workspace })).catch(error => ({ installed: true, authenticated: 'unknown', billingSource: 'unknown', error: error?.message })),
       Promise.resolve(broker.checks.usage(provider, options)).catch(error => ({ available: false, reason: error?.message || 'Usage could not be read.' })),
       models
     ]), limit)
@@ -179,7 +179,7 @@ export class RoutingDispatcher {
         this.readings.set(key, {
           at: Date.now(),
           bin: options.bin, accountId: options.account?.accountId || 'existing', revision,
-          account: known?.account || { installed: true, authenticated: true, billingSource: 'subscription' },
+          account: known?.account || { installed: true, authenticated: 'unknown', billingSource: 'unknown' },
           usage: { ...(known?.usage || {}), available: false, reason, timedOut: isTimeout, errorCategory: isTimeout ? 'timeout' : 'probe' },
           models: known?.models || []
         });
@@ -340,7 +340,7 @@ export class RoutingDispatcher {
     try {
       work = this.worker(broker, run, config, update);
       const answer = await Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => { run.abandoned = true; broker.cancel(run); reject(fail('Routing assessment timed out.')); }, split ? this.limitMs + this.splitExtraMs : this.limitMs); })]);
-      if (run.stopped || run.ending) throw fail('Routing assessment stopped. Your draft is saved.');
+      if (run.stopped || run.ending) throw fail(run.budgetStop ? `Stopped: ${run.budgetStop.message}` : 'Routing assessment stopped. Your draft is saved.');
       const assessment = { ...parseAssessment(answer, { split }), ms: Date.now() - startedAt };
       if (assessment.tier === 'light' && references.some(ref => ref.unavailable || ref.commentsUnavailable)) {
         assessment.tier = 'standard'; assessment.effort = 'medium'; assessment.reason = 'Referenced task scope could not be fully retrieved';
@@ -349,9 +349,9 @@ export class RoutingDispatcher {
       return assessment;
     } catch (error) {
       if (run.stopped || run.ending && !run.abandoned) {
-        end({ status: 'interrupted', error: 'Routing assessment stopped.' });
+        end({ status: 'interrupted', error: run.budgetStop?.message || 'Routing assessment stopped.' });
         await timeout(Promise.resolve(work).catch(() => {}), 4000).catch(() => {});
-        throw fail('Routing assessment stopped. Your draft is saved.');
+        throw fail(run.budgetStop ? `Stopped: ${run.budgetStop.message}` : 'Routing assessment stopped. Your draft is saved.');
       }
       if (run.child && !run.ending) { run.abandoned = true; broker.cancel(run); }
       end({ status: 'failed', error: error.message });

@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { captureReview } from '../src/agent-review.mjs';
 import { Broker } from '../src/broker.mjs';
+import { AccountRegistry } from '../src/account-registry.mjs';
+import { ReviewJobs } from '../src/review-jobs.mjs';
+import { createRelayServer } from '../src/server.mjs';
 import { continuationRequest } from '../src/context.mjs';
 import { applyBudgetRecord, assessQuota, classifyStep, defaultPolicy, isDiagnosticProbe, isExplicitRetry, validatePolicy } from '../src/task-budget.mjs';
 import { ledgerFromRecords } from '../src/task-ledger.mjs';
@@ -555,4 +561,322 @@ test('Claude stopping at its spending cap is one task-limit stop, whether its ow
   await quiet.broker.close();
   const reopened = quiet.open(), again = reopened.budget.view(reopened.get(quiet.c.id)).task;
   assert.deepEqual([again.stopped.native, again.exceeded.limit], [true, 'spendUsageUnknown'], 'The stop, its reason and the unknown cost survive a restart.');
+});
+
+test('mid-run handoffs and pre-launch multi-account fallback are not blocked by the running task’s own reservation or maxConcurrent: 1 (#87)', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-handoff-')));
+  const workspace = path.join(root, 'workspace'), dataDir = path.join(root, 'data');
+  fs.mkdirSync(workspace);
+  const accounts = new AccountRegistry({ dataRoot: path.join(root, 'accounts') });
+  const second = accounts.add('codex', { label: 'Work Codex' });
+  const broker = new Broker({ workspace, dataDir, accounts, bins: { codex: path.join(root, 'no-codex'), claude: path.join(root, 'no-claude'), gemini: path.join(root, 'no-gemini') }, handoffPreferences: () => ({ threshold: 90, automatic: false }) });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const c = broker.get(broker.create().id);
+  broker.setRouting(c, { mode: 'smart' });
+  broker.budget.setPolicy(c, { maxTokens: 50000, maxConcurrent: 1 });
+  broker.availableProviders = () => ['codex', 'claude'];
+  broker.handoff.account = async (provider, options) => ({ installed: true, authenticated: true, billingSource: 'subscription', identity: `${provider}:${options.account?.accountId || 'existing'}` });
+  broker.handoff.modelRows = async provider => provider === 'codex'
+    ? [{ id: 'gpt-6.1-sol', displayName: 'Sol', isDefault: true }, { id: 'gpt-6.1-terra', displayName: 'Terra' }]
+    : [{ id: 'sonnet', displayName: 'Sonnet', isDefault: true }];
+  const fresh = () => new Date().toISOString(), resets = new Date(Date.now() + 3600000).toISOString();
+  broker.handoff.usage = async (provider, options) => ({ available: true, checkedAt: fresh(), windows: [{ label: '5-hour', usedPercent: provider === 'codex' && (options.account?.accountId || 'existing') === 'existing' ? 96 : 10, resetsAt: resets }] });
+  broker.checks.usage = broker.handoff.usage;
+
+  const taskId = 'task-active', runId = 'run-active';
+  broker.execution.ensure(c, taskId, { requestId: 'req-1' });
+  broker.record(c, { type: 'submission', id: runId, task: { id: taskId, relation: null }, provider: 'codex', model: 'gpt-6.1-sol', message: { id: 'm1', role: 'user', text: 'Fix parser', runId }, requestId: 'req-1', mode: 'edit', context: {} });
+  const existingAccount = accounts.descriptor('codex', 'existing');
+  const run = { id: runId, taskId, c, provider: 'codex', account: existingAccount, model: 'gpt-6.1-sol', effort: null, execution: broker.execution.token(c, taskId), mode: 'edit', approvalPolicy: 'ask', local: false, routing: { mode: 'smart', tier: 'standard', reason: 'Estimate' } };
+
+  // Without runId, the running task’s own reservation blocks another continuation under maxConcurrent: 1 / maxTokens.
+  assert.ok(broker.budget.refusal(c, { task: { id: taskId, relation: 'continuation' }, provider: 'codex', model: 'gpt-6.1-sol', previousProvider: 'codex' }));
+
+  const otherDest = await broker.handoff.destination(c, run);
+  assert.equal(otherDest?.provider, 'codex');
+  assert.equal(otherDest?.account?.id, second.id, 'Same-agent otherAccount handoff ignores the active run’s own reservation.');
+
+  const fallback = await broker.findRoutingFallback(c, run, { failedProvider: 'codex', failedModel: 'gpt-6.1-sol', failedAccount: existingAccount });
+  assert.equal(fallback?.provider, 'codex');
+  assert.equal(fallback?.descriptor?.accountId, second.id, 'Pre-launch multi-account fallback ignores the run’s own reservation.');
+
+  // Exclude the second account and verify sibling model & cross-provider destinations also work mid-run.
+  broker.handoff.usage = async () => ({ available: true, checkedAt: fresh(), windows: [{ label: '5-hour', usedPercent: 10, resetsAt: resets }] });
+  const siblingDest = await broker.handoff.sibling(c, broker.handoff.onRun(c, run), { threshold: 90 });
+  assert.equal(siblingDest?.model, 'gpt-6.1-terra', 'Same-account sibling model handoff ignores the active run’s own reservation.');
+
+  const crossDest = await broker.handoff.destination(c, { ...run, routing: null }, ['codex']);
+  assert.equal(crossDest?.provider, 'claude', 'Cross-provider handoff ignores the active run’s own reservation.');
+
+  const routedDest = await broker.handoff.routedDestination(c, run, ['codex'], { atLimit: true });
+  assert.equal(routedDest?.provider, 'claude', 'Routed cross-provider handoff ignores the active run’s own reservation.');
+});
+
+test('shared-budget batch cards serialize under measured limits so remaining spend is never double-allocated (#87)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-batch-')));
+  const a = path.join(root, 'a'), b = path.join(root, 'b'), dataDir = path.join(root, 'data');
+  fs.mkdirSync(a); fs.mkdirSync(b);
+  const scenarios = JSON.stringify({ 'Hold A': { behavior: 'hold' }, 'Hold B': { behavior: 'hold' } });
+  fs.writeFileSync(path.join(a, '.mock-scenarios.json'), scenarios);
+  fs.writeFileSync(path.join(b, '.mock-scenarios.json'), scenarios);
+  const cli = path.join(root, 'mock-cli.mjs');
+  fs.writeFileSync(cli, `#!${process.execPath}\nimport ${JSON.stringify(new URL('./mock-cli.mjs', import.meta.url).href)};\n`, { mode: 0o700 });
+  const folders = [{ id: 'a', name: 'a', path: a }, { id: 'b', name: 'b', path: b }];
+  const broker = new Broker({ workspace: a, workspaceFolders: folders, dataDir, bins: { codex: cli, claude: cli, gemini: path.join(root, 'none') }, handoffPreferences: () => ({ threshold: 0, automatic: false }) });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const c = broker.get(broker.create().id);
+  broker.budget.setPolicy(c, { maxConcurrent: 2 });
+  const batch = { id: 'run-shared', limits: { maxWorkingMinutes: null, maxTokens: null, maxSpendUSD: 1.0 }, cards: 2, startedAt: new Date().toISOString() };
+  const t1 = broker.tasks.start(c, { text: 'Hold A', folderId: 'a', provider: 'codex', mode: 'edit', approvalPolicy: 'ask', requestId: 'batch-1' }, { batch });
+  const t2 = broker.tasks.start(c, { text: 'Hold B', folderId: 'b', provider: 'codex', mode: 'edit', approvalPolicy: 'ask', requestId: 'batch-2' }, { batch });
+  const until = async (fn, label) => { for (let i = 0; i < 400; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 15)); } assert.fail(`Timed out waiting for ${label}`); };
+  await until(() => broker.tasks.find(c, t1.id).status === 'running', 'first batch card to start');
+  await new Promise(r => setTimeout(r, 120));
+  const second = broker.tasks.find(c, t2.id);
+  assert.equal(second.status, 'waiting', 'Second batch card waits instead of double-allocating or failing.');
+  assert.match(second.reason || '', /reserved/i);
+
+  // Record $0.40 spent on the first lane, release it, and verify the second card wakes with $0.60 remaining.
+  const lane1 = broker.tasks.lanes.get(t1.id);
+  const run1 = lane1.c.taskBudgets[t1.id].active[lane1.c.activeRun.id];
+  run1.billing = 'api'; run1.costUSD = 0.4;
+  fs.writeFileSync(path.join(a, '.release'), '');
+  await until(() => broker.tasks.find(c, t1.id).status === 'complete', 'first batch card to finish');
+  await until(() => broker.tasks.find(c, t2.id).status === 'running', 'second batch card to wake up');
+  const lane2 = broker.tasks.lanes.get(t2.id);
+  assert.equal(lane2.broker.budget.remainingSpend(lane2.c, t2.id).toFixed(2), '0.60', 'Second card sees only the unspent remainder.');
+  fs.writeFileSync(path.join(b, '.release'), '');
+  await until(() => broker.tasks.find(c, t2.id).status === 'complete', 'second batch card to finish');
+});
+
+test('POST /api/conversations/:id/budget extends/resets lane task budgets and syncs workspace policy changes to running lanes (#87)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-http-')));
+  const a = path.join(root, 'a'); fs.mkdirSync(a);
+  fs.writeFileSync(path.join(a, '.mock-scenarios.json'), JSON.stringify({ 'Hold A': { behavior: 'hold' } }));
+  const cli = path.join(root, 'mock-cli.mjs');
+  fs.writeFileSync(cli, `#!${process.execPath}\nimport ${JSON.stringify(new URL('./mock-cli.mjs', import.meta.url).href)};\n`, { mode: 0o700 });
+  const app = createRelayServer({ workspace: a, dataRoot: path.join(root, 'data'), bins: { codex: cli, claude: cli, gemini: path.join(root, 'none') }, accessToken: 'tok' });
+  app.server.listen(0, '127.0.0.1'); await once(app.server, 'listening');
+  t.after(async () => { await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const project = app.registry.list()[0], main = app.registry.broker(project.id), home = main.get(app.registry.mainConversation(project.id).id);
+  const call = async (route, input) => {
+    const res = await fetch(`http://127.0.0.1:${app.server.address().port}${route}?projectId=${project.id}`, {
+      method: 'POST', headers: { 'X-AI-Relay-Token': 'tok', 'X-AI-Relay': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(input)
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const started = await call('/api/tasks', { text: 'Hold A', folderId: project.folders[0].id, provider: 'codex', mode: 'edit', approvalPolicy: 'ask', requestId: 'http-lane-1' });
+  assert.equal(started.status, 202);
+  const until = async (fn, label) => { for (let i = 0; i < 400; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 15)); } assert.fail(`Timed out waiting for ${label}`); };
+  await until(() => main.tasks.find(home, started.body.id).status === 'running', 'lane to start');
+  const lane = main.tasks.lanes.get(started.body.id);
+
+  // Live workspace policy edit propagates immediately to the running lane.
+  const policyRes = await call(`/api/conversations/${lane.c.id}/budget`, { policy: { maxTokens: 12345 } });
+  assert.equal(policyRes.status, 200);
+  assert.equal(main.budget.policy(home).maxTokens, 12345);
+  assert.equal(lane.broker.budget.policy(lane.c).maxTokens, 12345, 'Workspace policy edit syncs to the open running lane.');
+
+  // Extending and resetting the lane task budget route to the lane broker rather than returning 404 from main.
+  const step = classifyStep('$ npm test\nError: boom');
+  lane.broker.record(lane.c, { type: 'task_failure', taskId: started.body.id, runId: lane.c.activeRun.id, provider: 'codex', ...step });
+  const extRes = await call(`/api/conversations/${lane.c.id}/budget`, { action: 'extend', taskId: started.body.id, limit: 'maxRetries' });
+  assert.equal(extRes.status, 200);
+  assert.equal(extRes.body.task.limits.maxRetries, defaultPolicy().maxRetries + 2);
+
+  const resetRes = await call(`/api/conversations/${lane.c.id}/budget`, { action: 'reset', taskId: started.body.id });
+  assert.equal(resetRes.status, 200);
+  assert.deepEqual(lane.c.taskBudgets[started.body.id].failures, {});
+
+  fs.writeFileSync(path.join(a, '.release'), '');
+  await until(() => main.tasks.find(home, started.body.id).status === 'complete', 'lane to finish');
+});
+
+test('Plan background jobs enforce measured task budgets, record stops and survive restart replay (#87)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-board-job-')));
+  const workspace = path.join(root, 'workspace'), dataDir = path.join(root, 'data');
+  fs.mkdirSync(workspace);
+  const claude = path.join(root, 'claude.mjs');
+  fs.writeFileSync(claude, `#!${process.execPath}
+if(process.argv.includes('--version')){console.log('claude fixture 1');process.exit(0);}
+let prompt='';for await(const part of process.stdin)prompt+=part;
+const emit=value=>console.log(JSON.stringify(value));
+emit({type:'system',subtype:'init',session_id:'board-job',model:'sonnet'});
+emit({type:'result',subtype:'success',session_id:'board-job',result:'{"summary":"ok","steps":[]}',is_error:false,usage:{input_tokens:2500,output_tokens:500},modelUsage:{'sonnet':{inputTokens:2500,outputTokens:500,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:0.05}},total_cost_usd:0.05});
+`, { mode: 0o700 });
+  const open = () => new Broker({ workspace, dataDir, bins: { codex: path.join(root, 'no-codex'), claude, gemini: path.join(root, 'no-gemini') }, handoffPreferences: () => ({ threshold: 0, automatic: false }) });
+  const broker = open();
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const c = broker.get(broker.create().id);
+  broker.budget.setPolicy(c, { maxTokens: 1000 });
+  const card = broker.board.create(c, { title: 'Target card', column: 'ready' });
+  const suggest = broker.board.suggest(c, card.id, { provider: 'claude', model: 'sonnet' });
+  const job = broker.board.suggestJobs.get(c.id);
+  await job?.done;
+  const budgetState = c.taskBudgets?.[suggest.id];
+  assert(budgetState, 'Plan background job is tracked in c.taskBudgets.');
+  assert.equal(budgetState.stopped?.kind, 'maxTokens', 'Token limit stops the Plan background job and records task_budget_stop.');
+  assert.equal(budgetState.tokens.input + budgetState.tokens.output, 3000);
+  assert.match(c.boardSuggest.summary, /3,000 tokens, over its limit of 1,000/);
+
+  await broker.close();
+  const reopened = open(), restored = reopened.get(c.id);
+  t.after(() => reopened.close());
+  assert.equal(restored.taskBudgets[suggest.id].tokens.input, 2500);
+  assert.equal(restored.taskBudgets[suggest.id].stopped?.kind, 'maxTokens');
+});
+
+test('failed routing probe keeps billingSource unknown and assessment budget-stop preserves its message (#87)', async t => {
+  const { broker, c } = setup(t);
+  broker.router.probeLimitMs = 50;
+  broker.handoff.account = async () => { throw new Error('probe boom'); };
+  broker.handoff.modelRows = async () => { throw new Error('models boom'); };
+  broker.checks.usage = async () => { throw new Error('usage boom'); };
+  await broker.router.probe('codex');
+  const reading = broker.router.readings.get('codex');
+  assert.equal(reading.account.billingSource, 'unknown', 'Failed probe never fabricates subscription billing.');
+  assert.equal(reading.account.authenticated, 'unknown');
+
+  // Budget stop during routing assessment surfaces the specific budget-stop reason rather than generic stop text.
+  broker.setRouting(c, { mode: 'smart' });
+  broker.budget.setPolicy(c, { maxTokens: 500 });
+  const fresh = () => new Date().toISOString(), resets = new Date(Date.now() + 3600000).toISOString();
+  broker.handoff.account = async () => ({ installed: true, authenticated: true, billingSource: 'subscription' });
+  broker.handoff.modelRows = async () => [{ id: 'haiku', displayName: 'Haiku', isDefault: true }];
+  broker.checks.usage = async () => ({ available: true, checkedAt: fresh(), windows: [{ label: '5-hour', usedPercent: 5, resetsAt: resets }] });
+  broker.router.readings.clear();
+  broker.router.probeLimitMs = 5000;
+  broker.availableProviders = () => ['claude'];
+  broker.router.worker = (_broker, run, _config, update) => new Promise((_resolve, reject) => {
+    run.child = { connected: true, send() { reject(new Error('stopped')); }, kill() { reject(new Error('killed')); } };
+    setTimeout(() => { update({ began: true, usage: { input_tokens: 900, output_tokens: 100 } }); }, 10);
+  });
+  broker.execution.ensure(c, 'assess-task', { requestId: 'assess-req' });
+  const run = { id: 'assess-run', taskId: 'assess-task', c, approvals: new Map(), steers: new Map(), purpose: 'routing', stopped: false, ending: false };
+  broker.running = run;
+  c.routingPending = { id: 'assess-run', taskId: 'assess-task' };
+  await assert.rejects(
+    broker.router.assess(c, { text: 'Build feature', routing: { mode: 'smart' }, requestId: 'assess-req' }, run, broker.router.candidates(c, { text: 'Build feature', routing: { mode: 'smart' } }, run), { id: 'assess-run', taskId: 'assess-task', fingerprint: 'fp', scope: 'sc', began: Date.now() - 10, guard() {} }),
+    /Stopped: This task has used 1,000 tokens, over its limit of 500\./
+  );
+  broker.running = null;
+});
+
+test('per-account billing consent allows cross-provider fallback from a managed account to another agent’s chosen paid account and blocks unchosen secondary paid accounts (#87, #186)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-consent-')));
+  const workspace = path.join(root, 'workspace'), dataDir = path.join(root, 'data');
+  fs.mkdirSync(workspace); fs.writeFileSync(path.join(workspace, '.mock-scenarios.json'), '{}');
+  const accounts = new AccountRegistry({ dataRoot: path.join(root, 'accounts') });
+  const managedCodex = accounts.add('codex', { label: 'Work Codex' });
+  const extraClaude = accounts.add('claude', { label: 'Paid Extra Claude' });
+  const codex = path.join(root, 'codex.mjs'), claude = path.join(root, 'claude.mjs');
+  fs.writeFileSync(codex, `#!${process.execPath}\nimport ${JSON.stringify(new URL('./mock-cli.mjs', import.meta.url).href)};\n`, { mode: 0o700 });
+  fs.writeFileSync(claude, `#!${process.execPath}
+if(process.argv.includes('--version')){console.log('claude fixture 1');process.exit(0);}
+let prompt='';for await(const part of process.stdin)prompt+=part;
+const emit=value=>console.log(JSON.stringify(value));
+emit({type:'system',subtype:'init',session_id:'claude-consent',model:'sonnet'});
+emit({type:'assistant',message:{id:'a',content:[{type:'text',text:'Done'}]}});
+emit({type:'result',subtype:'success',session_id:'claude-consent',result:'Done',is_error:false,usage:{input_tokens:50,output_tokens:10},modelUsage:{'sonnet':{inputTokens:50,outputTokens:10,cacheReadInputTokens:0,cacheCreationInputTokens:0,costUSD:0.01}},total_cost_usd:0.01});
+`, { mode: 0o700 });
+  const broker = new Broker({ workspace, dataDir, accounts, bins: { codex, claude, gemini: path.join(root, 'none') }, handoffPreferences: () => ({ threshold: 0, automatic: false }) });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  broker.availableProviders = () => ['codex', 'claude'];
+  broker.handoff.modelRows = async provider => provider === 'codex' ? [{ id: 'gpt-6.1-sol', displayName: 'Sol' }] : [{ id: 'sonnet', displayName: 'Sonnet' }];
+  const fresh = () => new Date().toISOString(), resets = new Date(Date.now() + 72 * 3600000).toISOString();
+
+  // Case 1: Codex is on managed account (acc-1), Claude’s default account (existing) is API with room.
+  // With billingConfirmed: true, fallback to Claude’s chosen default account succeeds.
+  broker.handoff.account = async (provider, options) => ({ installed: true, authenticated: true, billingSource: provider === 'claude' ? 'api' : 'subscription', identity: `${provider}:${options.account?.accountId || 'existing'}` });
+  broker.checks.usage = async (provider, options) => ({
+    available: true, checkedAt: fresh(),
+    windows: [{ label: 'Weekly', usedPercent: provider === 'claude' && (options.account?.accountId || 'existing') === 'existing' ? 20 : 98, resetsAt: resets }]
+  });
+  broker.handoff.usage = (...args) => broker.checks.usage(...args);
+  const c1 = broker.get(broker.create().id);
+  broker.setRouting(c1, { mode: 'smart' });
+  broker.start(c1, { text: 'Fix parser', provider: 'codex', account: managedCodex.id, model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'auto', billingConfirmed: true, requestId: 'consent-ok', routing: { mode: 'smart', tier: 'standard', reason: 'Estimate' } });
+  await broker.running.done;
+  assert.equal(c1.lastRun.provider, 'claude');
+  assert.equal(c1.lastRun.status, 'complete', 'Cross-provider fallback from managed Codex account to Claude default paid account succeeds.');
+
+  // Case 2: Claude’s default account (existing) is exhausted, only secondary paid account (extraClaude) has room.
+  // Even with billingConfirmed: true, secondary paid account must NOT be silently charged.
+  broker.checks.usage = async (provider, options) => ({
+    available: true, checkedAt: fresh(),
+    windows: [{ label: 'Weekly', usedPercent: provider === 'claude' && options.account?.accountId === extraClaude.id ? 10 : 98, resetsAt: resets }]
+  });
+  const c2 = broker.get(broker.create().id);
+  broker.setRouting(c2, { mode: 'smart' });
+  broker.start(c2, { text: 'Fix parser again', provider: 'codex', account: managedCodex.id, model: 'gpt-6.1-sol', mode: 'edit', approvalPolicy: 'auto', billingConfirmed: true, requestId: 'consent-block', routing: { mode: 'smart', tier: 'standard', reason: 'Estimate' } });
+  await broker.running.done;
+  assert.equal(c2.lastRun.errorCategory, 'routing', 'Secondary paid account is not silently charged.');
+  assert.notEqual(c2.lastRun.accountId, extraClaude.id);
+});
+
+test('background reviews wire accounts/googleRoot and persist Claude native spend-cap stops in the parent conversation (#87)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-review-native-')));
+  const workspace = path.join(root, 'workspace'), dataDir = path.join(root, 'data'), googleRoot = path.join(root, 'google'), envLog = path.join(root, 'review-env.json');
+  fs.mkdirSync(workspace); fs.mkdirSync(googleRoot);
+  execFileSync('git', ['init', '-q'], { cwd: workspace });
+  fs.writeFileSync(path.join(workspace, 'a.txt'), 'hello\n');
+  const accounts = new AccountRegistry({ dataRoot: path.join(root, 'accounts') });
+  const addedClaude = accounts.add('claude', { label: 'API Claude' });
+  const claude = path.join(root, 'claude.mjs');
+  fs.writeFileSync(claude, `#!${process.execPath}
+import fs from 'node:fs';
+if(process.argv.includes('--version')){console.log('claude fixture 1');process.exit(0);}
+let prompt='';for await(const part of process.stdin)prompt+=part;
+fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR || null, args: process.argv.slice(2) }));
+const emit=value=>console.log(JSON.stringify(value));
+emit({type:'system',subtype:'init',session_id:'review-native',model:'sonnet'});
+emit({type:'result',subtype:'error_max_budget_usd',session_id:'review-native',is_error:true,total_cost_usd:0.25});
+`, { mode: 0o700 });
+  const broker = new Broker({ workspace, dataDir, googleRoot, accounts, bins: { codex: path.join(root, 'no-codex'), claude, gemini: path.join(root, 'no-gemini') }, handoffPreferences: () => ({ threshold: 0, automatic: false }) });
+  const jobs = new ReviewJobs();
+  t.after(async () => { await jobs.close(); await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const c = broker.get(broker.create().id);
+  broker.budget.setPolicy(c, { maxSpendUSD: 0.3 });
+  const folders = [{ id: 'w', name: 'workspace', path: workspace }];
+  const selection = [{ folderId: 'w', path: 'a.txt' }];
+  const snapshot = captureReview(folders, selection);
+  const review = { goal: 'Check a.txt', provider: 'claude', model: 'sonnet', account: addedClaude.id, snapshot };
+  const started = jobs.start({ id: 'proj', folders }, broker, c, review, { goal: review.goal, files: selection, approvedDigest: snapshot.digest, requestId: 'bg-rev-1', billingConfirmed: true });
+  await jobs.jobs.get('proj')?.done;
+  const seen = JSON.parse(fs.readFileSync(envLog, 'utf8'));
+  assert(seen.configDir && seen.configDir.includes(addedClaude.id), 'Background review worker receives main.accounts and runs in the added account home.');
+  const taskState = c.taskBudgets?.[started.reviewId];
+  assert(taskState, 'Review task budget exists in parent conversation.');
+  assert.deepEqual([taskState.stopped?.kind, taskState.stopped?.native], ['maxSpendUSD', true], 'Native spend-cap stop is persisted in parent conversation.');
+});
+
+test('Claude CLI result event with total_cost_usd but no usage/modelUsage still records spendUSD (#87)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codeshi-budget-costonly-')));
+  const workspace = path.join(root, 'workspace'), dataDir = path.join(root, 'data');
+  fs.mkdirSync(workspace);
+  const claude = path.join(root, 'claude.mjs');
+  fs.writeFileSync(claude, `#!${process.execPath}
+if(process.argv.includes('--version')){console.log('claude fixture 1');process.exit(0);}
+let prompt='';for await(const part of process.stdin)prompt+=part;
+const emit=value=>console.log(JSON.stringify(value));
+emit({type:'system',subtype:'init',session_id:'claude-costonly',model:'sonnet'});
+emit({type:'result',subtype:'error_max_budget_usd',session_id:'claude-costonly',is_error:true,total_cost_usd:0.27});
+`, { mode: 0o700 });
+  const broker = new Broker({ workspace, dataDir, bins: { codex: path.join(root, 'no-codex'), claude, gemini: path.join(root, 'no-gemini') }, handoffPreferences: () => ({ threshold: 0, automatic: false }) });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const c = broker.get(broker.create().id);
+  broker.budget.setPolicy(c, { maxSpendUSD: 0.3 });
+  // Force API billing metadata so spendUSD accounting applies on the test binary.
+  const origRecord = broker.record.bind(broker);
+  broker.record = (conv, rec) => {
+    const out = origRecord(conv, rec);
+    if (rec.type === 'submission') origRecord(conv, { type: 'run_metadata', metadata: { account: { authenticated: true, authMode: 'api', billingSource: 'api' } } });
+    return out;
+  };
+  broker.start(c, { text: 'Do work', provider: 'claude', model: 'sonnet', mode: 'edit', approvalPolicy: 'auto', billingConfirmed: true, requestId: 'cost-only-1' });
+  await broker.running.done;
+  const taskState = state(c);
+  assert.equal(taskState.spendUSD, 0.27, 'total_cost_usd is recorded even without usage/modelUsage.');
+  assert.equal(taskState.runsWithoutCost, 0, 'Known cost is not marked as unknown.');
+  assert.deepEqual([taskState.stopped?.kind, taskState.stopped?.native], ['maxSpendUSD', true]);
 });

@@ -31,9 +31,9 @@
   }
   for (const view of views) $(`sidebar-tab-${view}`).addEventListener('click', () => show(view));
   $('sidebar-switch').addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const enabled = views.filter(view => !$(`sidebar-tab-${view}`).disabled), index = enabled.indexOf(active);
-    const next = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) : enabled[(index + (event.key === 'ArrowRight' ? 1 : enabled.length - 1)) % enabled.length];
+    const next = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) : enabled[(index + (event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : enabled.length - 1)) % enabled.length];
     event.preventDefault(); show(next); $(`sidebar-tab-${next}`)?.focus();
   });
   $('status-run')?.addEventListener('click', () => show(active === 'run' ? 'workspaces' : 'run'));

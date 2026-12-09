@@ -1315,10 +1315,10 @@
       });
       actions.append(jumpRun);
     }
-    if (user && !message.steer && !message.rewound && turnCheckpoint?.files) {
-      const undo = window.relayRewind?.button?.({ runId: turnCheckpoint.runId, beforeRunId: turnCheckpoint.beforeRunId, undone: turnCheckpoint.undone, files: turnCheckpoint.files, beforeReason: turnCheckpoint.beforeReason, disabled: state.conversation?.status === "running" });
-      if (undo) actions.append(undo);
-    }
+    // Undo sits on the bubble's top edge (see .message-undo), placed just before the bubble below.
+    const undo = user && !message.steer && !message.rewound && turnCheckpoint?.files
+      ? window.relayRewind?.button?.({ runId: turnCheckpoint.runId, beforeRunId: turnCheckpoint.beforeRunId, undone: turnCheckpoint.undone, files: turnCheckpoint.files, beforeReason: turnCheckpoint.beforeReason, disabled: state.conversation?.status === "running" })
+      : null;
     if (message.text) {
       const copy = copyButton("message-copy", "Copy message", message.text);
       actions.append(copy);
@@ -1387,6 +1387,7 @@
     // first lines until opened, so it never fills the view; an opened one scrolls normally.
     if (user && message.orchestrationId) row.insertBefore(element("div", "message-orchestrate-label", window.relayOrchestration?.label(state.conversation?.orchestrations?.find(item => item.id === message.orchestrationId)) || "Orchestrate"), body);
     if (user && message.retry) { row.classList.add("message-retry"); row.insertBefore(element("div", "message-retry-label", "Sent by Codeshi after the tests failed"), body); }
+    if (undo) { row.insertBefore(undo, body); row.classList.add("message-has-undo"); }
     if (user && !message.steer) {
       row.classList.add("message-prompt");
       const text = message.text || "";
@@ -3198,7 +3199,7 @@
     { label: "Export task usage without prompts", run: () => window.relayLimits?.exportUsage?.() },
     { label: "Smart results", experimental: "smartResults", run: () => window.relaySmartResults?.open?.() },
     { label: "New task beside this one", experimental: "tasks", noPlan: true, noDeck: true, run: () => window.relayTaskThreads?.open() },
-    { label: "Timeline: review and restore checkpoints", run: () => window.relayTimeline?.open() },
+    { label: "History: saved points, restores and commits", run: () => window.relayHistory?.open() },
     { label: "Files: browse workspace files", workbench: true, run: () => window.relayFiles?.open?.({ focus: true }) },
     { label: "Git activity", run: () => { if (window.relayGit?.open) window.relayGit.open(); else if ($("git-panel").hidden) $("open-git").click(); } },
     { label: "Terminal", workbench: true, run: () => window.relayTerminal?.open() },
@@ -3498,8 +3499,8 @@
   // Choosing an action from the ⋯ menu closes it.
   $("header-menu").addEventListener("click", event => { if (event.target?.closest?.("button")) $("header-menu").hidePopover?.(); });
   // The tabs at the top of a side panel switch to the other panel.
-  // The side panel's tabs: Agents, Brief, Git and Timeline, each opened by its own module.
-  const sidePanelOpeners = { agents: () => $("open-agents").click(), git: () => $("open-git").click(), brief: () => window.relayBrief?.open(), timeline: () => window.relayTimeline?.open() };
+  // The side panel's tabs: Agents, Brief and Git, each opened by its own module.
+  const sidePanelOpeners = { agents: () => $("open-agents").click(), git: () => $("open-git").click(), brief: () => window.relayBrief?.open() };
   const showSidePanel = name => { const panel = $(`${name}-panel`); if (panel?.hidden !== false) sidePanelOpeners[name]?.(); };
   // Each panel draws its own copy of the tab row, so the tab that was used is hidden with its panel. When a tab had
   // focus, focus moves to the same tab in the panel now showing rather than falling back to the page (#26).

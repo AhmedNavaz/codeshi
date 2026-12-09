@@ -1298,15 +1298,23 @@ export class Board {
       const Worker = this.main.BrokerClass || this.main.constructor;
       worker = new Worker({ workspace: this.main.workspace, workspaces: this.main.workspaces, workspaceFolders: this.main.workspaceFolders, bins: this.main.configuredBins, googleRoot: this.main.googleRoot, accounts: this.main.accounts, dataDir: path.join(directory, 'journal'), lane: true });
       const conversation = worker.get(worker.create().id), suggestId = randomUUID(), requestId = `${kind}-${suggestId}`;
+      const account = this.main.accountFor?.(c, provider, input.account ?? null) || null;
+      const jobCost = run => ({ ...(run?.usage ? { usage: run.usage } : {}), ...(typeof run?.costUSD === 'number' ? { costUSD: run.costUSD } : {}), ...(run?.account?.billingSource ? { billingSource: run.account.billingSource } : {}), ...(run?.budgetEnforcement ? { budgetEnforcement: run.budgetEnforcement } : {}) });
       worker.budget.remainingSpend = () => this.main.budget.remainingSpend(c, suggestId);
+      worker.budget.nativeStop = (run, options = {}) => this.main.budget.nativeStop(run, { ...options, c, taskId: suggestId, recordRunId: suggestId });
       worker.updateContext(conversation, c.context);
       const saved = { id: suggestId, kind, cardId, cardTitle, ...(cardIds ? { cardIds } : {}), ...(answers ? { answers } : {}), provider, model, effort };
       this.main.record(c, split ? { type, split: saved } : { type, suggest: saved });
       savedId = suggestId;
+      let budgetSample = null;
       const progress = () => {
         const current = split ? (c.boardSplits || []).find(item => item.id === suggestId) || null : c.boardSuggest?.id === suggestId ? c.boardSuggest : null, run = conversation.activeRun;
         if (current && run?.pid && current.pid !== run.pid) this.main.record(c, { type: `${type}_process`, id: suggestId, pid: run.pid, pidStart: run.pidStart });
         if (current && run && worker.running) {
+          const entry = conversation.taskBudgets?.[run.taskId]?.active[run.id];
+          const sample = { began: Boolean(entry?.began), metadata: { ...(run.usage ? { usage: run.usage } : {}), ...(typeof run.costUSD === 'number' ? { costUSD: run.costUSD } : {}), ...(run.account ? { account: run.account } : {}), ...(run.effectiveModel ? { effectiveModel: run.effectiveModel } : {}), ...(run.budgetEnforcement ? { budgetEnforcement: run.budgetEnforcement } : {}) } };
+          const signature = JSON.stringify(sample);
+          if (signature !== budgetSample) { this.main.record(c, { type: `${type}_budget`, id: suggestId, ...sample }); budgetSample = signature; }
           watchedRun = worker.running;
           if (!this.main.budget.watches.has(watchedRun.id)) this.main.budget.watch(watchedRun, { owner: worker, c, taskId: suggestId, recordRunId: suggestId });
           this.main.budget.check(watchedRun);
@@ -1317,25 +1325,26 @@ export class Board {
         }
       };
       worker.on('update', progress);
-      worker.start(conversation, { text: promptText, provider, model, effort, mode: 'read', approvalPolicy: 'ask', billingConfirmed, requestId });
+      worker.start(conversation, { text: promptText, provider, ...(account ? { account } : {}), model, effort, mode: 'read', approvalPolicy: 'ask', billingConfirmed, requestId });
       job = { id: suggestId, cardId, worker, conversation, directory, stopping: false, done: null };
       const key = split ? `${c.id}:split:${suggestId}` : c.id;
       this.suggestJobs.set(key, job);
       progress();
       job.done = worker.running.done.then(() => {
         const what = kind === 'split' ? 'splitting cards' : kind === 'update' ? 'updating the Plan' : 'suggesting next cards';
+        const budget = jobCost(conversation.lastRun), budgetStop = watchedRun?.budgetStop?.message || null;
         if (job.stopping || conversation.lastRun?.status === 'interrupted') {
-          this.main.record(c, { type: `${type}_result`, id: suggestId, status: 'interrupted', summary: `Stopped ${what}.`, cards: [] });
+          this.main.record(c, { type: `${type}_result`, id: suggestId, status: 'interrupted', summary: clip(budgetStop || `Stopped ${what}.`, 500), cards: [], budget });
           return;
         }
         if (conversation.lastRun?.status !== 'complete') {
-          const err = conversation.messages.filter(m => m.role === 'error').at(-1)?.text?.split('\n')[0];
-          this.main.record(c, { type: `${type}_result`, id: suggestId, status: 'failed', summary: clip(err || (kind === 'split' ? 'The split did not finish.' : kind === 'update' ? 'The Plan update did not finish.' : 'Suggest next did not finish.'), 500), cards: [] });
+          const err = budgetStop || conversation.messages.filter(m => m.role === 'error').at(-1)?.text?.split('\n')[0];
+          this.main.record(c, { type: `${type}_result`, id: suggestId, status: 'failed', summary: clip(err || (kind === 'split' ? 'The split did not finish.' : kind === 'update' ? 'The Plan update did not finish.' : 'Suggest next did not finish.'), 500), cards: [], budget });
           return;
         }
         const reply = conversation.messages.filter(m => m.role === 'assistant' && m.text?.trim()).at(-1)?.text || '';
         const result = finish(reply, { kind: 'agent', provider, model }, suggestId);
-        this.main.record(c, { type: `${type}_result`, id: suggestId, ...result, summary: clip(result.summary || '', 1000) });
+        this.main.record(c, { type: `${type}_result`, id: suggestId, ...result, summary: clip(result.summary || '', 1000), budget });
       }).catch(error => {
         this.main.record(c, { type: `${type}_result`, id: suggestId, status: 'failed', summary: clip(error.message, 500), cards: [] });
       }).finally(async () => {

@@ -2,6 +2,20 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-09
+
+### Added
+- **Race mode** ([#16](https://github.com/AhmedNavaz/codeshi/issues/16)). Ask two agents to work on the same task in separate copies, compare their results and choose one to review and merge.
+- **File tabs.** Open files in the workspace tab strip, keep edited tabs and return to them alongside chat and terminal tabs.
+
+### Changed
+- **Undo from the prompt.** A button on each eligible message opens Undo and History, replacing the desktop Timeline side panel.
+- **Clearer workspace panels.** Redesigned the Agents, Brief, Git and Run panels and the project review controls.
+- **Specialist workflow evaluation** ([#89](https://github.com/AhmedNavaz/codeshi/issues/89)). Recorded a live comparison of a specialist team and one agent, including verification, usage and time.
+
+### Fixed
+- **Shared task limits** ([#87](https://github.com/AhmedNavaz/codeshi/issues/87)). Account for Plan background work and coordinate limits across related tasks, reviews and agent switches.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

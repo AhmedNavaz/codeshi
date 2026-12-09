@@ -249,21 +249,31 @@
 
   function pickerFor(id) {
     if (newPickers.has(id)) return newPickers.get(id);
-    const root = element('section', 'terminal-workspace-tab'), status = element('p', 'terminal-message'), box = element('div', 'terminal-start'), folders = element('div', 'command-chips terminal-folders');
+    const root = element('section', 'terminal-workspace-tab terminal-picker'), status = element('p', 'terminal-message'), box = element('div', 'terminal-start'), folders = element('div', 'terminal-folders');
     root.hidden = true; status.hidden = true; status.setAttribute('role', 'status');
-    box.append(element('p', 'terminal-start-title', 'Choose a folder for this terminal'), folders);
+    const icon = element('span', 'terminal-picker-icon'); icon.setAttribute('aria-hidden', 'true');
+    folders.setAttribute('role', 'group'); folders.setAttribute('aria-label', 'Choose a terminal folder');
+    box.append(icon, element('h2', 'terminal-start-title', 'New terminal'), element('p', 'terminal-start-description', 'Choose a folder to start your shell in.'), folders);
     root.append(status, box);
     const picker = { root, status, folders, projectId: id };
     newPickers.set(id, picker);
     return picker;
   }
 
+  function folderButton(folder) {
+    const button = element('button', 'terminal-folder'), details = element('span', 'terminal-folder-details');
+    button.type = 'button'; button.dataset.folderId = folder.id; button.title = folder.path || '';
+    details.append(element('span', 'terminal-folder-name', folder.displayName || folder.name));
+    if (folder.path) details.append(element('span', 'terminal-folder-path', String(folder.path).replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')));
+    button.append(details);
+    return button;
+  }
+
   function renderPicker(id = projectId()) {
     const picker = newPickers.get(id);
     if (!picker) return;
     picker.folders.replaceChildren(...(project(id)?.folders || []).map(folder => {
-      const button = element('button', 'command-chip terminal-folder', folder.displayName || folder.name); button.type = 'button';
-      button.dataset.folderId = folder.id;
+      const button = folderButton(folder);
       button.disabled = busy || sessions(id).length >= MAX_SESSIONS;
       button.addEventListener('click', () => start(folder.id).then(() => { if (sessions(id).length) { newPickers.delete(id); window.relayTabs.remove('terminal:new', { projectId: id }); } }));
       return button;
@@ -407,9 +417,7 @@
     showNotice();
     // With no shell yet and several folders, each folder is a button that opens one there.
     $('terminal-folders').replaceChildren(...folders.map(folder => {
-      const button = element('button', 'command-chip terminal-folder'); button.type = 'button'; button.dataset.folderId = folder.id;
-      button.append(element('span', 'command-chip-name', folder.displayName || folder.name));
-      button.title = folder.path || ''; button.disabled = busy;
+      const button = folderButton(folder); button.disabled = busy;
       button.addEventListener('click', () => start(folder.id));
       return button;
     }));

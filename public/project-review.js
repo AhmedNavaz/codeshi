@@ -167,58 +167,85 @@
     if (run?.error) host.append(button('Ask agent to fix startup', () => configure('Investigate the failed launch using the observations below and correct the map or explain missing prerequisites.')));
     if (!detailed) { const prepare = button(chosen ? 'Launch map' : preparing() ? 'Preparing…' : 'Prepare with agent', chosen ? open : () => configure()); prepare.disabled = !chosen && preparing(); host.append(prepare); }
   }
-  function profileChooser() {
+  function profileChooser(compact = false) {
     const value = current(), chosen = profile();
-    if (value.plan.profiles.length === 1) return node('p', 'project-review-name', chosen.name);
+    if (value.plan.profiles.length === 1) {
+      if (!compact) return node('p', 'project-review-name', chosen.name);
+      const single = node('span', 'project-review-single-profile', chosen.name);
+      single.title = `Profile: ${chosen.name}`;
+      return single;
+    }
     const label = node('label', 'project-review-profile');
-    label.append(node('span', null, 'Setup'));
+    label.append(node('span', compact ? 'sr-only' : null, 'Setup'));
     const select = node('select'); select.setAttribute('aria-label', 'Launch profile');
     for (const item of value.plan.profiles) { const option = node('option', null, item.name); option.value = item.id; select.append(option); }
     select.value = chosen.id; select.disabled = pending || Boolean(active(value.run));
     select.addEventListener('change', () => { choices.set(projectId, select.value); changed(); renderDialog(); });
     label.append(select); return label;
   }
-  // Your app (#194), in Flow and at the top of Run: the launch map's services and how each stands, with Start, Stop and the preview on its
-  // face. The launch map itself, with its commands and output, opens from here.
+  // Your app (#194), at the top of Run: the launch map's profile & inspect bar, services list, contextual failure recovery,
+  // and primary Start / Stop / Preview controls.
   function render(card) {
     const value = current(), chosen = profile();
     const signature = JSON.stringify([projectId, chosen, value.run && { ...value.run, steps: value.run.steps.map(({ session, ...step }) => ({ ...step, session: session && { status: session.status, exitCode: session.exitCode } })) }, value.error, error, pending, value.preparation, preparing(), preparationErrors.get(projectId), Boolean(window.relayPreview?.available)]);
     if (card.signature === signature) return; card.signature = signature;
-    card.body.replaceChildren(); card.foot.replaceChildren();
-    const run = value.run, matches = Boolean(chosen && run && run.profileId === chosen.id && run.revision === value.plan.revision), running = active(run);
+    card.body.replaceChildren(); card.foot.replaceChildren(); card.tools.replaceChildren();
+    const run = value.run, matches = Boolean(chosen && run && run.profileId === chosen.id && run.revision === value.plan?.revision), running = active(run);
     const problem = error || value.error || (matches ? run.error : null);
-    if (problem) card.body.append(node('p', 'project-review-error', problem));
+    const hasFailed = Boolean(problem || (matches && ['failed', 'blocked'].includes(run?.status)));
+    card.element.dataset.tone = hasFailed ? 'danger' : value.preparation?.approvals ? 'warning' : matches && run?.status === 'ready' ? 'ready' : running || preparing() ? 'active' : chosen ? 'configured' : 'empty';
+
     if (chosen) {
-      if (value.plan.profiles.length > 1) card.body.append(profileChooser());
+      // The launch map is one click from the section's heading: what starts, in what order, and asking an agent to change it.
+      const map = button('Launch map', open, 'project-review-map-btn');
+      map.dataset.action = 'map';
+      map.title = 'See what starts, in what order, and ask an agent to change it';
+      card.tools.append(map);
+
+      // The launch bar, as in an editor's Run view: Start or Stop beside the setup it runs.
+      const launch = node('div', 'project-review-launch');
+      if (running) {
+        const stop = button('Stop', () => perform('stop'), 'flow-action project-review-stop-btn');
+        stop.dataset.action = 'stop';
+        stop.disabled = pending || run.status === 'stopping'; stop.title = 'Stop the services and close their preview windows';
+        launch.append(stop);
+      } else {
+        const start = button(matches && ['stopped', 'failed', 'blocked'].includes(run.status) ? 'Start again' : 'Start', () => perform('start'), 'flow-action flow-action-primary');
+        start.dataset.action = 'start';
+        start.disabled = pending || Boolean(value.error || error); start.title = 'Run the launch map’s commands on this computer';
+        launch.append(start);
+      }
+      launch.append(profileChooser(true));
+      card.body.append(launch);
+
       const serviceList = node('ul', 'project-review-services');
       for (const service of chosen.services) {
         const step = matches ? run.steps.find(item => item.id === service.id) : null, item = node('li', 'project-review-service');
         item.dataset.status = step ? step.status : 'waiting';
         const dot = node('span', 'project-review-service-dot'); dot.setAttribute('aria-hidden', 'true');
-        const name = node('span', 'project-review-service-name', service.name), endpoint = service.ready?.url || (service.ready?.port ? ':' + service.ready.port : null);
-        if (endpoint) name.append(' ', node('span', 'project-review-service-endpoint', endpoint.replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)/, '').replace(/\/$/, '')));
+        const name = node('span', 'project-review-service-name', service.name);
+        name.title = service.name;
+        const endpoint = service.ready?.url || (service.ready?.port ? ':' + service.ready.port : null);
+        item.append(dot, name);
+        if (endpoint) item.append(node('span', 'project-review-service-endpoint', endpoint.replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)/, '').replace(/\/$/, '')));
         const isPreview = (chosen.previews || []).some(preview => preview.service === service.id) || chosen.preview?.service === service.id;
-        item.append(dot, name, node('span', 'project-review-service-tag', step ? (words[step.status] || step.status) : isPreview ? 'Interface' : service.kind === 'task' ? 'Setup' : 'Service'));
+        item.append(node('span', 'project-review-service-tag', step ? (words[step.status] || step.status) : isPreview ? 'Preview' : service.kind === 'task' ? 'Setup step' : ''));
+        item.title = `${service.name}${service.folderName ? ` · runs in ${service.folderName}${service.directory ? '/' + service.directory : ''}` : ''}\n${service.command}`;
         serviceList.append(item);
       }
       card.body.append(serviceList);
-      if (run && run.revision !== value.plan.revision) card.body.append(node('p', 'project-review-hint', 'The launch map changed. Stop to use the new one.'));
+      if (run && run.revision !== value.plan?.revision) card.body.append(node('p', 'project-review-hint', 'The launch map changed. Stop to use the new one.'));
+    } else if (running) {
+      const launch = node('div', 'project-review-launch');
+      const stop = button('Stop', () => perform('stop'), 'flow-action project-review-stop-btn');
+      stop.dataset.action = 'stop';
+      stop.disabled = pending || run.status === 'stopping'; stop.title = 'Stop the services and close their preview windows';
+      launch.append(stop);
+      card.body.append(launch);
+    } else if (!preparing() && !problem) {
+      card.body.append(node('p', 'project-review-empty-copy', 'Start your whole app, with its servers in the right order, and preview it here. An agent reads the project and sets this up.'));
     }
-    preparationStatus(card.body, 'flow-action');
-    // One thing to do next leads: open what's running, or start it, or have an agent work out how.
-    const destinations = matches && run.previews?.length ? run.previews : matches && run.preview ? [run.preview] : [];
-    for (const destination of destinations) {
-      const name = run.steps.find(step => step.id === destination.service)?.name || 'project';
-      const launch = button(destinations.length > 1 ? `Open ${name}` : 'Open preview', () => preview(destination.url), 'flow-action flow-action-primary');
-      launch.title = !window.relayPreview?.available ? destination.url : `Open ${name} in a preview window and point at what to change`;
-      card.foot.append(launch);
-    }
-    if (chosen && !running) {
-      const start = button(matches && ['stopped', 'failed', 'blocked'].includes(run.status) ? 'Start again' : 'Start', () => perform('start'), `flow-action${destinations.length ? '' : ' flow-action-primary'}`);
-      start.disabled = pending || Boolean(value.error || error); start.title = 'Run the launch map’s commands on this computer';
-      card.foot.append(start);
-    }
-    if (running) { const stop = button('Stop', () => perform('stop'), 'flow-action'); stop.disabled = pending || run.status === 'stopping'; stop.title = 'Stop the services and close their preview windows'; card.foot.append(stop); }
+
     if (matches && run.conflicts?.length) {
       const box = node('div', 'project-review-conflict'), many = run.conflicts.length > 1, row = node('div', 'project-review-conflict-actions');
       box.append(node('strong', null, many ? 'Ports already in use' : 'Port already in use'));
@@ -228,9 +255,42 @@
       const reassign = button('Use another port', () => configure(reassignPrompt), 'flow-action'); reassign.disabled = preparing(); row.append(reassign);
       box.append(row); card.body.append(box);
     }
-    if (matches && run.error) { const fix = button('Ask an agent to fix it', () => configure('Investigate the failed launch using the observations below and correct the map or explain missing prerequisites.'), 'flow-action'); fix.disabled = preparing(); card.foot.append(fix); }
-    if (chosen) { const map = button('Launch map', open, 'flow-action'); map.title = 'What runs, in what order, with its output. Ask an agent to change it'; card.foot.append(map); }
-    else if (projectId && !preparing()) { const prepare = button('Set up with an agent', () => configure(), 'flow-action flow-action-primary'); prepare.title = 'An agent reads this project and works out how to run it, in the background'; card.foot.append(prepare); }
+
+    // A failure sits directly under the services, with the one thing to do about it.
+    if (problem) {
+      const alertBox = node('div', 'project-review-alert');
+      alertBox.setAttribute('role', 'alert');
+      alertBox.append(node('p', 'project-review-error', problem));
+      if (matches && run.error) {
+        const fix = button('Ask an agent to fix it', () => configure('Investigate the failed launch using the observations below and correct the map or explain missing prerequisites.'), 'flow-action project-review-fix-btn');
+        fix.dataset.action = 'fix';
+        fix.disabled = preparing();
+        alertBox.append(fix);
+      }
+      card.body.append(alertBox);
+    }
+
+    preparationStatus(card.body, 'flow-action');
+
+    // A running app opens in the preview, full width under its services.
+    const destinations = matches && run.previews?.length ? run.previews : matches && run.preview ? [run.preview] : [];
+    if (destinations.length) {
+      const row = node('div', 'project-review-open');
+      for (const destination of destinations) {
+        const name = run.steps.find(step => step.id === destination.service)?.name || 'project';
+        const launch = button(destinations.length > 1 ? `Open ${name}` : 'Open preview', () => preview(destination.url), 'flow-action flow-action-primary');
+        launch.dataset.action = 'preview';
+        launch.title = !window.relayPreview?.available ? destination.url : `Open ${name} in a preview window and point at what to change`;
+        row.append(launch);
+      }
+      card.body.append(row);
+    }
+    if (!chosen && projectId && !preparing() && !running) {
+      const prepare = button('Set up with an agent', () => configure(), 'flow-action flow-action-primary');
+      prepare.dataset.action = 'setup';
+      prepare.title = 'An agent reads this project and works out how to run it, in the background';
+      card.body.append(prepare);
+    }
   }
   function renderDialog() {
     if (!dialog.open && dialogSignature) return;

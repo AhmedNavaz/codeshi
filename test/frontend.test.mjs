@@ -55,6 +55,7 @@ class Element extends Events {
 }
 function documentFixture(){
   const document=new Events();document.hidden=false;document.createElement=tag=>new Element(tag,document);document.createTextNode=text=>{const node=new Element('#text',document);node.data=String(text);return node;};document.createDocumentFragment=()=>new Element('#fragment',document);
+  document.createElementNS=(_namespace,tag)=>document.createElement(tag);
   const root=document.createElement('document');document.body=root;document.querySelectorAll=selector=>root.querySelectorAll(selector);document.querySelector=selector=>root.querySelector(selector);document.getElementById=id=>root.querySelector('#'+id);document.sidebar=document.createElement('aside');document.sidebar.className='sidebar';root.append(document.sidebar);
   // IDs/tags come from the shipped page. Only the small static child structure
   // accessed by app.js is needed; workbench elements are created by real JS.
@@ -66,13 +67,16 @@ function documentFixture(){
   const appearance=document.getElementById('appearance-options')||root;for(const match of html.matchAll(/<button\b[^>]*data-appearance="([^"]+)"[^>]*>/g)){const button=document.createElement('button');button.setAttribute('data-appearance',match[1]);appearance.append(button);}
   for(const match of html.matchAll(/<button\b[^>]*data-page="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g)){const button=document.createElement('button');button.setAttribute('data-page',match[1]);button.textContent=match[2].replace(/<[^>]+>/g,'');document.getElementById('settings-nav').append(button);}
   // Each side panel draws its own row of tabs to the other panels.
-  for(const match of html.matchAll(/<aside id="(\w+-panel)"[^>]*>[\s\S]*?<div class="panel-tabs"[^>]*>([\s\S]*?)<\/div>/g)){const list=document.createElement('div');list.className='panel-tabs';list.setAttribute('role','tablist');for(const tab of match[2].matchAll(/<button class="panel-tab"[^>]*data-panel="(\w+)" aria-selected="(\w+)"/g)){const button=document.createElement('button');button.className='panel-tab';button.setAttribute('role','tab');button.setAttribute('data-panel',tab[1]);button.dataset.panel=tab[1];button.setAttribute('aria-selected',tab[2]);list.append(button);}document.getElementById(match[1]).append(list);}
+  for(const match of html.matchAll(/<aside id="(\w+-panel)"[^>]*>(?:(?!<\/aside>)[\s\S])*?<div class="panel-tabs"[^>]*>([\s\S]*?)<\/div>/g)){const list=document.createElement('div');list.className='panel-tabs';list.setAttribute('role','tablist');for(const tab of match[2].matchAll(/<button class="panel-tab"[^>]*data-panel="(\w+)" aria-selected="(\w+)"/g)){const button=document.createElement('button');button.className='panel-tab';button.setAttribute('role','tab');button.setAttribute('data-panel',tab[1]);button.dataset.panel=tab[1];button.setAttribute('aria-selected',tab[2]);list.append(button);}document.getElementById(match[1]).append(list);}
   for(const id of ['send-button','stop-button','conversation-state'])document.getElementById(id).append(document.createElement('span'),document.createElement('span'));
   for(const id of ['save-project','save-folder'])document.getElementById(id).append(document.createTextNode('Save '),document.createElement('span'));
   for(const id of ['sidebar-tab-workspaces','sidebar-tab-run','sidebar-tab-git'])document.getElementById('sidebar-switch').append(document.getElementById(id));
   for(const id of ['main-tab-chat','main-tool-tabs','main-tab-new'])document.getElementById('main-tabs').append(document.getElementById(id));
   for(const id of ['tab-divider','tab-beside-title','tab-unsplit','tab-secondary'])document.getElementById('tab-beside').append(document.getElementById(id));
   for(const id of ['tab-primary','tab-beside'])document.getElementById('main-work-area').append(document.getElementById(id));
+  // The file preview moves into a file's tab whole, with its header, banner, content and footer.
+  for(const id of ['file-preview-name','file-preview-dirty','file-preview-path','preview-count','preview-prev','preview-next','edit-preview','undo-preview','redo-preview','revert-preview','save-preview','attach-preview','close-file-preview','file-preview-banner','file-preview-content','file-preview-meta'])document.getElementById('file-preview').append(document.getElementById(id));
+  for(const id of ['file-preview-banner-text','file-preview-banner-actions'])document.getElementById('file-preview-banner').append(document.getElementById(id));
   return document;
 }
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -2312,16 +2316,10 @@ test('the side panel tabs open their own panel, remember the choice, and old lin
   assert.equal(ui.storage.get('throughline:side-panel'), 'brief');
   show('git'); await flush();
   assert.deepEqual([ui.$('git-panel').hidden, ui.$('brief-panel').hidden], [false, true]);
-  show('timeline'); await flush();
-  assert.deepEqual([ui.$('timeline-panel').hidden, ui.$('git-panel').hidden], [false, true]);
-  assert.equal(ui.storage.get('throughline:side-panel'), 'timeline');
-  ui.$('toggle-side-panel').click(); await flush();
-  assert.equal(ui.$('timeline-panel').hidden, true);
-  ui.$('toggle-side-panel').click(); await flush();
-  assert.equal(ui.$('timeline-panel').hidden, false);
+  assert.equal(ui.$('timeline-panel'), null, 'Timeline is no longer a side panel: History opens from Undo or ⌘K.');
   ui.window.relayAgents.open('memory'); await flush();
   assert.equal(ui.$('brief-panel').hidden, false, 'Memory now lives in the Brief panel, and older links follow it there.');
-  assert.equal(ui.$('timeline-panel').hidden, true);
+  assert.equal(ui.$('git-panel').hidden, true);
   ui.$('toggle-side-panel').click(); await flush();
   assert.equal(ui.$('brief-panel').hidden, true);
   ui.$('toggle-side-panel').click(); await flush();
@@ -2378,7 +2376,7 @@ test('the Brief panel says what the next agent gets, opens the full brief, and k
   });
   await ui.window.relayUI.refresh(); ui.window.relayBrief.open(); await flush(); ui.window.dispatchEvent(new UIEvent('relay-state')); await flush();
   const rows = ui.$('brief-composition').querySelectorAll('.brief-item-value').map(item => item.textContent);
-  assert.deepEqual(rows, ['website (not desktop)', 'All 1 entry', '2 enabled, 1 in use', 'AGENTS.md', '1', '1 attempt', '1', 'Sent word for word']);
+  assert.deepEqual(rows, ['website (not desktop)', 'All 1 entry', '2 enabled, 1 in use', 'AGENTS.md', '1 file', '1 attempt', '1', 'Included in full']);
   assert.match(ui.$('brief-size').textContent, /≈4.2k tokens \(estimate\)/);
   ui.$('brief-view').click(); await flush();
   assert.equal(ui.$('brief-dialog').open, true);
@@ -2391,7 +2389,7 @@ test('the Brief panel says what the next agent gets, opens the full brief, and k
   brief.unansweredQuestions = [{ agent: 'codex', question: 'Show the VAT number?' }];
   brief.stoppedWhileWaiting = { agent: 'codex', runId: 'r', ended: 'interrupted', requests: [{ kind: 'command', what: 'npm publish' }, { kind: 'question', questions: ['Ship it?'] }] };
   ui.window.relayBrief.reload(); await flush();
-  assert.equal(ui.$('brief-composition').querySelectorAll('.brief-item-value').at(-1).textContent, '2 requests, 1 decision folded');
+  assert.equal(ui.$('brief-composition').querySelectorAll('.brief-item-value').at(-1).textContent, 'Summarized');
   ui.$('brief-view').click(); await flush();
   const text = ui.$('brief-dialog-body').textContent;
   assert.ok(text.indexOf('Fix the receipt') < text.indexOf('Set up the shop'), 'Newest first.');
@@ -2457,6 +2455,52 @@ test('Remember on a message opens the dialog, and memory lists what is kept with
   ui.$('memory-text').value = 'x'; ui.$('memory-form').dispatchEvent(new UIEvent('submit')); await flush();
   assert.deepEqual(buttons(ui.$('memory-list').children[0]).map(item => item.textContent), ['Edit', 'Restore', 'Delete'], 'Deleting takes retiring first.');
   assert.equal(ui.$('memory-count').hidden, true);
+});
+
+test('a race is one chat: one sidebar row, a column for each agent, and keeping one discards the other', async () => {
+  const ui = await browser({ insights: true, agentsUI: true, wide: true }), conversation = ui.canonical.get('project-one'), posted = [], RACE = 'aaaaaaaa-1111-4000-8000-000000000001';
+  const entrant = (slot, provider, extra = {}) => ({ id: `${slot === 'A' ? 'aaaaaaaa' : 'bbbbbbbb'}-0000-4000-8000-000000000002`, title: 'Add promo codes', folderName: 'website', folderId: 'f', status: 'running', mode: 'worktree', approvals: 0, conversationId: `lane-${slot}`, hasWorktree: true, provider, race: { id: RACE, slot, kept: null }, ...extra });
+  let a = entrant('A', 'claude'), b = entrant('B', 'codex');
+  const set = () => { conversation.parallelTasks = [a, b]; };
+  set();
+  const lane = (task, text, reply) => ({ ...conversation, id: `lane-${task.race.slot}`, status: task.status === 'running' ? 'running' : 'complete', activeRun: task.status === 'running' ? { id: 'run', provider: task.provider, startedAt: new Date().toISOString() } : null, step: task.status === 'running' ? { text: 'Reading files' } : null, pendingApprovals: [], messages: [{ id: `${task.race.slot}-u`, role: 'user', text, seq: 1 }, { id: `${task.race.slot}-a`, role: 'assistant', provider: task.provider, text: reply, status: task.status === 'running' ? 'streaming' : 'complete', seq: 2 }], cursor: 2, task, parallelTasks: conversation.parallelTasks, checkpoints: {} });
+  const entry = (task, files) => ({ task, slot: task.race.slot, kept: task.race.kept, report: '', files, conflicts: 0, check: null, why: files ? null : 'Still working.' });
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/conversation' && request.params.task) return response(lane(request.params.task === a.id ? a : b, 'Add promo codes', request.params.task === a.id ? 'Claude added the codes.' : 'Codex added the codes.'));
+    if (request.path === `/api/tasks/race/${RACE}/compare`) return response({ id: RACE, entrants: [entry(a, a.status === 'complete' ? [{ path: 'codes.js', change: 'add', status: 'clean', added: 4, removed: 0, diff: '+x' }] : null), entry(b, b.status === 'complete' ? [{ path: 'promo.js', change: 'add', status: 'clean', added: 9, removed: 1 }] : null)] });
+    if (request.path === `/api/tasks/race/${RACE}/keep`) { posted.push(request.body); a = { ...a, status: 'complete', race: { ...a.race, kept: true } }; b = { ...b, status: 'discarded', race: { ...b.race, kept: false } }; set(); return response({ id: RACE, entrants: [] }); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await flush();
+  const rows = () => ui.$('task-list').children.map(item => item.children[0]);
+  assert.deepEqual(rows().map(row => row.querySelector('.task-row-title')?.textContent), ['Workspace chat', 'Add promo codes'], 'The two agents are one row.');
+  assert.equal(rows()[1].querySelector('.task-row-race')?.textContent, 'Race');
+  assert.match(rows()[1].querySelector('.task-row-meta').textContent, /Both working.*Claude vs Codex/);
+  assert.equal(ui.$('race-pane').hidden, true);
+  rows()[1].click(); await flush(); await flush();
+  assert.equal(ui.$('race-pane').hidden, false, 'The race opens in the chat view.');
+  assert.equal(ui.state().taskId, null, 'It isn’t one of the two tasks.');
+  const columns = () => ui.$('race-columns').children;
+  assert.equal(columns().length, 2);
+  assert.match(columns()[0].textContent, /Claude/); assert.match(columns()[0].textContent, /Claude added the codes\./);
+  assert.match(columns()[1].textContent, /Codex/); assert.match(columns()[1].textContent, /Codex added the codes\./);
+  assert.equal(ui.$('race-prompt').textContent, 'Add promo codes');
+  assert.equal(ui.$('race-stop-both').hidden, false);
+  assert.equal(columns().every(column => !column.textContent.includes('Keep this one')), true, 'No choice while they work.');
+  // Both finish: each column offers its result, and a choice discards the other.
+  a = { ...a, status: 'complete' }; b = { ...b, status: 'complete' }; set();
+  await ui.window.relayUI.refresh(); await flush(); await flush();
+  assert.match(columns()[0].textContent, /1 file · \+4 −0/); assert.match(columns()[1].textContent, /promo\.js/);
+  const keep = column => column.querySelectorAll('button').find(item => item.textContent === 'Keep this one');
+  assert(keep(columns()[0]) && keep(columns()[1]));
+  assert.match(rows()[1].querySelector('.task-row-state').textContent, /Compare and keep one/);
+  ui.window.confirm = () => true;
+  keep(columns()[0]).click(); await flush(); await flush();
+  assert.deepEqual(posted.map(body => body.taskId), [a.id]);
+  assert.equal(columns()[1].dataset.kept, 'no');
+  // Leaving the race gives the workspace chat back.
+  rows()[0].click(); await flush();
+  assert.equal(ui.$('race-pane').hidden, true);
 });
 
 test('tasks show as threads: each opens its own conversation, says how it runs, and a copy is merged only after review', async () => {
@@ -2975,6 +3019,64 @@ test('Files opens in the left sidebar, stays open to preview multiple files and 
   assert.equal(ui.$('explorer').hidden, true);
   assert.equal(main().dataset.status, 'running');
   assert.equal(ui.document.querySelectorAll('.resize-shield').length, 0);
+});
+
+test('files open as tabs: a click previews in a tab the next click replaces, a double-click or an edit keeps it, each tab keeps its edits, and kept tabs come back after a restart', async () => {
+  const intercept = (request, next) => {
+    if (request.path === '/api/files') return response({ entries: [{ kind: 'file', name: 'a.js', path: 'a.js' }, { kind: 'file', name: 'b.js', path: 'b.js' }], nextOffset: null });
+    if (request.path === '/api/files/preview') return response({ name: request.params.path, kind: 'text', mime: 'text/plain', bytes: 20, text: `// file ${request.params.path}`, sha256: 'a'.repeat(64), editable: true });
+    return next();
+  };
+  const open = async options => {
+    const ui = await browser({ filesUI: true, tabsUI: true, layoutUI: true, ...options });
+    ui.setIntercept(intercept); await ui.window.relayUI.refresh(); await flush();
+    return ui;
+  };
+  const ui = await open();
+  ui.$('sidebar-tab-files').click(); await flush();
+  const rows = (page = ui) => [...page.$('main-tool-tabs').querySelectorAll('.work-tab')].filter(row => !row.hidden);
+  const names = (page = ui) => rows(page).map(row => row.querySelector('.main-tab-label').textContent + (row.classList.contains('tab-transient') ? ' (preview)' : ''));
+  const tree = name => [...ui.document.querySelectorAll('.tree-file')].find(row => row.dataset.folderId === 'frontend' && row.dataset.path === name);
+  const tab = name => rows().find(row => row.querySelector('.main-tab-label').textContent === name);
+
+  tree('a.js').click(); await flush();
+  assert.deepEqual(names(), ['a.js (preview)']);
+  assert.equal(ui.$('chat-stage').hidden, true, 'The file takes the work area, like an editor tab.');
+  assert.match(ui.$('tab-primary').textContent, /file a\.js/);
+  assert.equal(ui.$('close-file-preview').hidden, true, 'The tab closes the file; the header has no second ×.');
+  tree('b.js').click(); await flush();
+  assert.deepEqual(names(), ['b.js (preview)'], 'The next click replaces the preview tab.');
+  tree('b.js').dispatchEvent(new UIEvent('dblclick')); await flush();
+  tree('a.js').click(); await flush();
+  assert.deepEqual(names(), ['b.js', 'a.js (preview)'], 'A double-click keeps a tab.');
+
+  // An edit keeps the tab too, and switching tabs keeps the edit.
+  ui.$('edit-preview').click(); await flush();
+  assert.deepEqual(names(), ['b.js', 'a.js']);
+  ui.$('file-editor-input').value = '// edited'; ui.fire('file-editor-input', 'input'); await flush();
+  assert.equal(tab('a.js').classList.contains('tab-dirty'), true);
+  tab('b.js').querySelector('.main-tab').click(); await flush();
+  assert.match(ui.$('file-preview-content').textContent, /file b\.js/);
+  tab('a.js').querySelector('.main-tab').click(); await flush();
+  assert.equal(ui.$('file-editor-input').value, '// edited');
+
+  // Closing a tab with unsaved changes asks first; once closed, the file used before it comes back to the front.
+  tab('a.js').querySelector('.tab-action-close').click(); await flush();
+  assert.deepEqual(names(), ['b.js', 'a.js']);
+  assert.match(ui.$('file-preview-banner-text').textContent, /unsaved changes in a\.js/);
+  ui.$('file-discard-confirm').click(); await flush();
+  assert.deepEqual(names(), ['b.js']);
+  assert.equal(ui.window.relayTabs.isActive('file:frontend:b.js'), true);
+  assert.match(ui.$('file-preview-content').textContent, /file b\.js/);
+  ui.$('main-tab-chat').click(); await flush();
+  assert.equal(ui.$('chat-stage').hidden, false);
+  assert.equal(ui.$('messages-scroll').hidden, false, 'With the file in its own tab, the conversation stays whole.');
+
+  // A kept tab comes back after a restart and reads its file again when it's chosen.
+  const again = await open({ stored: { 'throughline:work-tabs:v1': ui.storage.get('throughline:work-tabs:v1') } });
+  assert.deepEqual(names(again), ['b.js']);
+  rows(again)[0].querySelector('.main-tab').click(); await flush();
+  assert.match(again.$('file-preview-content').textContent, /file b\.js/);
 });
 
 test('while a handoff is switching the button says so, and scrolled up, the way back says an offer is waiting', async () => {
@@ -4011,11 +4113,10 @@ test('routing is chosen as Auto in the model picker or the Agents panel’s Rout
   conversation.runs=[{id:'old-run',provider:'claude',model:'claude-sonnet',effort:'medium',status:'complete',startedAt:new Date(Date.now()-600000).toISOString(),endedAt:new Date(Date.now()-540000).toISOString(),routing:{mode:'smart',tier:'standard',reason:'A medium task (bug fix)'}},{id:'assess',relation:'assessment',provider:'claude',routing:{mode:'smart'}},{id:'routed-run',provider:'codex',model:'gpt-6.1-sol',effort:'high',status:'complete',check:{status:'failed'},startedAt:new Date(Date.now()-120000).toISOString(),endedAt:new Date(Date.now()-60000).toISOString(),routing:{mode:'smart',tier:'deep',reason:'A complex task (refactoring)'}},{id:'manual',provider:'gemini',status:'complete'}];
   await ui.window.relayUI.refresh();await flush();
   const picks=ui.$('routing-status').querySelectorAll('.routing-pick');
-  assert.deepEqual(picks.map(row=>row.dataset.agent),['codex','claude'],'Recent picks list routed runs, newest first, without assessments or messages you routed yourself.');
+  assert.deepEqual(picks.map(row=>row.dataset.agent),['codex'],'Only the latest routed choice is shown.');
   assert.equal(picks[0].querySelector('.routing-pick-why').textContent,'Tests failedComplex taskrefactoring','Each pick shows how it ended, the size and the recorded reason, without repeating the size.');
   assert.equal(picks[0].querySelector('.routing-pick-why').title,'A complex task (refactoring)','The full reason is kept as recorded.');
   assert.equal(picks[0].querySelector('.routing-pick-state').textContent,'1m ago');assert.equal(picks[0].dataset.tone,'bad');
-  assert.equal(picks[1].querySelector('.routing-pick-outcome'),null,'A plain finish adds no tag.');
   assert.equal(ui.$('routing-status').querySelector('.routing-mix-bar').getAttribute('aria-label'),'Last 2 routed messages: Codex 1, Claude 1','Where routing sent the work shows as one bar.');
   conversation.runs=[];
   const note=ui.$('messages').querySelector('.message-routing');
@@ -4108,19 +4209,27 @@ test('while Send waits for the routing assessment, Queue and workspace switching
 test('the sidebar and side panel resize with keyboard handles; the old Files and bottom-panel saved heights are removed',async()=>{
   const ui=await browser({layoutUI:true,stored:{'throughline:layout':JSON.stringify({inspector:999,commands:300,workspaces:500})}});
   const root=ui.document.documentElement,handles=ui.document.querySelectorAll('.resize-handle');
-  assert.deepEqual(handles.map(handle=>handle.getAttribute('aria-label')).sort(),['Resize the side panel','Resize the side panel','Resize the side panel','Resize the side panel','Resize the sidebar']);
+  assert.deepEqual(handles.map(handle=>handle.getAttribute('aria-label')).sort(),['Resize the side panel','Resize the side panel','Resize the side panel','Resize the sidebar']);
   assert.equal(JSON.parse(ui.storage.get('throughline:layout')).workspaces,undefined,'An old divider height cannot push tasks down.');
   assert.equal(root.style['--inspector-width'],'720px','Saved sizes come back, within their limits.');assert.equal(ui.$('bottom-panel'),null,'The bottom panel is gone (#193).');
   assert.deepEqual(Object.keys(JSON.parse(ui.storage.get('throughline:layout')||'{}')).filter(key=>['terminal','commands'].includes(key)),[]);
   const sidebar=handles.find(handle=>handle.getAttribute('aria-label')==='Resize the sidebar');assert.equal(sidebar.getAttribute('role'),'separator');assert.equal(sidebar.tabIndex,0);
   sidebar.dispatchEvent(new UIEvent('keydown',{key:'ArrowRight',preventDefault(){}}));
-  assert.equal(root.style['--sidebar-width'],'260px','Never narrower than the sidebar can show its contents.');
+  assert.equal(root.style['--sidebar-width'],'300px','Never narrower than the icon rail and the sidebar’s contents need.');
   sidebar.dispatchEvent(new UIEvent('keydown',{key:'ArrowRight',shiftKey:true,preventDefault(){}}));
-  assert.equal(root.style['--sidebar-width'],'308px');
-  assert.equal(JSON.parse(ui.storage.get('throughline:layout')).sidebar,308,'The size is remembered.');
+  assert.equal(root.style['--sidebar-width'],'348px');
+  assert.equal(JSON.parse(ui.storage.get('throughline:layout')).sidebar,348,'The size is remembered.');
   sidebar.dispatchEvent(new UIEvent('dblclick'));
   assert.equal(root.style['--sidebar-width'],undefined,'Double-click returns to the default.');
   assert.equal(JSON.parse(ui.storage.get('throughline:layout')).sidebar,undefined);
+});
+
+test('Your app stays inside its card in the narrowest sidebar: its rows and setup list shrink instead of running past the edge',()=>{
+  const css=name=>fs.readFileSync(new URL(`../public/${name}`,import.meta.url),'utf8'),flow=css('flow.css'),review=css('project-review.css');
+  assert.match(css('editor-theme.css'),/--sidebar-width: 340px;/,'The icon rail adds its 40px to the sidebar instead of taking them from the contents.');
+  assert.match(flow,/\.flow-panel-body \{[^}]*grid-template-columns: minmax\(0, 1fr\)/,'A wide row cannot widen the card’s column.');
+  assert.match(review,/\.project-review-services \{[^}]*grid-template-columns: minmax\(0, 1fr\)/,'A long service name ends in an ellipsis.');
+  assert.match(review,/\.project-review-profile select \{[^}]*min-width: 0/,'The setup list narrows beside its label.');
 });
 
 test('layout buttons at the top right show and hide the sidebar, the Run panel and the side panel, filled while shown, and remember them',async()=>{
@@ -4330,7 +4439,7 @@ test('the Git panel stages changes and commits exactly what is staged, and offer
   assert.deepEqual(heads(), ['Changes']);
   assert.equal(ui.$('git-commit').hidden, false);
   assert.equal(ui.$('git-commit-button').disabled, true);
-  assert.equal(ui.$('git-committer').textContent, 'as Pat Example');
+  assert.equal(ui.$('git-committer').textContent, 'Committing as Pat Example');
   const labelled = label => ui.document.querySelectorAll('button').find(button => button.getAttribute('aria-label') === label);
   labelled('Stage app.js').click(); await flush();
   assert.deepEqual(posts[0], ['stage', { folderId: 'frontend', paths: ['app.js'] }]);
@@ -4354,29 +4463,72 @@ test('the Git panel stages changes and commits exactly what is staged, and offer
   assert.equal(ui.findButton('Commit without hooks'), undefined);
 });
 
-test('the Git panel separates tracked edits from untracked folders and shows visible folder tabs across workspaces', async () => {
+test('the Git panel separates tracked edits from untracked folders and lists every workspace folder in one repository menu', async () => {
   const ui = await browser({ insights: true });
   const repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 3, changes: [{ path: 'app.js', code: ' M', staged: false }, { path: 'shots/', code: '??', staged: false, fileCount: 3, files: [{ path: 'shots/a.png' }, { path: 'shots/b.png' }, { path: 'shots/c.png' }] }, { path: 'big/', code: '??', staged: false, fileCount: 40 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
   const other = { folderId: 'web', name: 'Web', available: true, branch: 'main', totalChanges: 1, changes: [{ path: 'launch-video/', code: '??', staged: false, fileCount: 68 }], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
   ui.setIntercept((request, next) => request.path === '/api/git' && request.method === 'GET' ? response({ checkedAt: new Date().toISOString(), repositories: [repo, other] }) : next());
   ui.$('open-git').click(); await flush();
-  assert.match(ui.$('git-summary').textContent, /1 changed/);
-  assert.match(ui.$('git-summary').textContent, /2 untracked folders/);
+  const switcher = () => ui.document.querySelector('.git-repo-switch').children.filter(node => node.textContent).map(node => node.textContent);
+  assert.deepEqual(switcher(), ['Frontend', 'main']);
+  assert.equal(ui.$('git-changes-count').textContent, '3', 'The Changes tab counts changed files and untracked folders.');
   assert.equal(ui.$('git-commit-button').textContent, 'Commit 1 changed file');
   assert.deepEqual(ui.document.querySelectorAll('.git-section-head').map(node => node.children[0].textContent), ['Changes', 'Untracked folders']);
   assert.deepEqual(ui.document.querySelectorAll('.git-section-count').map(node => node.textContent), ['1', '2']);
   assert.match(ui.$('git-content').textContent, /shots\/.*3 files/);
   assert.match(ui.$('git-content').textContent, /big\/.*40 files/);
   assert.equal(ui.$('git-repository').hidden, true);
-  assert.equal(ui.$('git-repo-tabs').hidden, false);
-  assert.deepEqual(ui.$('git-repo-tabs').children.map(node => node.textContent), ['Frontend12 untracked', 'Web1 untracked']);
+  assert.equal(ui.$('git-repo-menu').hidden, true, 'The folder list stays closed until the repository row is clicked.');
   assert.deepEqual(ui.$('git-repository').children.map(option => option.textContent), ['Frontend (1 changed · 2 untracked folders)', 'Web (1 untracked folder)']);
+  ui.document.querySelector('.git-repo-switch').click(); await flush();
+  assert.equal(ui.$('git-repo-menu').hidden, false);
+  assert.equal(ui.document.querySelector('.git-repo-switch').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(ui.$('git-repo-menu').children.map(node => node.textContent), ['Frontendmain12 untracked', 'Webmain1 untracked']);
+  assert.deepEqual(ui.$('git-repo-menu').children.map(node => node.getAttribute('aria-selected')), ['true', 'false']);
   assert.equal(ui.window.relayGit.fileTotal(repo), 1);
   assert.equal(ui.window.relayGit.untrackedFolderTotal(repo), 2);
-  ui.$('git-repo-tabs').children[1].click(); await flush();
-  assert.match(ui.$('git-summary').textContent, /1 untracked folder/);
+  ui.$('git-repo-menu').children[1].click(); await flush();
+  assert.equal(ui.$('git-repo-menu').hidden, true);
+  assert.deepEqual(switcher(), ['Web', 'main']);
+  assert.match(ui.$('git-content').textContent, /launch-video\/.*68 files/);
   assert.equal(ui.$('git-commit-button').textContent, 'Commit');
   assert.equal(ui.$('git-commit-button').disabled, true);
+});
+
+test('the Git panel lists the folder’s open GitHub issues, read only when asked, and adds one to the message box', async () => {
+  const ui = await browser({ insights: true, githubUI: true });
+  const repo = { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', githubURL: 'https://github.com/acme/app', totalChanges: 0, changes: [], stagedPaths: [], commits: [], committer: { name: 'Pat Example', email: 'pat@example.com' } };
+  const local = { ...repo, folderId: 'notes', name: 'Notes', githubURL: null };
+  const overview = [], contexts = [];
+  const issues = [{ number: 12, title: 'Header overlaps the menu', url: 'https://github.com/acme/app/issues/12', author: 'sam', updatedAt: new Date().toISOString(), comments: 2, labels: [{ name: 'bug', color: 'd73a4a' }] }, { number: 9, title: 'Add dark mode', url: 'https://github.com/acme/app/issues/9', author: 'lee', updatedAt: new Date().toISOString(), comments: 0, labels: [] }];
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/git' && request.method === 'GET') return response({ checkedAt: new Date().toISOString(), repositories: [repo, local] });
+    if (request.path === '/api/git/github') { overview.push({ ...request.params }); return response({ repo: 'acme/app', folderId: 'frontend', issues, pulls: [], checkedAt: new Date().toISOString() }); }
+    if (request.path === '/api/git/github-context') { contexts.push(clone(request.body)); return response({ kind: 'issue', number: 12, text: 'Issue #12: Header overlaps the menu', removed: {}, truncated: false }); }
+    return next();
+  });
+  ui.$('open-git').click(); await flush();
+  assert.equal(overview.length, 0, 'GitHub is not read until the Issues tab is opened.');
+  assert.equal(ui.$('git-open-github').hidden, false);
+  ui.$('git-issues-tab').click(); await flush(); await flush();
+  assert.equal(overview.length, 1);
+  assert.equal(overview[0].folderId, 'frontend');
+  assert.equal(overview[0].fresh, undefined);
+  assert.equal(ui.$('git-issues-count').textContent, '2');
+  assert.equal(ui.$('git-commit').hidden, true);
+  assert.deepEqual(ui.document.querySelectorAll('.git-issue-title').map(node => node.textContent), ['Header overlaps the menu', 'Add dark mode']);
+  assert.equal(ui.document.querySelector('.git-issue-label').textContent, 'bug');
+  assert.equal(ui.document.querySelector('.git-issue-filter'), null, 'A short list needs no filter.');
+  ui.document.querySelector('.git-issue-add').click(); await flush(); await flush();
+  assert.deepEqual(contexts, [{ reference: 'https://github.com/acme/app/issues/12', folderId: 'frontend' }]);
+  assert.equal(ui.$('message-input').value, 'Issue #12: Header overlaps the menu');
+  ui.$('refresh-git').click(); await flush(); await flush();
+  assert.equal(overview.at(-1).fresh, '1', 'Refresh reads the issues again.');
+  ui.document.querySelector('.git-repo-switch').click(); await flush();
+  ui.$('git-repo-menu').children[1].click(); await flush();
+  assert.match(ui.$('git-content').textContent, /no GitHub remote/);
+  assert.equal(ui.$('git-open-github').hidden, true);
+  assert.equal(ui.$('git-issues-count').textContent, '');
 });
 
 test('with nothing staged, Commit commits only changed files and leaves untracked folders unstaged unless staged', async () => {
@@ -4438,7 +4590,8 @@ test('the terminal opens shells as main tabs named after their folders, splits a
   assert.equal(ui.$('status-terminal').getAttribute('aria-pressed'), 'true');
   assert.deepEqual(tabNames(), ['New terminal']);
   const folders = ui.$('tab-primary').querySelectorAll('.terminal-folder');
-  assert.deepEqual(folders.map(button => button.textContent), ['Frontend', 'Backend'], 'Each folder is a button that opens the shell there.');
+  assert.deepEqual(folders.map(button => button.querySelector('.terminal-folder-name').textContent), ['Frontend', 'Backend'], 'Each folder is a button that opens the shell there.');
+  assert.deepEqual(folders.map(button => button.querySelector('.terminal-folder-path').textContent), ['/workspace/example/frontend', '/workspace/example/backend']);
   folders[1].click(); await flush();
   assert.deepEqual(posts[0], ['start', 'project-one', { folderId: 'backend', cols: 100, rows: 24 }]);
   const [first] = ui.terminals, [firstStream] = streams();
@@ -4484,7 +4637,7 @@ test('the terminal opens shells as main tabs named after their folders, splits a
   assert.deepEqual(posts.at(-1), ['stop', 'project-one', { id: 'project-one-shell-3' }]);
   assert.deepEqual([beside.disposed, activeViews().dataset.split, frontend.host.hidden], [true, '', false]);
   // Closing a tab ends its shell, and returns cleanly.
-  visibleRows()[1].querySelectorAll('.tab-action')[1].click(); await flush();
+  visibleRows()[1].querySelector('.tab-action-close').click(); await flush();
   assert.deepEqual(posts.at(-1), ['stop', 'project-one', { id: 'project-one-shell-2' }]);
   assert.deepEqual([tabNames(), frontend.disposed], [['Backend'], true]);
 
@@ -5107,8 +5260,10 @@ test('a message whose run changed files offers Undo beside Copy with Undo change
   assert.equal(ui.document.querySelectorAll('.run-checkpoint').length, 0, 'Run activity no longer repeats the Undo line.');
   const undoButton = () => ui.$('message-u1').querySelector('.message-undo');
   assert.equal(undoButton().dataset.runId, runId);
-  assert.equal(undoButton().textContent, 'Undo');
-  assert.ok(ui.$('message-u1').querySelector('.message-copy'), 'Undo sits beside Copy on the user message.');
+  assert.equal(undoButton().textContent, 'Undo3 files');
+  assert.equal(undoButton().parentNode, ui.$('message-u1'), 'Undo sits on the prompt bubble, not in the hover actions.');
+  assert.ok(ui.$('message-u1').classList.contains('message-has-undo'));
+  assert.equal(ui.$('message-u1').querySelector('.message-actions').querySelector('.message-undo'), null);
 
   undoButton().click(); await flush();
   assert.equal(ui.$('message-undo-menu').matches(':popover-open'), true);
@@ -5194,7 +5349,7 @@ test('a task’s own message offers Undo, which previews and applies in that tas
   assert.equal(ui.$('rewind-dialog').open, false);
 });
 
-test('Timeline lists saved points, previews a restore, and switches to a parallel task’s own checkpoints (#88)', async () => {
+test('History lists saved points, previews a restore, and switches to a parallel task’s own checkpoints (#88)', async () => {
   const ui = await browser({ insights: true, agentsUI: true, rewindUI: true, moreProjects: true });
   const id = '11111111-1111-4111-8111-111111111111', target = { kind: 'checkpoint', id, phase: 'after' };
   const taskRun = '33333333-3333-4333-8333-333333333333', taskTarget = { kind: 'checkpoint', id: taskRun, phase: 'before' };
@@ -5212,9 +5367,9 @@ test('Timeline lists saved points, previews a restore, and switches to a paralle
     if (request.path === '/api/checkpoints/apply') { applied++; applies.push({ task: request.params.task || null, body: clone(request.body) }); return response({ id: 'restore' }); }
     return next();
   });
-  ui.window.relayUI.showSidePanel('timeline'); await flush();
-  assert.match(ui.$('timeline-content').textContent, /Add the promo field.*Claude · 1 file changed/);
-  const points = () => ui.$('timeline-content').querySelector('.timeline-details').querySelector('.checkpoint-actions').querySelectorAll('button');
+  ui.window.relayHistory.open(); await flush();
+  assert.match(ui.$('history-content').textContent, /Add the promo field.*Claude · 1 file changed/);
+  const points = () => ui.$('history-content').querySelector('.timeline-details').querySelector('.checkpoint-actions').querySelectorAll('button');
   assert.equal(points()[0].disabled, true);
   assert.equal(points()[0].title, entry.checkpoints[0].reason);
   points()[1].click(); await flush();
@@ -5227,13 +5382,13 @@ test('Timeline lists saved points, previews a restore, and switches to a paralle
   assert.deepEqual(applies[0], { task: null, body: { target, digest: 'restore-digest' } });
   points()[1].click(); await flush();
   assert.equal(ui.$('rewind-dialog').open, true);
-  // Opening a task closes the workspace chat's restore, and Timeline shows the task's own checkpoints.
+  // Opening a task closes the workspace chat's restore, and History shows the task's own checkpoints.
   ui.window.relayUI.getState().taskId = 'parallel';
   ui.window.dispatchEvent(new UIEvent('relay-state')); await flush();
   assert.equal(ui.$('rewind-dialog').open, false);
   assert.equal(applied, 1);
   assert.equal(ui.requests.filter(request => request.path === '/api/checkpoints').at(-1).params.task, 'parallel');
-  assert.match(ui.$('timeline-content').textContent, /Fix the tray.*Codex · 2 files changed/);
+  assert.match(ui.$('history-content').textContent, /Fix the tray.*Codex · 2 files changed/);
   assert.deepEqual([points()[0].disabled, points()[0].title], [true, taskEntry.checkpoints[0].reason]);
   points()[1].click(); await flush();
   assert.deepEqual([ui.requests.filter(request => request.path === '/api/checkpoints/preview').at(-1).params.task, ui.requests.filter(request => request.path === '/api/checkpoints/preview').at(-1).body], ['parallel', { target: { ...taskTarget, phase: 'after' } }]);
@@ -5251,7 +5406,7 @@ test('Timeline lists saved points, previews a restore, and switches to a paralle
   assert.equal(points()[1].disabled, true, 'Restores wait for active work.');
 });
 
-test('Timeline groups one row per message, nests checkpoints, restores and commits in details, and opens commits read only (#196)', async () => {
+test('History groups one row per message, nests checkpoints, restores and commits in details, and opens commits read only (#196)', async () => {
   const ui = await browser({ insights: true, agentsUI: true, rewindUI: true, moreProjects: true });
   const run = { id: 'run-one', kind: 'run', messageId: 'm1', provider: 'claude', prompt: 'Add the promo field', at: '2026-11-06T08:00:00Z', status: 'complete', files: 1, canUndo: true,
     checkpoints: [{ target: { kind: 'checkpoint', id: 'run-one', phase: 'before' }, available: true }, { target: { kind: 'checkpoint', id: 'run-one', phase: 'after' }, available: true }] };
@@ -5269,8 +5424,8 @@ test('Timeline groups one row per message, nests checkpoints, restores and commi
     if (request.path.startsWith('/api/checkpoints/')) throw new Error(`Opening a commit must not touch checkpoints: ${request.path}`);
     return next();
   });
-  ui.window.relayUI.showSidePanel('timeline'); await flush();
-  const cards = [...ui.$('timeline-content').querySelectorAll('article')];
+  ui.window.relayHistory.open(); await flush();
+  const cards = [...ui.$('history-content').querySelectorAll('article')];
   assert.equal(cards.length, 1, 'One message row groups both runs of the same prompt.');
   assert.match(cards[0].textContent, /Add the promo field.*Claude → Codex · 3 files changed/);
   assert.ok(cards[0].querySelector('.timeline-undo'), 'Each changed message row offers Undo directly.');
@@ -5280,13 +5435,14 @@ test('Timeline groups one row per message, nests checkpoints, restores and commi
   assert.equal(nestedCommits.length, 2);
   assert.match(nestedCommits[0].textContent, /Commit.*Add the promo field.*aaaaaaa.*From the Git panel/);
   assert.match(nestedCommits[1].textContent, /During Claude’s run/);
-  const earlier = ui.$('timeline-content').querySelector('.timeline-earlier-commits');
+  const earlier = ui.$('history-content').querySelector('.timeline-earlier-commits');
   assert.match(earlier.querySelector('summary').textContent, /Earlier commits \(1\)/);
   assert.match(earlier.textContent, /Earlier work.*By Sam/);
 
-  // Timeline Undo button opens the same two-choice menu as message Undo.
+  // History's Undo button opens the same two-choice menu as message Undo, without the way back into History.
   cards[0].querySelector('.timeline-undo').click(); await flush();
   assert.equal(ui.$('message-undo-menu').matches(':popover-open'), true);
+  assert.equal(ui.$('message-undo-history').hidden, true);
   ui.$('message-undo-menu').hidePopover();
 
   nestedCommits[0].querySelector('.commit-subject').click(); await flush();
@@ -5304,16 +5460,16 @@ test('Timeline groups one row per message, nests checkpoints, restores and commi
   assert.equal(ui.$('commit-dialog').open, false);
 });
 
-test('Timeline ignores a late history response from the previous workspace', async () => {
+test('History ignores a late history response from the previous workspace', async () => {
   const ui = await browser({ insights: true, agentsUI: true, rewindUI: true, moreProjects: true });
   const pending = deferred();
   ui.setIntercept((request, next) => request.path === '/api/checkpoints' ? request.projectId === 'project-one' ? pending.promise : response({ entries: [] }) : next());
-  ui.window.relayTimeline.open(); await flush();
+  ui.window.relayHistory.open(); await flush();
   const state = ui.window.relayUI.getState(); state.projectId = 'project-two';
   ui.window.dispatchEvent(new UIEvent('relay-state')); await flush();
   pending.resolve(response({ entries: [{ id: 'old', kind: 'run', prompt: 'Stale workspace', checkpoints: [] }] })); await flush();
-  assert.doesNotMatch(ui.$('timeline-content').textContent, /Stale workspace/);
-  assert.match(ui.$('timeline-content').textContent, /No checkpoints yet/);
+  assert.doesNotMatch(ui.$('history-content').textContent, /Stale workspace/);
+  assert.match(ui.$('history-content').textContent, /No saved points yet/);
 });
 
 test('alerts play their sound once, only when allowed, and Settings chooses which sounds play', async () => {
@@ -6234,7 +6390,7 @@ test('a sent message says how its agent was chosen, so slow or wrong ratings can
 test('switching workspace in the Plan shows that workspace, not the side panel last used in Normal as a sheet', async () => {
   // The side panel a docked Normal view reopens for each workspace. The Plan shows an open panel as a sheet,
   // so reopening it there covered the canvas with Your changes, Workspace context or Your timeline.
-  for (const panel of ['git', 'brief', 'timeline']) {
+  for (const panel of ['git', 'brief']) {
     const ui = await flowBrowser({ moreProjects: true, wide: true, boardUI: true, stored: { 'throughline:side-panel': panel } });
     assert.equal(ui.$(`${panel}-panel`).hidden, false, `Normal reopens ${panel}, the side panel last chosen.`);
     ui.$('open-plan').click(); await flush(); await flush();
@@ -6420,25 +6576,20 @@ test('Plan details use a dismissible sheet and restore the workbench when leavin
   assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('agents-panel').hidden, true);
   assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell'); assert.equal(ui.document.activeElement, openAgents);
 
-  const openTimeline = ui.$('open-plan');
-  openTimeline.focus(); ui.window.relayTimeline.open(); await flush();
-  assert.equal(ui.$('flow-detail-title').textContent, 'Your timeline');
-  assert.equal(ui.$('timeline-panel').parentNode.id, 'flow-detail-body');
+  // History is its own dialog, so the Plan shows it as it is, without a sheet.
+  const openHistory = ui.$('open-plan');
+  openHistory.focus(); ui.window.relayHistory.open(); await flush();
+  assert.equal(ui.$('history-dialog').open, true); assert.equal(ui.$('flow-detail').open, false);
   assert(ui.requests.some(request => request.path === '/api/checkpoints'));
-  ui.$('flow-detail').dispatchEvent(new UIEvent('cancel')); await flush();
-  assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('timeline-panel').hidden, true);
-  assert.ok(ui.document.activeElement === openTimeline, 'Closing returns focus to the triggering element.');
+  ui.$('close-history').click(); await flush();
+  assert.equal(ui.$('history-dialog').open, false);
+  assert.ok(ui.document.activeElement === openHistory, 'Closing returns focus to the triggering element.');
 
-  ui.window.relayAgents.open(); await flush();
-  ui.window.relayTimeline.open(); await flush();
-  assert.equal(ui.$('agents-panel').hidden, true); assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell');
-  assert.equal(ui.$('timeline-panel').parentNode.id, 'flow-detail-body');
+  ui.window.relayGit?.open?.(); await flush();
   const bounds = ui.$('flow-detail').getBoundingClientRect();
   ui.$('flow-detail').dispatchEvent(new UIEvent('click', { clientX: bounds.left - 1, clientY: bounds.top - 1 })); await flush();
   assert.equal(ui.$('flow-detail').open, false, 'Clicking the backdrop dismisses details.');
-  ui.window.relayTimeline.open(); await flush();
   ui.window.relayFlow.leave(); await flush();
-  assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('timeline-panel').hidden, true, 'A Plan sheet detail never leaks into the normal layout.');
   ui.window.relayAgents.open(); await flush();
   assert.equal(ui.$('flow-detail').open, false); assert.equal(ui.$('agents-panel').hidden, false);
   assert.equal(ui.$('agents-panel').parentNode.id, 'app-shell', 'Normal mode still opens the normal panel.');
@@ -7834,8 +7985,8 @@ test('a restore can also rewind the conversation, and folded messages show as on
     if (request.path === '/api/checkpoints/apply') { body = request.body; return response({ conversation: { id: 'fold', count: 3, prompt: 'Try the zebra layout' } }); }
     return next();
   });
-  ui.window.relayUI.showSidePanel('timeline'); await flush();
-  ui.$('timeline-content').querySelector('.timeline-details').querySelector('.checkpoint-actions').querySelector('button').click(); await flush();
+  ui.window.relayHistory.open(); await flush();
+  ui.$('history-content').querySelector('.timeline-details').querySelector('.checkpoint-actions').querySelector('button').click(); await flush();
   assert.equal(ui.$('rewind-conversation').hidden, false);
   assert.match(ui.$('rewind-conversation-detail').textContent, /3 later messages are folded away.*fresh session.*prompt goes back in the message box/);
   assert.equal(ui.$('confirm-rewind').disabled, true, 'Files already match, so nothing happens until the conversation is chosen.');
@@ -8943,16 +9094,18 @@ test('the side panel tabs keep one Tab stop, move with the arrow keys and keep f
   const ui=await browser({layoutUI:true,insights:true,agentsUI:true,wide:true});await flush();
   ui.window.relayAgents.open();await flush();
   const tab=(panel,name)=>ui.$(panel+'-panel').querySelectorAll('.panel-tab').find(item=>item.dataset.panel===name);
-  assert.deepEqual(ui.$('agents-panel').querySelectorAll('.panel-tab').map(item=>item.tabIndex),[0,-1,-1],'Only the tab showing is in the Tab order.');
+  assert.deepEqual(ui.$('agents-panel').querySelectorAll('.panel-tab').map(item=>item.tabIndex),[0,-1],'Only the tab showing is in the Tab order.');
   tab('agents','brief').focus();tab('agents','brief').click();await flush();
   assert.equal(ui.$('brief-panel').hidden,false);
   assert.equal(ui.document.activeElement,tab('brief','brief'),'Focus moves to the same tab in the panel now showing, not to the page.');
   const home=new UIEvent('keydown',{key:'Home'});tab('brief','brief').dispatchEvent(home);await flush();
   assert.equal(home.defaultPrevented,true);assert.equal(ui.$('agents-panel').hidden,false);assert.equal(ui.document.activeElement,tab('agents','agents'));
   const left=new UIEvent('keydown',{key:'ArrowLeft'});tab('agents','agents').dispatchEvent(left);await flush();
-  assert.equal(left.defaultPrevented,true,'The arrow keys wrap around the row.');
-  tab('agents','brief').click();await flush();
-  assert.equal(ui.document.activeElement,tab('agents','agents'),'A click with the mouse leaves focus where it was.');
+  assert.equal(left.defaultPrevented,true);assert.equal(ui.$('brief-panel').hidden,false);
+  assert.ok(ui.document.activeElement===tab('brief','brief'),'The arrow keys wrap around the row.');
+  tab('brief','agents').click();await flush();
+  assert.equal(ui.$('agents-panel').hidden,false);
+  assert.ok(ui.document.activeElement===tab('brief','brief'),'A click with the mouse leaves focus where it was.');
 });
 
 test('each finished turn\'s final answer keeps Copy in view, and Plan card results copy the answer they show (#189)', async () => {
@@ -10303,7 +10456,10 @@ test('main tabs support beside-Chat split, resizing, renaming, reordering, unrea
 
   // Open beside Chat clears unread, splits #main-work-area, resizes between 25% and 75%, and unsplit keeps the tab open.
   ui.$('main-work-area').bounds = { left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 };
-  rows()[1].querySelectorAll('.tab-action')[0].click();
+  assert.equal(ui.$('main-tab-split').disabled, true, 'Split needs a selected tool tab.');
+  rows()[1].querySelector('.main-tab').click();
+  assert.equal(ui.$('main-tab-split').disabled, false);
+  ui.$('main-tab-split').click();
   assert.equal(rows()[1].classList.contains('tab-unread'), false);
   assert.equal(ui.$('chat-stage').hidden, false);
   assert.equal(ui.$('tab-beside').hidden, false);

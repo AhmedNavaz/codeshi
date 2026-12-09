@@ -480,7 +480,10 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
           if (match[2] === 'context') return reply(200, await broker.updateContext(c, input));
           if (match[2] === 'memory') return reply(200, await broker.changeMemory(c, input));
           if (match[2] === 'skills') return reply(200, broker.skills.change(c, input));
-          if (match[2] === 'budget') return reply(200, input.action === 'extend' ? broker.budget.extend(c, input) : input.action === 'reset' ? broker.budget.reset(c, input) : broker.budget.setPolicy(c, input.policy || {}));
+          if (match[2] === 'budget') {
+            const laneAction = owner?.c && ['extend', 'reset'].includes(input.action), targetBroker = laneAction ? owner.broker : broker, targetC = laneAction ? owner.c : c;
+            return reply(200, input.action === 'extend' ? targetBroker.budget.extend(targetC, input) : input.action === 'reset' ? targetBroker.budget.reset(targetC, input) : targetBroker.budget.setPolicy(targetC, input.policy || {}));
+          }
           if (match[2] === 'approval') return reply(200, await broker.approve(input.runId, input.approvalId, input.allow === true, input.remember ?? null));
           if (match[2] === 'answer') return reply(200, await broker.answer(input.runId, input.questionId, input.skip === true ? null : input.answers, c));
           if (match[2] === 'provider') return reply(200, await broker.settings(c, input, viewOptions));

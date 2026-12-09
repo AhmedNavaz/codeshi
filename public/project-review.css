@@ -5,51 +5,62 @@
 .project-review-map { list-style: none; margin: 8px 0; padding: 0 0 0 10px; border-left: 2px solid var(--border); }
 .project-review-step { position: relative; padding: 6px 0 10px 8px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .project-review-step::before { content: ''; position: absolute; left: -15px; top: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.project-review-step[data-status="ready"]::before, .project-review-step[data-status="done"]::before { background: var(--success); }
+.project-review-step[data-status="ready"]::before, .project-review-step[data-status="done"]::before, .project-review-step[data-status="adopted"]::before { background: var(--success); }
 .project-review-step[data-status="failed"]::before { background: var(--danger, #c55); }
 .project-review-step[data-status="starting"]::before { background: var(--link); }
 .project-review-step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; justify-content: space-between; }
 .project-review-state, .project-review-folder, .project-review-hint { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
 .project-review-step p { margin: 5px 0; }
 .project-review-command { display: block; padding: 8px; border: 1px solid var(--border); border-radius: 6px; font: 12px var(--mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-review-error { color: var(--danger, #c55); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.project-review-preparing { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.project-review-preparing::before { content: ''; flex: 0 0 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--link); border-radius: 50%; animation: project-review-spin 1s linear infinite; }
+.project-review-error { color: var(--danger, #c55); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.project-review-preparing { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.project-review-preparing::before { content: ''; flex: 0 0 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--link); border-radius: 50%; animation: project-review-spin 1s linear infinite; }
 @keyframes project-review-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .project-review-preparing::before { animation: none; } }
 .project-review-log summary { cursor: pointer; margin-top: 8px; }
 .project-review-log pre { max-height: 160px; padding: 8px; overflow: auto; background: var(--chip-bg); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .project-review-edit { display: grid; gap: 8px; border-top: 1px solid var(--border); padding: 14px 20px; font-size: 12px; }
-.project-review-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; max-height: 120px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--input-bg, var(--bg)); font: inherit; }
+.project-review-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; max-height: 120px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background-color: var(--surface-input, var(--bg)); font: inherit; }
 .project-review-edit button { justify-self: start; }
 .project-review-edit p { margin: 0; }
-.project-review-profile { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-strong); font-size: 12px; font-weight: 600; margin-bottom: 2px; }
-.project-review-profile select { flex: 1; max-width: 220px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--surface-raised, var(--bg)); font: inherit; font-size: 12px; cursor: pointer; }
+
+/* Profile picker & launch bar (Start / Stop beside the selected setup). */
+.project-review-launch { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.project-review-launch > .flow-action { flex: none; }
+.project-review-profile { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; color: var(--text-strong); font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.project-review-profile > span { flex: none; }
+/* The list narrows to the room beside its label in a narrow sidebar, and a long setup name ends in an ellipsis. */
+.project-review-profile select { flex: 1; min-width: 0; max-width: 240px; height: 28px; text-overflow: ellipsis; padding: 0 26px 0 9px !important; border: 1px solid var(--input-border, var(--border-strong)); border-radius: 6px; color: var(--text-strong); background-color: var(--surface-input, var(--surface-raised)); background-size: 12px; background-position: right 8px center; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.project-review-profile select:hover:enabled { border-color: var(--border-strong); background-color: var(--hover); }
 .project-review-name { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--text-strong); overflow-wrap: anywhere; }
-.project-review-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 12px; margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--chip-bg); }
-.project-review-summary-status { display: flex; align-items: center; gap: 7px; font-size: 12px; }
-.project-review-summary-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-.project-review-summary[data-status="ready"] .project-review-summary-status::before { background: var(--success); }
-.project-review-summary[data-status="starting"] .project-review-summary-status::before { background: var(--link); }
-.project-review-summary[data-status="failed"] .project-review-summary-status::before { background: var(--danger, #c55); }
-.project-review-services { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
-.project-review-service { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--surface-raised, #8882) 70%, transparent); font-size: 12px; }
-.project-review-service-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
-.project-review-service[data-status="ready"] .project-review-service-dot, .project-review-service[data-status="done"] .project-review-service-dot { background: var(--success); }
-.project-review-service[data-status="starting"] .project-review-service-dot { background: var(--link); animation: project-review-spin 1.2s infinite; }
-.project-review-service[data-status="failed"] .project-review-service-dot { background: var(--danger, #c55); }
+.project-review-single-profile { display: inline-flex; align-items: center; flex: 1; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--text); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-review-empty-copy { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+
+/* Flat, scannable service rows inside Your app. */
+.project-review-services { list-style: none; margin: 0; padding: 2px 0 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.project-review-service { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; padding: 2px 4px; border-radius: 5px; font-size: 12px; }
+.project-review-service-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); flex: none; }
+.project-review-service[data-status="ready"] .project-review-service-dot, .project-review-service[data-status="done"] .project-review-service-dot, .project-review-service[data-status="adopted"] .project-review-service-dot { background: var(--success); box-shadow: none; }
+.project-review-service[data-status="starting"] .project-review-service-dot { background: var(--link); box-shadow: none; animation: pulse 1.4s ease-in-out infinite; }
+.project-review-service[data-status="failed"] .project-review-service-dot, .project-review-service[data-status="blocked"] .project-review-service-dot { background: var(--danger, #c55); box-shadow: none; }
 .project-review-service-name { font-weight: 500; color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-review-service-tag { font-size: 10.5px; color: var(--muted); padding: 1px 6px; border-radius: 4px; background: var(--chip-bg); flex: none; }
+.project-review-service-endpoint { flex: none; font-size: 11px; font-family: var(--mono, monospace); color: var(--faint); }
+.project-review-service-tag { font-size: 11px; font-weight: 500; color: var(--faint); flex: none; }
+.project-review-service-tag:empty { display: none; }
+.project-review-service[data-status="ready"] .project-review-service-tag, .project-review-service[data-status="done"] .project-review-service-tag, .project-review-service[data-status="adopted"] .project-review-service-tag { color: var(--success); }
+.project-review-service[data-status="starting"] .project-review-service-tag { color: var(--link); }
+.project-review-service[data-status="failed"] .project-review-service-tag, .project-review-service[data-status="blocked"] .project-review-service-tag { color: var(--danger); }
+
+/* Failure callout and preview launch row. */
+.project-review-alert { display: grid; gap: 6px; padding: 7px 9px; border: 1px solid var(--danger-border); border-radius: 6px; background: var(--danger-bg); }
+.project-review-alert .project-review-error { margin: 0; font-size: 11.5px; line-height: 1.4; }
+.project-review-open { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-review-open .flow-action { flex: 1 1 auto; }
 .project-review-update { padding: 10px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
 .project-review-update p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 @media (max-height: 650px) { .project-review-content { max-height: 34vh; } }
-.project-review-service-endpoint { font-size: 11px; font-family: var(--mono, monospace); color: var(--muted); opacity: 0.85; }
-.project-review-prereqs { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--surface-raised, #8882) 40%, transparent); font-size: 11.5px; line-height: 1.4; color: var(--muted); }
-.project-review-prereqs strong { color: var(--text); font-weight: 600; }
-.project-review-conflict { flex-basis: 100%; display: grid; gap: 8px; margin-top: 4px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger, #c55) 45%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--danger, #c55) 8%, transparent); font-size: 12px; line-height: 1.5; }
+.project-review-conflict { flex-basis: 100%; display: grid; gap: 8px; margin-top: 2px; padding: 8px 10px; border: 1px solid var(--warning-border, var(--border)); border-radius: 6px; background: var(--warning-bg); font-size: 11.5px; line-height: 1.45; }
 .project-review-conflict strong { color: var(--text-strong); font-weight: 600; }
 .project-review-conflict span { color: var(--muted); overflow-wrap: anywhere; }
-.project-review-conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.project-review-step[data-status="adopted"]::before, .project-review-service[data-status="adopted"] .project-review-service-dot { background: var(--success); }
-
+.project-review-conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }

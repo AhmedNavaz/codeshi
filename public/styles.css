@@ -79,7 +79,7 @@ button.is-busy::before { content: ""; flex: none; width: 12px; height: 12px; bor
 .empty-list { padding: 8px 10px; color: var(--muted); font-size: var(--font-ui-md); }
 .workspace-group { margin: 1px 0; }
 .workspace-item {
-  display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 1px; width: 100%; min-height: 30px; padding: 4px 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 8px; width: 100%; min-height: 32px; padding: 4px 8px;
   border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left;
 }
 .workspace-item:disabled { opacity: 1; }
@@ -87,13 +87,14 @@ button.is-busy::before { content: ""; flex: none; width: 12px; height: 12px; bor
 .workspace-item.active { background: var(--list-active); color: var(--text-strong); }
 .workspace-item-heading { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .workspace-project-icon { width: 16px; height: 16px; flex: none; background: currentColor; color: var(--faint); -webkit-mask: var(--icon-folder) center / 16px no-repeat; mask: var(--icon-folder) center / 16px no-repeat; }
-.workspace-item.active .workspace-project-icon { color: var(--link); }
+.workspace-item.active .workspace-project-icon { color: var(--muted); }
 /* Open in another Codeshi window (#203): a small window glyph after the name; the row's options button covers it on hover. */
 .workspace-window-mark { width: 14px; height: 14px; flex: none; background: currentColor; color: var(--faint); -webkit-mask: var(--icon-window) center / 14px no-repeat; mask: var(--icon-window) center / 14px no-repeat; }
 .workspace-row:hover .workspace-window-mark, .workspace-row:focus-within .workspace-window-mark { visibility: hidden; }
 .workspace-switch-state.elsewhere { color: var(--faint); }
 .workspace-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-ui-base); line-height: 20px; }
-.workspace-item-meta { display: block; min-width: 0; padding-left: 24px; overflow: hidden; color: var(--faint); font-size: var(--font-ui-sm); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-item-meta { display: block; max-width: 85px; overflow: hidden; color: var(--faint); font-size: var(--font-ui-xs); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-item-meta:is(.running, .waiting) { grid-column: 1 / -1; max-width: none; padding-left: 24px; }
 .workspace-item-meta.waiting .workspace-meta-state { color: var(--warning); }
 .workspace-item-meta.single :is(.workspace-meta-folders, .workspace-meta-separator) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .workspace-folder-disclosure > summary::before {
@@ -107,11 +108,12 @@ button.is-busy::before { content: ""; flex: none; width: 12px; height: 12px; bor
 .workspace-row .workspace-options { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; opacity: 0; }
 .workspace-options::before, .folder-options::before { content: ""; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--icon-more) center / contain no-repeat; mask: var(--icon-more) center / contain no-repeat; }
 .workspace-row:hover .workspace-options, .workspace-row:focus-within .workspace-options { opacity: 1; }
-/* The actions sit at the end of the name's line, which makes room for them; the second line stays readable. */
-.workspace-row:hover .workspace-item-heading, .workspace-row:focus-within .workspace-item-heading { padding-right: 24px; }
+/* Keep the name clear of the action when there is no folder count. */
+.workspace-row:hover .workspace-item:has(.workspace-item-meta.single:not(.running, .waiting)) .workspace-item-heading, .workspace-row:focus-within .workspace-item:has(.workspace-item-meta.single:not(.running, .waiting)) .workspace-item-heading { padding-right: 24px; }
+.workspace-row:hover .workspace-item-meta:not(.running, .waiting), .workspace-row:focus-within .workspace-item-meta:not(.running, .waiting) { visibility: hidden; }
 /* Folders of the active multi-folder workspace; the selected one drives Files and Git. */
-.workspace-folders { list-style: none; margin: 1px 0 4px; padding: 0; }
-.workspace-folder-pick { display: flex; align-items: center; gap: 7px; width: 100%; height: 24px; padding: 0 8px 0 32px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; text-align: left; }
+.workspace-folders { list-style: none; margin: 2px 0 6px 15px; padding: 0 0 0 8px; border-left: 1px solid var(--border); }
+.workspace-folder-pick { display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; text-align: left; }
 .workspace-folder-pick:hover { background: var(--hover); color: var(--text); }
 .workspace-folder.selected .workspace-folder-pick { color: var(--text-strong); background: var(--hover); }
 .workspace-folder.selected .workspace-folder-icon { color: var(--link); }
@@ -1119,7 +1121,7 @@ button.commit-hash:hover { text-decoration: underline; }
   .toolbar-button { padding: 0 6px; }
 }
 @media (max-width: 900px) {
-  :root { --sidebar-width: 220px; }
+  :root { --sidebar-width: 300px; }
   .picker select { max-width: 150px; }
 }
 @media (max-width: 760px) {
@@ -1461,16 +1463,35 @@ button.commit-hash:hover { text-decoration: underline; }
 .brief-note-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; }
 .brief-note-row .secondary-button { height: 30px; }
 .brief-note-row .panel-muted { grid-column: 1 / -1; }
+.brief-panel .panel-lead { margin: 6px 0 12px; }
+.brief-panel .panel-section-title { font-size: 13px; }
+.brief-section-description { margin: 3px 0 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.brief-panel .panel-empty { font-size: 12px; }
+.brief-add { flex: none; padding: 4px 2px; font-size: 12px; }
+.brief-note { margin-top: 14px; }
+.brief-note > label { display: block; color: var(--text-strong); font-size: 12px; font-weight: 600; }
+.brief-note > p { margin: 3px 0 7px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.brief-note-row .field { min-height: 54px; }
 .brief-dialog { width: min(640px, calc(100vw - 48px)); }
-.brief-block { margin-bottom: 14px; }
-.brief-block-title { margin: 0 0 4px; color: var(--text-strong); font-size: 12px; font-weight: 600; }
+.brief-dialog-intro { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--text); font-size: 12px; line-height: 1.5; }
+.brief-dialog-intro strong { color: var(--text-strong); }
+.brief-dialog-intro p { margin: 4px 0 0; color: var(--muted); }
+.brief-block { margin-bottom: 6px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.brief-block[hidden] { display: none; }
+.brief-block-summary { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; }
+.brief-block-summary::before { content: "›"; color: var(--muted); font-size: 17px; line-height: 1; transition: transform .15s; }
+.brief-block[open] > .brief-block-summary::before { transform: rotate(90deg); }
+.brief-block-count { margin-left: auto; color: var(--muted); font-size: 11px; }
+.brief-block-description { margin: 0; padding: 0 12px 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.brief-block > .brief-block-list, .brief-block > .panel-muted { margin: 0 12px 10px; }
+.brief-block-title { margin: 0; color: var(--text-strong); font-size: 12px; font-weight: 600; }
 .brief-block-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .brief-block-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.45; }
 .brief-block-row.stacked { flex-direction: column; gap: 1px; }
-.brief-block-row.stacked .brief-block-main { display: -webkit-box; overflow: hidden; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.brief-block-row.stacked .brief-block-main { white-space: pre-wrap; }
 .brief-block-row.stacked .brief-block-aside { max-width: none; white-space: normal; }
 .brief-block-main { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
-.brief-block-aside { flex: none; max-width: 45%; overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.brief-block-aside { flex: none; max-width: 45%; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .brief-dialog-note { margin: 4px 0 0; }
 
 /* Skills rows: the name as it is typed, and a switch. */
@@ -1699,6 +1720,31 @@ button.commit-hash:hover { text-decoration: underline; }
 .agents-more summary { color: var(--link); cursor: pointer; }
 .agents-more ul { margin: 6px 0 0; padding-left: 16px; line-height: 1.5; }
 
+/* Agents: compact account rows and settings, with routing history available on demand. */
+.agents-body { padding: 2px 14px 20px; }
+.agents-section { padding: 14px 0; }
+.agents-section h3 { margin-bottom: 3px; font-size: 13px; }
+.agents-hint { margin-bottom: 10px; line-height: 1.4; }
+.agent-accounts { gap: 0; margin: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); }
+.agents-usage .provider-status { padding: 9px 10px; border-radius: 0; }
+.agents-usage .provider-status + .provider-status { border-top: 1px solid var(--border); }
+.agents-usage .provider-status:focus-visible { position: relative; }
+.routing-options { margin-top: 2px; }
+.routing-mode-hint { min-height: 0; margin: 7px 2px 0; }
+.routing-status { gap: 8px; margin-top: 10px; padding: 8px 10px; background: transparent; }
+.routing-status[hidden] { display: none; }
+.routing-history .routing-status-title { margin-right: auto; color: var(--text); font-size: 12px; letter-spacing: 0; text-transform: none; }
+.routing-history .routing-mix { margin-top: 8px; }
+.routing-latest-label { margin-top: 10px; color: var(--faint); font-size: 11px; }
+.routing-history .routing-picks { margin-top: 1px; }
+.agents-switch { margin: 10px 2px 0; }
+.routing-check-set { margin-left: 22px; }
+.routing-check-stats { margin-left: 22px; }
+.agents-more { margin: 10px 2px 0; }
+.agents-more summary { color: var(--muted); }
+.agents-more summary:hover { color: var(--text); }
+.agents-field { margin-top: 10px; }
+
 /* While routing is on, the model button shows the mode in the accent colour. */
 .model-picker-button.routing { color: var(--link); }
 .model-picker-button.routing .agent-icon.auto.saver { color: var(--success); }
@@ -1821,3 +1867,5 @@ button.capability strong::after { content: " →"; color: var(--faint); }
 .workspace-switch-state.unavailable { color: var(--faint); }
 .workspace-switch-state.running::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--link); vertical-align: middle; }
 .workspace-switch-separator { height: 1px; margin: 4px 6px; background: var(--border); }
+
+.brief-panel div.brief-note { display: block; width: auto; padding: 0; border: 0; background: none; }

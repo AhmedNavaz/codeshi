@@ -39,19 +39,18 @@
     finally { routingReleasing = false; schedule(); }
   }
 
-  const sidePanels = () => window.relaySidebar ? ['agents', 'brief', 'timeline'] : ['agents', 'git', 'brief', 'timeline'];
+  const sidePanels = () => window.relaySidebar ? ['agents', 'brief'] : ['agents', 'git', 'brief'];
   const openSidePanel = () => sidePanels().find(name => $(`${name}-panel`) && !$(`${name}-panel`).hidden) || null;
   const detail = $('flow-detail'), detailBody = $('flow-detail-body');
   let detailPanel = null, detailFocus = null, detailScheduled = false, detailScope = null;
   const scope = () => `${api.getState().projectId || ''}:${api.getState().taskId || ''}`;
   const panelInfo = {
     agents: ['Your agents', 'What each agent has left, and how messages are routed. Handoff follows the routing mode.'],
-    timeline: ['Your timeline', 'Explore saved checkpoints and preview a restore before changing files.'],
     git: ['Your changes', 'Review the workspace diff, stage files, and commit when ready.'],
     brief: ['Workspace context', 'The instructions and context your agents share.'],
     review: ['Code review', 'Feedback on a saved snapshot of your changes.'],
   };
-  const panelAPI = name => { const key = { agents: 'relayAgents', timeline: 'relayTimeline', git: 'relayGit', brief: 'relayBrief', review: 'relayReviews' }[name]; return key ? window[key] : null; };
+  const panelAPI = name => { const key = { agents: 'relayAgents', git: 'relayGit', brief: 'relayBrief', review: 'relayReviews' }[name]; return key ? window[key] : null; };
 
   // Plan and Deck have no docked side panels: any panel opened there, such as Agents from ⌘K, shows in this sheet instead.
   const sheeted = () => view !== 'normal';
@@ -90,7 +89,7 @@
   function syncDetail() {
     detailScheduled = false;
     if (!sheeted() || !detail) return;
-    const shown = ['agents', 'git', 'brief', 'timeline', 'review'].filter(name => $(`${name}-panel`)?.hidden === false);
+    const shown = ['agents', 'git', 'brief', 'review'].filter(name => $(`${name}-panel`)?.hidden === false);
     const name = shown.find(item => item !== detailPanel) || shown[0];
     if (!name) { if (detailPanel) closeDetail(); return; }
     if (name === detailPanel) return;
@@ -402,7 +401,7 @@
     if (from === target) return false;
     if (from === 'normal') {
       saved = { panel: openSidePanel(), bottom: window.relayPanel?.isOpen?.() ? window.relayPanel.active() : null };
-      window.relayAgents?.close?.(); window.relayGit?.close?.(); window.relayBrief?.close?.(); window.relayTimeline?.close?.(); window.relayReviews?.closePanel?.();
+      window.relayAgents?.close?.(); window.relayGit?.close?.(); window.relayBrief?.close?.(); window.relayReviews?.closePanel?.();
       if (saved.bottom) window.relayPanel?.hide?.();
     } else closeDetail();
     if (from === 'plan') { shell.classList.remove('plan'); window.relayBoard?.hide?.(); }
@@ -553,7 +552,7 @@
   window.addEventListener('relay-git', schedule);
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(scheduleDetail);
-    for (const name of ['agents', 'git', 'brief', 'timeline', 'review']) if ($(`${name}-panel`)) observer.observe($(`${name}-panel`), { attributes: true, attributeFilter: ['hidden'] });
+    for (const name of ['agents', 'git', 'brief', 'review']) if ($(`${name}-panel`)) observer.observe($(`${name}-panel`), { attributes: true, attributeFilter: ['hidden'] });
     const shown = new MutationObserver(schedule);
     for (const id of ['agents-panel', 'project-commands']) if ($(id)) shown.observe($(id), { attributes: true, attributeFilter: ['hidden'] });
   }

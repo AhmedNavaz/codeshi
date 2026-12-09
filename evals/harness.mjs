@@ -249,6 +249,15 @@ export async function runFixture(fixture, policy, { live = false, budget, stateD
           } catch { /* It has just been answered. */ }
         }
       }
+      // Nobody is here to answer end-of-card questions or review drafted Plan changes, so release the Plan-update hold
+      // before drainUpdates starts an unbudgeted suggestion run or blocks downstream cards.
+      for (const cardId of ids) {
+        const card = (c.board || []).find(item => item.id === cardId);
+        if (card?.autoUpdate && !card.autoUpdate.released) {
+          if (card.autoUpdate.asking) run.questionsAsked = (run.questionsAsked || 0) + 1;
+          broker.board.update(c, card, { autoUpdate: { ...card.autoUpdate, asking: false, released: true } });
+        }
+      }
     };
     const limit = setTimeout(() => {
       run.timedOut = true;

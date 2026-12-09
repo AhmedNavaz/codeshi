@@ -1,16 +1,35 @@
-/* Rewind (#20, #196): message Undo menu, undo preview dialog, and simplified Timeline. */
-.message-undo { display: inline-flex; align-items: center; gap: 4px; }
-.message-undo::before { content: ""; flex: none; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--icon-history) center / contain no-repeat; mask: var(--icon-history) center / contain no-repeat; }
-.message-undo[aria-expanded="true"] { opacity: 1; color: var(--text); background: var(--hover); }
-.message-redo { opacity: 1; color: var(--muted); }
-.message-undo:disabled { color: var(--faint); cursor: default; }
-.message-undo:disabled:hover { color: var(--faint); background: transparent; }
+/* Rewind (#20, #196): the Undo pill on each prompt, its menu, the undo preview dialog, and History. */
+/* Undo sits half above the prompt bubble's top edge, always in view, so going back starts where the work was asked
+   for. Its negative margins cancel its own height, so adding it never moves the conversation. */
+.message-undo {
+  position: relative; z-index: 2; align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 22px; margin: -11px 12px -11px 0; padding: 0 9px 0 7px; border: 1px solid var(--border-strong); border-radius: 11px;
+  background: var(--overlay-bg); color: var(--text-strong); font-size: 11.5px; font-weight: 500; line-height: 1; box-shadow: var(--shadow-sm); cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.message-undo::before { content: ""; flex: none; width: 12px; height: 12px; background: var(--accent); -webkit-mask: var(--icon-history) center / contain no-repeat; mask: var(--icon-history) center / contain no-repeat; }
+.message-undo-count { color: var(--muted); font-weight: 400; }
+.message-undo:hover:enabled, .message-undo[aria-expanded="true"] { border-color: var(--accent); background: var(--surface-raised); }
+.message-undo:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+.message-redo::before { background: var(--muted); }
+.message-undo:disabled { color: var(--muted); cursor: default; box-shadow: none; }
+.message-undo:disabled::before { background: var(--faint); }
+/* After a label above the bubble, the pill keeps clear of it. */
+:is(.message-retry-label, .message-orchestrate-label) + .message-undo { margin-top: 2px; }
+/* The bubble is wide enough to hold the pill, and its first line starts below it. */
+.message-has-undo .message-text { min-width: 132px; padding-top: 14px; }
+.turn > .message-prompt.message-has-undo { padding-top: 12px; }
 
 .message-undo-menu { position: fixed; position-anchor: none; position-area: none; inset: auto; width: 288px; max-width: calc(100vw - 16px); margin: 0; padding: 4px; }
 .message-undo-option { display: grid; gap: 2px; height: auto; padding: 7px 10px; white-space: normal; }
 .message-undo-option-title { color: var(--text-strong); font-size: 12.5px; font-weight: 500; line-height: 1.3; }
 .message-undo-option-detail { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .message-undo-option:disabled .message-undo-option-title, .message-undo-option:disabled .message-undo-option-detail { color: var(--faint); }
+.message-undo-separator { height: 1px; margin: 3px 6px; background: var(--border); }
+.message-undo-history { color: var(--muted); font-size: 12px; }
+.message-undo-history::before { content: ""; flex: none; width: 13px; height: 13px; background: currentColor; -webkit-mask: var(--icon-history) center / contain no-repeat; mask: var(--icon-history) center / contain no-repeat; }
+.message-undo-history:hover { color: var(--text); }
+.message-undo-separator[hidden], .message-undo-history[hidden] { display: none; }
 
 .rewind-dialog {
   width: min(760px, calc(100vw - 48px)); max-height: min(720px, calc(100vh - 48px)); max-width: none; padding: 0;
@@ -61,10 +80,11 @@
 .rewind-error { margin: 0; padding: 0 20px 10px; color: var(--danger); font-size: 12.5px; }
 .rewind-note { margin-right: auto; color: var(--muted); font-size: 12px; }
 
-.timeline-panel { overflow: hidden; }
-.timeline-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 4px; color: var(--text-strong); font-size: 13px; font-weight: 600; }
-.timeline-hint { margin: 4px 18px 14px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.timeline-content { flex: 1; min-height: 0; overflow: auto; padding: 0 18px 18px; }
+/* History: every saved point, restore and commit, opened from the Undo menu or ⌘K. */
+.history-dialog { width: min(640px, calc(100vw - 48px)); }
+.history-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+#history-hint { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.history-content { padding-top: 16px; }
 .checkpoint-card { position: relative; margin: 0 0 12px 5px; padding: 0 0 14px 17px; border-left: 1px solid var(--border); }
 .checkpoint-card::before { content: ''; position: absolute; left: -4px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .checkpoint-heading { display: flex; flex-wrap: nowrap; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
@@ -88,6 +108,7 @@
 .timeline-details-summary:hover { color: var(--text); }
 .timeline-details-summary:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; border-radius: 3px; }
 .timeline-details-body { display: grid; gap: 10px; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.timeline-checkpoint-help { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
 .timeline-subrow, .timeline-commit-row { display: grid; gap: 4px; }
 .timeline-subrow + .timeline-subrow, .timeline-subrow + .timeline-commit-row, .timeline-commit-row + .timeline-commit-row, .timeline-commit-row + .timeline-subrow { padding-top: 9px; border-top: 1px solid var(--border); }
 .timeline-subrow-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -110,5 +131,3 @@
 .checkpoint-actions .secondary-button { min-height: 26px; padding: 2px 9px; font-size: 11px; }
 /* Five tabs fit at the smallest inspector width by keeping only the selected label. */
 @container (max-width: 390px) { .panel-tabs .panel-tab:not([aria-selected="true"]) .panel-tab-label { display: none; } }
-@media (max-width: 1100px) { .timeline-panel { position: fixed; z-index: 30; top: 0; right: 0; bottom: var(--statusbar-height); width: min(var(--inspector-width, var(--inspector-width-default)), 80vw); box-shadow: var(--shadow-lg); } }
-@media (max-width: 760px) { .timeline-panel { top: 44px; width: min(360px, 100vw); } }

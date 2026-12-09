@@ -12,7 +12,7 @@
   const remember = value => { try { localStorage.setItem(PANEL_KEY, value); } catch { /* A convenience only. */ } };
   let preview = null, shown = null, loading = 0;
 
-  // One row per part of the brief, always the same rows, so it is clear what a brief can hold even when a part is empty.
+  // Show the essentials and only surface task details when there is something to report.
   function renderComposition() {
     const brief = preview?.brief || {}, metadata = preview?.metadata || {}, host = $('brief-composition');
     const instructions = [...new Set((brief.repositoryInstructions || []).map(item => item.path))], remembered = window.relayMemory?.activeCount?.() ?? null;
@@ -21,10 +21,10 @@
       ['history', 'Memory', remembered === null ? (used ? plural(used, 'entry').replace('entrys', 'entries') : 'None yet') : remembered === 0 ? 'None yet' : used === remembered ? `All ${plural(remembered, 'entry').replace('entrys', 'entries')}` : `${used} of ${remembered} apply`],
       ['auto', 'Skills', active + available ? `${active + available} enabled${active ? `, ${active} in use` : ''}` : 'None enabled'],
       ['file', 'Instructions', instructions.length ? instructions.join(', ') : 'None found'],
-      ['pencil', 'Changed files', brief.changedFiles?.length ? String(brief.changedFiles.length) : 'None'],
-      ['alert', 'Went wrong', brief.failedAttempts?.length ? plural(brief.failedAttempts.length, 'attempt') : 'Nothing'],
-      ['check', 'Steps left', brief.unfinishedPlan?.length ? String(brief.unfinishedPlan.filter(step => step.status !== 'done').length) : 'No plan'],
-      ['clock', 'Earlier chat', brief.earlier ? `${plural(brief.earlier.requests.length, 'request')}${brief.earlier.decisions?.length ? `, ${plural(brief.earlier.decisions.length, 'decision')}` : ''} folded` : 'Sent word for word'],
+      ...(brief.changedFiles?.length ? [['pencil', 'Changed files', plural(brief.changedFiles.length, 'file')]] : []),
+      ...(brief.failedAttempts?.length ? [['alert', 'Past attempts', plural(brief.failedAttempts.length, 'attempt')]] : []),
+      ...(brief.unfinishedPlan?.some(step => step.status !== 'done') ? [['check', 'Steps left', String(brief.unfinishedPlan.filter(step => step.status !== 'done').length)]] : []),
+      ['clock', 'Earlier chat', brief.earlier ? 'Summarized' : 'Included in full'],
     ];
     if (brief.scope?.otherFolders?.length) rows.unshift(['folder', 'Folders', `${brief.scope.folders.join(', ')} (not ${brief.scope.otherFolders.join(', ')})`]);
     host.replaceChildren(...rows.flatMap(([icon, name, value]) => { const mark = node('span', 'brief-item-icon'); mark.dataset.icon = icon; mark.setAttribute('aria-hidden', 'true'); return [mark, node('span', 'brief-item-name', name), node('span', 'brief-item-value', value)]; }));
@@ -46,10 +46,29 @@
   // The full brief, readable: each part as a list, in the order the agent gets it.
   function viewBrief() {
     const brief = preview?.brief || {}, body = $('brief-dialog-body'), folders = brief.scope?.folders || [];
+    const explanations = {
+      'Folders in scope': 'Folders this brief focuses on; other workspace folders remain available.',
+      'Repository instructions': 'Project instructions the agent can use while working.',
+      'Current file evidence': 'Files selected as relevant to this conversation.',
+      'Changed since the last run': 'Earlier file information may need to be checked again.',
+      'Memory': 'Saved project knowledge that may be relevant here.',
+      'Skills': 'Reusable instructions available for this task.',
+      'Changed so far': 'Working tree changes recorded in this snapshot.',
+      'Went wrong before': 'Previous attempts that may help avoid repeating a problem.',
+      'The plan so far': 'Steps carried over from the conversation.',
+      'Earlier in this conversation': 'A selection of earlier requests and their outcomes.',
+      'Decisions made earlier': 'Choices carried over from earlier conversation.',
+      'Questions nobody answered': 'Questions recorded without an answer.',
+      'Waiting when the last run ended': 'Requests recorded as unanswered when the last run stopped.',
+      'Memory for the fresh session': 'Recorded observations carried into a fresh session.'
+    };
     const section = (title, items, empty = 'Nothing', stacked = false) => {
-      const block = node('section', 'brief-block');
-      block.append(node('h3', 'brief-block-title', title));
-      if (!items.length) { block.append(node('p', 'panel-empty', empty)); return block; }
+      const block = node('details', 'brief-block');
+      if (!items.length) block.hidden = true;
+      const summary = node('summary', 'brief-block-summary');
+      summary.append(node('span', 'brief-block-title', title), node('span', 'brief-block-count', String(items.length)));
+      block.append(summary);
+      if (explanations[title]) block.append(node('p', 'brief-block-description', explanations[title]));
       const list = node('ul', 'brief-block-list');
       for (const item of items) { const row = node('li', `brief-block-row${stacked ? ' stacked' : ''}`); if (typeof item === 'string') row.textContent = item; else { row.append(node('span', 'brief-block-main', item.main)); if (item.aside) row.append(node('span', 'brief-block-aside', item.aside)); } list.append(row); }
       block.append(list);
@@ -59,6 +78,7 @@
     const earlierSection = earlier => {
       const block = section('Earlier in this conversation', (earlier?.requests || []).slice().reverse().map(item => ({ main: item.text, aside: [item.inContext ? 'also sent in full' : '', item.repeated ? `sent ${item.repeated} times` : '', item.outcome ? `${item.outcome.status === 'error' ? 'stopped' : 'reply'}: ${item.outcome.text}` : 'no reply recorded'].filter(Boolean).join(' · ') })), 'Sent word for word; nothing folded', true);
       if (!earlier) return block;
+      block.hidden = false;
       const day = value => value ? new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null, span = [day(earlier.folded.fromAt), day(earlier.folded.toAt)].filter(Boolean);
       const why = earlier.trigger.reason === 'context-refresh' ? 'the context refresh keeps only the latest exchanges' : `the earlier conversation is ${Math.round(earlier.trigger.historyBytes / 1000).toLocaleString()} KB, over the ${Math.round(earlier.trigger.allowanceBytes / 1000)} KB it can take`;
       block.append(node('p', 'panel-muted', `${plural(earlier.folded.messages, 'message')}${span.length ? ` from ${[...new Set(span)].join(' to ')}` : ''} folded without a model, because ${why}.${earlier.requestsLeftOut ? ` ${plural(earlier.requestsLeftOut, 'older request')} left out.` : ''} The originals stay in the conversation's journal.`));
@@ -82,7 +102,10 @@
       ...(brief.stoppedWhileWaiting?.requests?.length ? [section('Waiting when the last run ended', brief.stoppedWhileWaiting.requests.map(item => ({ main: item.kind === 'question' ? item.questions.join(' · ') : item.what, aside: `${WAITING[item.kind] || 'approval'}${brief.stoppedWhileWaiting.agent ? ` · ${brief.stoppedWhileWaiting.agent}` : ''} · never answered` })), 'None', true)] : []),
       ...(preview?.milestone ? [section('Memory for the fresh session', preview.milestone.observations.map(item => ({ main: item.text, aside: `${item.type} · ${item.source}${item.messageId ? ' · message ' + item.messageId : ''}` })), 'Current goals, user requests and project memory will be carried into the fresh session', true)] : []),
     );
-    const note = node('p', 'panel-muted brief-dialog-note', `${$('brief-size').textContent ? $('brief-size').textContent + '. ' : ''}${brief.note ? 'Everything here is marked as evidence for the agent to check; your requests take priority over all of it.' : ''}`.trim());
+    const intro = node('div', 'brief-dialog-intro');
+    intro.append(node('strong', '', 'A snapshot to help the agent continue'), node('p', '', 'Open a section to see what Codeshi has collected. This can change as the conversation or files change. Your current request takes priority, and the agent should check older information.'));
+    body.prepend(intro);
+    const note = node('p', 'panel-muted brief-dialog-note', $('brief-size').textContent);
     body.append(note);
     $('brief-dialog').showModal();
   }
@@ -101,7 +124,7 @@
     panel.hidden = !open;
     if (keep) remember(open ? 'brief' : 'none');
     if (open) {
-      window.relayAgents?.close(); window.relayGit?.close(); window.relayReviews?.closePanel?.(); window.relayTimeline?.close();
+      window.relayAgents?.close(); window.relayGit?.close(); window.relayReviews?.closePanel?.();
       load();
       if (section) { const target = $(`brief-${section}`); target?.scrollIntoView?.({ block: 'start' }); target?.classList.add('flash'); setTimeout(() => target?.classList.remove('flash'), 1200); }
     }

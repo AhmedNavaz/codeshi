@@ -179,8 +179,8 @@
     if (focusComposer) $('message-input').focus();
   }
 
-  // Dialogs and the file preview cover the conversation, so the browser keeps its own find there.
-  const covered = () => document.querySelector('dialog[open]') || document.body.classList.contains('file-preview-open');
+  // Dialogs, the file preview and another tab in front of the conversation cover it, so the browser keeps its own find there.
+  const covered = () => document.querySelector('dialog[open]') || document.body.classList.contains('file-preview-open') || $('chat-stage')?.hidden;
   // The menu bar's Find items; Find Next and Find Previous open a closed search again with its last text.
   Object.assign(api.commands, {
     find: () => { if (covered()) return false; open(); return true; },

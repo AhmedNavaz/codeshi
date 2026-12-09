@@ -185,7 +185,7 @@ export class HandoffMonitor {
   // What sibling() and otherAccount() need to know about a run. model is what it is running, for its limits; startModel is
   // what it was started with, which another account starts with too.
   onRun(c, run) {
-    return { provider: run.provider, account: run.account || null, model: this.modelInUse(c, run), startModel: run.model ?? null, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, mode: run.mode, approvalPolicy: run.approvalPolicy, local: Boolean(run.local) };
+    return { provider: run.provider, account: run.account || null, model: this.modelInUse(c, run), startModel: run.model ?? null, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, runId: run.id || null, mode: run.mode, approvalPolicy: run.approvalPolicy, local: Boolean(run.local) };
   }
   // Models that reached a limit during this task, which aren't tried again on the same account: those it ran on, and the
   // one it is on now. Another account's allowance for the same model is its own (#186).
@@ -207,7 +207,7 @@ export class HandoffMonitor {
     const current = on.account?.accountId || EXISTING, model = on.startModel ?? null, routing = globalThis.relayRouting;
     const spent = new Set([current, ...exhausted.filter(entry => entry.provider === provider).map(entry => entry.id)]);
     const sameAs = new Set([...spent].map(id => registry.get(provider, id)?.identity).filter(Boolean));
-    if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort: on.effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider })) return null;
+    if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort: on.effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider, runId: on.runId || null })) return null;
     let best = null;
     for (const entry of this.accountOrder(provider)) {
       if (spent.has(entry.id) || entry.identity && sameAs.has(entry.identity)) continue;
@@ -246,7 +246,7 @@ export class HandoffMonitor {
       const model = modelOf(row);
       if (!model || model === 'default' || row.hidden || !routing.modelTier(row) || sameModel(model, on.model) || usedUp.some(entry => entry.provider === provider && (entry.account || EXISTING) === accountId && sameModel(model, entry.model))) return [];
       const saved = c.efforts?.[provider]?.[model], effort = saved ?? (on.effort && levelsOf(row).includes(on.effort) ? on.effort : null);
-      if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider })) return [];
+      if (!this.broker.execution.allows(c, on.execution, { action, provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: on.taskId, relation: 'continuation' }, provider, model, previousProvider: provider, runId: on.runId || null })) return [];
       const quota = routing.assessQuota(usage, model, { threshold });
       return quota.state === 'ok' ? [{ row, model, effort, quota }] : [];
     });
@@ -302,7 +302,7 @@ export class HandoffMonitor {
         this.observe(c, provider, usage, account);
         models = await this.modelRows(provider, 5000, account);
       } catch { return null; }
-      const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model }) && !this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider });
+      const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model }) && !this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider, runId: run.id });
       // On the task's own agent, only a model that hasn't reached a limit during the task, and only once it's known which
       // model the task is on.
       const using = own ? this.modelInUse(c, run, usage) : null;
@@ -359,7 +359,7 @@ export class HandoffMonitor {
     for (const provider of this.broker.availableProviders().filter(value => value !== run.provider && !exclude.includes(value))) {
       const model = c.models[provider] || null, effort = c.efforts?.[provider]?.[model || 'default'] ?? null;
       // Never offer a move the task's limits would refuse: the old agent is stopped before the new one starts (#87).
-      if (!this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider })) continue;
+      if (!this.broker.execution.allows(c, run.execution, { action: 'manual', provider, model, effort }) || this.broker.budget.refusal(c, { task: { id: run.taskId, relation: 'continuation' }, provider, model, previousProvider: run.provider, runId: run.id })) continue;
       // Each of the agent's accounts is judged by its own reading (#186). The one new tasks use goes while it has room;
       // otherwise the one with the most.
       let pick = null;

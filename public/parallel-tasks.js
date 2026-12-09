@@ -14,7 +14,8 @@
   // A Plan's work stays in the Plan (#191): the list leaves out each card's task, and one line, planRow, says how the
   // Plan's cards stand and opens its Run view. A card's task is still found by the banner and Review & merge.
   const planTask = task => Boolean(task && !task.managed && (task.board || task.purpose === 'plan-chat'));
-  const listed = () => tasks().filter(task => !planTask(task));
+  // A race's two agents are one chat with two columns (#16), so the list shows the race once and not its two tasks.
+  const listed = () => tasks().filter(task => !planTask(task) && !task.race);
   const LABEL = { waiting: 'Waiting', running: 'Working', complete: 'Finished', stopped: 'Stopped', failed: 'Did not finish', integrated: 'Merged', kept: 'Kept as a branch', discarded: 'Discarded', cancelled: 'Cancelled', blocked: 'Blocked', lost: 'Copy gone', detached: 'Folder removed' };
   const AGENT = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
   const DONE = new Set(['complete', 'integrated', 'kept']), LIVE = new Set(['waiting', 'running']), UNFINISHED = new Set(['failed', 'blocked', 'lost', 'detached']), FAILED = new Set(['failed', 'blocked', 'lost']);
@@ -52,7 +53,7 @@
   };
   const confirmRemove = task => window.confirm(`Remove “${task.title || 'this task'}” from the task list?\n\n${stays(task)} You won’t be able to open its chat again.`);
   const removeTask = (task, after) => { if (confirmRemove(task)) return attempt(async () => { await act(task, 'close'); api.announce('Task removed from the list.'); await after?.(); }); };
-  let focused = null, signature = null, planRequest = 0, review = null, reviewing = null, reviewSeq = 0, mergeAction = null, bannerAction = null, showAllFinished = false, finishedProject = null, liveTicker = null;
+  let focused = null, raceOpen = null, signature = null, planRequest = 0, review = null, reviewing = null, reviewSeq = 0, mergeAction = null, bannerAction = null, showAllFinished = false, finishedProject = null, liveTicker = null;
 
   const folders = () => { const state = api.getState(); return state.projects?.find(project => project.id === state.projectId)?.folders || []; };
   const isMultiFolder = level => level === 'workspace' && folders().length > 1;
@@ -132,6 +133,8 @@
   }
 
   async function selectThread(task) {
+    if (task?.race) return openRaceChat(task.race.id);
+    raceOpen = null;
     focused = task?.id || null;
     // A task that hasn't started has no conversation yet, so its details show without leaving this one.
     if (!task || task.conversationId) await api.setTask(task?.id || null);
@@ -183,7 +186,7 @@
     return row;
   }
   function mainRow(state) {
-    const selected = !state.taskDraft && !state.taskId && !focused, row = node('li', 'task-row-holder'), item = node('button', `task-row task-row-main${selected ? ' active' : ''}`); item.type = 'button';
+    const selected = !state.taskDraft && !state.taskId && !focused && !raceOpen, row = node('li', 'task-row-holder'), item = node('button', `task-row task-row-main${selected ? ' active' : ''}`); item.type = 'button';
     if (selected) item.setAttribute('aria-current', 'true');
     item.title = 'Workspace chat, across every folder in this workspace';
     const elsewhere = Boolean(state.taskId || state.taskDraft), running = elsewhere ? Boolean(state.status?.runningConversationId) : api.isRunning();
@@ -212,6 +215,40 @@
       item.append(mark, node('span', 'task-row-title', 'Workspace chat'));
     }
     item.addEventListener('click', () => attempt(() => selectThread(null)));
+    row.append(item);
+    return row;
+  }
+  // Race mode (#16): the same task done by two agents at once is one chat with a column for each, and one row here.
+  const raceUndecided = task => Boolean(task.race && task.race.kept == null && !['discarded', 'cancelled', 'integrated', 'kept', 'lost', 'detached'].includes(task.status));
+  const raceTasks = id => tasks().filter(task => task.race?.id === id).sort((a, b) => a.race.slot.localeCompare(b.race.slot));
+  const racesIn = list => { const groups = new Map(); for (const task of list) if (task.race) groups.set(task.race.id, [...(groups.get(task.race.id) || []), task]); return [...groups].map(([id, items]) => ({ id, tasks: items.sort((a, b) => a.race.slot.localeCompare(b.race.slot)) })); };
+  const agentOf = task => `${AGENT[task.runningProvider || task.provider] || task.provider}${task.model ? ` · ${task.model}` : ''}`;
+  // Where the two stand together: what needs you first, then the one you kept, then the work still going, then the choice.
+  function raceSummary(items) {
+    const kept = items.find(task => task.race.kept === true), asked = items.reduce((sum, task) => sum + (task.approvals || 0), 0), live = items.filter(task => LIVE.has(task.status) || task.testing).length;
+    if (asked) return { visual: items.every(task => !task.approvals || task.questions === task.approvals) ? 'question' : 'approval', word: asked === 1 ? 'Needs you' : `${asked} need you`, bucket: 0, subRank: 0 };
+    if (kept) return canMerge(kept) ? { visual: 'review', word: 'Kept one · ready to review', bucket: 0, subRank: 1 } : { visual: taskVisualState(kept), word: `Kept ${AGENT[kept.provider] || kept.provider} · ${LABEL[kept.status] || kept.status}`, bucket: 2, subRank: 0 };
+    if (live) return { visual: 'working', word: live === 2 ? 'Both working' : 'One working', bucket: 1, subRank: 0 };
+    if (items.every(task => !raceUndecided(task))) return { visual: 'finished', word: 'Finished', bucket: 2, subRank: 0 };
+    return { visual: 'review', word: items.some(task => canMerge(task)) ? 'Compare and keep one' : 'Did not finish', bucket: items.some(task => canMerge(task)) ? 0 : 2, subRank: 1 };
+  }
+  function raceRow(race, state) {
+    const summary = raceSummary(race.tasks), selected = !state.taskDraft && raceOpen === race.id, first = race.tasks[0], detailed = summary.bucket < 2;
+    const row = node('li', 'task-row-holder'), item = node('button', `task-row task-row-race-row${detailed ? ' task-row-detailed' : ''}${selected ? ' active' : ''}`); item.type = 'button';
+    item.dataset.status = race.tasks.some(task => task.status === 'running') ? 'running' : 'idle'; item.dataset.state = summary.visual; item.dataset.priority = summary.bucket === 0 ? 'needs-you' : summary.bucket === 1 ? 'working' : 'finished';
+    if (selected) item.setAttribute('aria-current', 'true');
+    const agents = race.tasks.map(task => AGENT[task.provider] || task.provider).join(' vs ');
+    item.title = [first.title, 'Race', agents, summary.word].join(' · ');
+    const icon = node('span', 'task-row-icon'); icon.setAttribute('aria-hidden', 'true');
+    const tag = node('span', 'task-row-race', 'Race'); tag.title = 'Two agents do this same task, each in its own copy, side by side in one chat. You keep one result.';
+    const asked = race.tasks.reduce((sum, task) => sum + (task.approvals || 0), 0);
+    if (detailed) {
+      const head = node('span', 'task-row-head'); head.append(node('span', 'task-row-title', first.title), tag);
+      if (asked) head.append(node('span', 'task-row-badge', String(asked))); else if (summary.visual === 'review') head.append(node('span', 'task-row-review', 'Review'));
+      const meta = node('span', 'task-row-meta'); meta.append(node('span', 'task-row-state', summary.word), node('span', 'task-row-sub', ` · ${agents}`));
+      const body = node('span', 'task-row-body'); body.append(head, meta); item.append(icon, body);
+    } else item.append(icon, node('span', 'task-row-title', first.title), tag);
+    item.addEventListener('click', () => attempt(() => openRaceChat(race.id)));
     row.append(item);
     return row;
   }
@@ -344,6 +381,7 @@
     section.hidden = !state.projectId || window.relayExperimental?.enabled('tasks') === false;
     // A folder shows its own tasks. The main conversation spans every folder, so it shows with the workspace.
     const shown = level === 'folder' ? listed().filter(task => task.folderId === chosen) : listed();
+    const shownRaces = racesIn(level === 'folder' ? tasks().filter(task => task.folderId === chosen) : tasks());
     const blank = state.taskDraft ? (() => { const row = node('li', 'task-row-holder'), item = node('div', 'task-row task-row-draft active'), mark = node('span', 'task-row-draft-icon'); mark.setAttribute('aria-hidden', 'true'); item.setAttribute('aria-current', 'true'); item.append(mark, node('span', 'task-row-title task-row-draft-title', draftTitle())); row.append(item); return [row]; })() : [];
     // Build sortable entries: standalone tasks and plan groups (#108, #192).
     const entries = [], seen = new Set();
@@ -361,6 +399,10 @@
       const stamps = steps.map(stampOf).filter(value => value !== null);
       entries.push({ kind: 'group', id: task.plan.id, steps, result, bucket, subRank, stamp: stamps.length ? Math.max(...stamps) : null, index });
     });
+    shownRaces.forEach((race, offset) => {
+      const { bucket, subRank } = raceSummary(race.tasks), stamps = race.tasks.map(stampOf).filter(value => value !== null);
+      entries.push({ kind: 'race', race, bucket, subRank, stamp: stamps.length ? Math.max(...stamps) : null, index: shown.length + offset });
+    });
     entries.sort((a, b) => {
       if (a.bucket !== b.bucket) return a.bucket - b.bucket;
       if (a.bucket < 2) return a.subRank - b.subRank || a.index - b.index;
@@ -369,11 +411,12 @@
     });
     const activeEntries = entries.filter(entry => entry.bucket < 2), finishedEntries = entries.filter(entry => entry.bucket === 2);
     const currentId = !state.taskDraft ? (focused || state.taskId) : null;
-    const isCurrent = entry => entry.kind === 'task' ? entry.task.id === currentId : entry.steps.some(step => step.id === currentId);
+    const isCurrent = entry => entry.kind === 'race' ? entry.race.id === raceOpen : entry.kind === 'task' ? entry.task.id === currentId : entry.steps.some(step => step.id === currentId);
     const hiddenFinished = finishedEntries.slice(FINISHED_VISIBLE).filter(entry => !isCurrent(entry));
     const visibleFinished = showAllFinished || !hiddenFinished.length ? finishedEntries : [...finishedEntries.slice(0, FINISHED_VISIBLE), ...finishedEntries.slice(FINISHED_VISIBLE).filter(isCurrent)];
     const renderEntry = entry => {
       if (entry.kind === 'task') return [taskRow(entry.task, state, level)];
+      if (entry.kind === 'race') return [raceRow(entry.race, state)];
       const rows = [groupRow(entry.id, entry.steps, entry.result, state)];
       if (!folded(entry.id, entry.steps, entry.result, state)) rows.push(...entry.steps.map(item => { const row = taskRow(item, state, level); row.classList.add('task-row-step'); return row; }));
       return rows;
@@ -393,9 +436,10 @@
     $('new-task').hidden = level === 'workspace';
     if (!rows.length) { const folder = folders().find(item => item.id === chosen); rows.push(node('li', 'task-list-empty', `No tasks in ${folder?.displayName || folder?.name || 'this folder'} yet.`)); }
     list.replaceChildren(...rows);
-    const allTasks = listed(), running = allTasks.filter(task => task.status === 'running').length, needing = allTasks.filter(taskNeedsYou).length;
-    $('task-count').hidden = !shown.length;
-    $('task-count').textContent = String(shown.length);
+    const allTasks = listed(), allRaces = racesIn(tasks()).map(race => raceSummary(race.tasks));
+    const running = allTasks.filter(task => task.status === 'running').length + allRaces.filter(item => item.visual === 'working').length, needing = allTasks.filter(taskNeedsYou).length + allRaces.filter(item => item.bucket === 0).length;
+    $('task-count').hidden = !(shown.length + shownRaces.length);
+    $('task-count').textContent = String(shown.length + shownRaces.length);
     $('task-count').title = [needing ? `${needing} needing you` : '', running ? `${running} working` : ''].filter(Boolean).join(' · ');
     const mainLive = level !== 'folder' && Boolean(state.taskId || state.taskDraft ? (state.status?.runningConversationId || state.status?.pendingApprovals?.length) : (api.isRunning() || state.conversation?.pendingApprovals?.length));
     syncTicker(!section.hidden && (activeEntries.length > 0 || mainLive));
@@ -439,7 +483,8 @@
       if (bannerBusy === kind) { btn.textContent = label; btn.classList.add('is-busy'); btn.setAttribute('aria-busy', 'true'); }
       return btn;
     };
-    if (canMerge(task)) actions.append(
+    if (task.race && raceUndecided(task)) actions.append(button('Compare both', () => attempt(() => openRaceChat(task.race.id)), canMerge(task) ? 'primary-button' : 'secondary-button'));
+    if (canMerge(task) && !raceUndecided(task)) actions.append(
       busyMark(button('Review and merge', () => attempt(() => openReview(task)), 'primary-button'), 'review', 'Opening…'),
       busyMark(button('Discard', () => runBanner('discard', () => act(task, 'discard').then(() => api.announce('The task’s copy was discarded.'))), 'text-link'), 'discard', 'Discarding…')
     );
@@ -457,7 +502,10 @@
     // A blank task belongs to its folder, so going to the workspace or another folder puts it away. What was typed is kept.
     if (state.taskDraft && (api.sidebarLevel?.() === 'workspace' || (api.sidebarLevel?.() === 'folder' && api.selectedFolderId?.() !== state.taskDraft.folderId))) { attempt(() => selectThread(null)); return; }
     remember(state);
-    const key = JSON.stringify([state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, Boolean(state.conversation?.routing), focused, showAllFinished, folders().map(folder => [folder.id, folder.displayName || folder.name, folder.available !== false]), window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
+    // The race chat is only open while nothing else is: another task, a new task or another workspace closes it.
+    if (raceOpen && (state.taskId || state.taskDraft || !raceTasks(raceOpen).length)) raceOpen = null;
+    syncRacePane();
+    const key = JSON.stringify([raceOpen, state.projectId, state.taskId, state.taskDraft, state.provider, state.mode, state.approvalPolicy, Boolean(state.conversation?.routing), focused, showAllFinished, folders().map(folder => [folder.id, folder.displayName || folder.name, folder.available !== false]), window.relayExperimental?.enabled('tasks') !== false, api.sidebarLevel?.(), api.selectedFolderId?.(), state.conversation?.status, state.conversation?.activeRun?.provider, state.conversation?.activeRun?.startedAt, state.conversation?.pendingApprovals?.map(entry => entry.kind || 'approval'), state.status?.runningConversationId, state.status?.runningProvider, state.status?.runningStartedAt, state.status?.pendingApprovals?.map(entry => entry.kind || 'approval'), tasks().map(task => [task.id, task.status, task.approvals, task.questions, task.testing, task.provider, task.runningProvider, task.runningStartedAt, task.createdAt, task.endedAt, task.usage?.workedMs, task.usage?.activeSince, task.reason, task.hasWorktree, task.held, task.title, task.folderId, task.folderName, task.resolving?.open, task.carried?.files, task.uncommitted, task.race?.kept]), [...plans.values()].map(plan => [plan.id, plan.status, plan.summary || plan.goal])]);
     if (focused && !tasks().some(task => task.id === focused)) focused = null;
     if (!force && key === signature) return;
     signature = key; renderList(); renderBanner(); renderDraft(); loadTotals();
@@ -480,8 +528,8 @@
     if (!chosen) return;
     if (folderId && api.selectedFolderId?.() !== chosen) api.selectFolder?.(chosen);
     if (state.taskDraft?.folderId === chosen) { $('message-input').focus?.(); return; }
-    focused = null; planKey = knownKey = null;
-    $('task-draft-history').checked = false; $('task-draft-after').value = '';
+    focused = null; raceOpen = null; planKey = knownKey = null;
+    $('task-draft-history').checked = false; $('task-draft-after').value = ''; if ($('task-draft-race')) $('task-draft-race').value = '';
     await api.openTaskDraft(chosen);
   }
   $('new-task').addEventListener('click', () => attempt(openDraft));
@@ -498,6 +546,7 @@
       const result = await api.post('/api/tasks/plan', { folderId, provider: state.provider, accessMode: state.mode, approvalPolicy: state.approvalPolicy || 'ask' });
       if (request !== planRequest) return;
       host.dataset.mode = result.full ? 'wait' : result.mode;
+      raceable = result.mode !== 'direct'; renderRace();
       const parts = [result.reason];
       if (result.uncommitted) parts.push(`${result.uncommitted} uncommitted change${result.uncommitted === 1 ? ' isn’t' : 's aren’t'} included.`);
       if (result.full) parts.push(`All ${result.limit} task slots are in use, so it starts when one frees up. **Tasks at once** in the task limits changes that.`.replace(/\*\*/g, ''));
@@ -532,9 +581,27 @@
     $('task-draft-after-row').hidden = !waitable.length;
     $('task-draft-after').replaceChildren(node('option', '', 'Nothing, start when it can'), ...waitable.map(task => { const option = node('option', '', `${task.folderName}: ${task.title}`); option.value = task.id; return option; }));
     $('task-draft-after').firstChild.value = ''; $('task-draft-after').value = waitable.some(task => task.id === chosen) ? chosen : '';
+    renderRace();
     refreshPlan();
     refreshKnown(draft.folderId);
   }
+  // Racing a second agent (#16): only agents that are connected, and only where each can have its own copy.
+  let raceable = true;
+  function renderRace() {
+    const select = $('task-draft-race'), note = $('task-draft-race-note');
+    if (!select) return;
+    const state = api.getState(), chosen = select.value;
+    const agents = ['claude', 'codex', 'gemini'].filter(provider => state.status?.providers?.[provider]?.available);
+    select.replaceChildren(node('option', '', 'No, one agent'), ...agents.map(provider => { const option = node('option', '', provider === state.provider ? `Also ${AGENT[provider]}, its default model` : `Also ${AGENT[provider]}`); option.value = provider; return option; }));
+    select.firstChild.value = '';
+    select.value = raceable && agents.includes(chosen) ? chosen : '';
+    select.disabled = !raceable;
+    const policy = state.conversation?.taskPolicy, limited = Boolean(policy && ['maxWorkingMinutes', 'maxTokens', 'maxSpendUSD'].some(key => policy[key] != null));
+    note.hidden = !select.value && raceable;
+    note.textContent = !raceable ? 'Race mode needs a Git repository with at least one commit, so each agent can have its own copy.'
+      : `Both agents do the same work, each in its own copy from the last commit, so it uses about twice what one task would${limited ? ', within one shared task limit' : ''}. They answer side by side in this one chat, and you keep one result; the other copy is discarded.`;
+  }
+  $('task-draft-race')?.addEventListener('change', renderRace);
   // What goes with it: only what the person chose to keep, and what applies to this folder.
   async function refreshKnown(folderId) {
     if (knownKey === folderId) return;
@@ -546,11 +613,19 @@
     $('task-draft-knows').textContent = ['Your project brief', ...(remembered ? [plural(remembered, 'memory', 'memories')] : []), ...(enabled ? [plural(enabled, 'skill')] : [])].join(', ') + '.';
   }
   async function startTask(input) {
-    const state = api.getState();
+    const state = api.getState(), second = $('task-draft-race')?.value || '';
+    if (second) {
+      // Both agents are named, so neither is chosen for you; Flow's routing doesn't apply to a race.
+      const { routing, ...rest } = input;
+      const race = await api.post('/api/tasks/race', { ...rest, folderId: state.taskDraft.folderId, includeHistory: $('task-draft-history').checked, entrants: [{ provider: input.provider, model: input.model || null, effort: input.effort || null }, { provider: second }] });
+      $('task-draft-race').value = '';
+      return race.entrants[0].task;
+    }
     return api.post('/api/tasks', { ...input, folderId: state.taskDraft.folderId, includeHistory: $('task-draft-history').checked, dependsOn: $('task-draft-after').value || null });
   }
   // Moves to what just started. One that has to wait has no conversation yet, so its details show instead.
   async function started(task) {
+    if (task.race) { await api.refresh(); await openRaceChat(task.race.id); return; }
     if (task.conversationId) { focused = task.id; await api.setTask(task.id); }
     else { await api.setTask(null); focused = task.id; }
     await api.refresh(); render(true);
@@ -734,6 +809,178 @@
   });
   $('task-merge-close').addEventListener('click', () => { if (mergeAction !== 'merge' && mergeAction !== 'keep') $('task-merge-dialog').close(); });
   $('task-merge-dialog').addEventListener('close', () => { ++reviewSeq; if (mergeAction) { mergeAction = null; $('task-merge-dialog').removeAttribute('aria-busy'); } });
+  // The race chat (#16): the prompt once, then a column for each agent that follows it live, with the agent's own answers,
+  // its approvals and questions, what it changed and its tests. Keep this one discards the other's copy, then opens Review
+  // and merge for the one you kept, where you can still run the tests, merge it or keep it as a branch.
+  const pane = $('race-pane'), panel = pane?.closest('.main-panel'), TAIL = 16, ENDED_LABEL = new Set(['discarded', 'cancelled', 'integrated', 'kept', 'lost', 'detached']);
+  let racePane = null, raceConv = new Map(), raceCompare = null, raceCompareKey = null, raceLoading = false, raceAgain = false, raceBusy = false, raceTimer = null, raceSeq = 0;
+  const usageLine = usage => {
+    if (!usage) return 'No usage reported yet';
+    const ms = (usage.workedMs || 0) + (usage.activeSince ? Math.max(0, Date.now() - Date.parse(usage.activeSince)) : 0);
+    return [ms ? duration(ms) : '', usage.tokens ? `${compact(usage.tokens)} tokens` : 'tokens not reported', usage.spendUSD ? `$${usage.spendUSD.toFixed(2)}` : ''].filter(Boolean).join(' · ');
+  };
+  const raceNotice = text => { const box = $('race-error'); if (!box) return; box.textContent = text || ''; box.hidden = !text; };
+  const markdown = text => window.relayLanes?.markdown ? window.relayLanes.markdown(text) : node('p', 'race-plain', text);
+  function stopRaceTimer() { if (raceTimer) { clearInterval(raceTimer); raceTimer = null; } }
+  async function openRaceChat(id) {
+    if (!raceTasks(id).length) return;
+    focused = null;
+    await api.setTask(null);
+    raceOpen = id; render(true);
+  }
+  function syncRacePane() {
+    if (!pane) return;
+    const open = Boolean(raceOpen);
+    pane.hidden = !open; panel?.classList.toggle('race-open', open);
+    if (!open) { if (racePane) { racePane = null; raceConv = new Map(); raceCompare = null; raceCompareKey = null; ++raceSeq; } stopRaceTimer(); return; }
+    if (!racePane || racePane.id !== raceOpen) buildRacePane(raceOpen);
+    followRace();
+  }
+  function makeRaceColumn(slot) {
+    const root = node('section', 'race-col'); root.dataset.slot = slot;
+    const head = node('header', 'race-col-head'), mark = node('span', 'race-col-slot', slot), agent = node('strong', 'race-col-agent'), state = node('span', 'race-col-state'), stop = button('Stop', () => {}, 'text-link race-col-stop');
+    stop.hidden = true; head.append(mark, agent, state, stop);
+    const usage = node('p', 'race-col-usage');
+    const body = node('div', 'race-col-body'), feed = node('div', 'race-feed'), step = node('p', 'race-step'), result = node('div', 'race-result');
+    step.hidden = true; body.append(feed, step, result);
+    const requests = node('div', 'pending-approvals race-requests'); requests.hidden = true;
+    const foot = node('footer', 'race-col-foot');
+    root.append(head, usage, body, requests, foot);
+    return { root, mark, agent, state, stop, usage, body, feed, step, result, requests, foot, sig: {} };
+  }
+  function buildRacePane(id) {
+    ++raceSeq; raceConv = new Map(); raceCompare = null; raceCompareKey = null; raceLoading = false; raceAgain = false;
+    const cols = { A: makeRaceColumn('A'), B: makeRaceColumn('B') };
+    $('race-columns').replaceChildren(cols.A.root, cols.B.root);
+    racePane = { id, cols, sig: {} };
+    raceNotice('');
+  }
+  // Fetches again only when one of the two changes state; while one works or asks, their conversations are read every
+  // couple of seconds so the columns follow what each agent says.
+  function followRace() {
+    const items = raceTasks(raceOpen), key = JSON.stringify(items.map(task => [task.id, task.status, task.race.kept, task.testing, task.approvals]));
+    if (key !== raceCompareKey) { raceCompareKey = key; loadCompare(); loadRace(); }
+    const live = items.some(task => LIVE.has(task.status) || task.testing || task.approvals);
+    if (live && !raceTimer) raceTimer = setInterval(() => { if (!document.hidden) loadRace(); }, 2000);
+    else if (!live) stopRaceTimer();
+    renderRacePane();
+  }
+  async function loadRace() {
+    const id = raceOpen; if (!id) return;
+    if (raceLoading) { raceAgain = true; return; }
+    raceLoading = true;
+    const seq = raceSeq, projectId = api.getState().projectId;
+    try {
+      const items = raceTasks(id).filter(task => task.conversationId);
+      const results = await Promise.all(items.map(task => api.api(`/api/conversation?task=${encodeURIComponent(task.id)}&tail=${TAIL}`, {}, projectId).then(conversation => [task.id, conversation]).catch(() => [task.id, null])));
+      if (seq === raceSeq && raceOpen === id) { for (const [taskId, conversation] of results) if (conversation) raceConv.set(taskId, conversation); renderRacePane(); }
+    } finally { raceLoading = false; if (raceAgain) { raceAgain = false; loadRace(); } }
+  }
+  async function loadCompare() {
+    const id = raceOpen, seq = raceSeq; if (!id) return;
+    try { const view = await api.post(`/api/tasks/race/${id}/compare`); if (seq === raceSeq && raceOpen === id) { raceCompare = view; renderRacePane(); } }
+    catch (error) { if (seq === raceSeq && raceOpen === id) raceNotice(error.message); }
+  }
+  async function keepRace(id, task) {
+    if (raceBusy) return;
+    const other = raceTasks(id).find(item => item.id !== task.id);
+    if (!window.confirm(`Keep ${AGENT[task.provider] || task.provider}’s result?\n\nThe other agent’s copy${other ? ` (${AGENT[other.provider] || other.provider})` : ''} is discarded. Nothing reaches ${task.folderName} until you merge.`)) return;
+    raceBusy = true; raceNotice(''); renderRacePane();
+    try {
+      await api.post(`/api/tasks/race/${id}/keep`, { taskId: task.id });
+      await api.refresh();
+      api.announce('Kept one result. Review it before merging.');
+      const kept = tasks().find(item => item.id === task.id);
+      if (kept && canMerge(kept)) await openReview(kept);
+    } catch (error) { raceNotice(error.message); }
+    finally { raceBusy = false; raceCompareKey = null; renderRacePane(); followRace(); }
+  }
+  // One agent's column: its state and use, what it said, what it's doing now, its requests, what it changed, and its choice.
+  function renderRaceColumn(col, task, entry, items) {
+    const conversation = raceConv.get(task.id), kept = task.race.kept;
+    col.root.dataset.kept = kept === true ? 'yes' : kept === false ? 'no' : '';
+    col.root.dataset.state = taskVisualState(task);
+    col.agent.textContent = `${agentOf(task)}${task.effort ? ` · ${task.effort}` : ''}`;
+    col.state.textContent = taskStateWord(task);
+    col.usage.textContent = usageLine(task.usage);
+    const running = LIVE.has(task.status) && Boolean(conversation?.activeRun || conversation?.status === 'running' || task.status === 'running');
+    col.stop.hidden = !running || !conversation?.id;
+    col.stop.onclick = () => attempt(async () => { await api.post(`/api/conversations/${encodeURIComponent(conversation.id)}/stop`, {}, api.getState().projectId); await api.refresh(); });
+    // What it said: the replies in order, as plain elements. The one still being written grows in place.
+    const replies = (conversation?.messages || []).filter(message => ['assistant', 'error'].includes(message.role) && (message.text || '').trim());
+    const feedSig = JSON.stringify([replies.map(message => [message.id, message.text.length, message.status]), conversation ? 1 : 0, task.status]);
+    if (col.sig.feed !== feedSig) {
+      col.sig.feed = feedSig;
+      const atEnd = col.body.scrollHeight - col.body.scrollTop - col.body.clientHeight < 40;
+      if (!conversation) col.feed.replaceChildren(node('p', 'race-empty', task.status === 'waiting' ? 'Hasn’t started yet.' : 'Loading…'));
+      else if (!replies.length) col.feed.replaceChildren(node('p', 'race-empty', LIVE.has(task.status) ? 'Working on it…' : 'It said nothing.'));
+      else col.feed.replaceChildren(...replies.map(message => { const reply = node('article', `race-reply${message.role === 'error' ? ' error' : ''}`); reply.append(markdown(message.text)); return reply; }));
+      if (atEnd || !col.sig.scrolled) { col.body.scrollTop = col.body.scrollHeight; col.sig.scrolled = true; }
+    }
+    const stepText = running && conversation?.step?.text ? window.relayPhoneLogic?.describeStep?.(conversation.step.text) || '' : '';
+    col.step.hidden = !stepText; col.step.textContent = stepText;
+    // Its approvals and questions are answered here, with the same cards as anywhere.
+    const pending = conversation?.pendingApprovals || [], requestSig = JSON.stringify(pending.map(item => [item.id, item.runId, item.kind]));
+    if (col.sig.requests !== requestSig) {
+      col.sig.requests = requestSig; col.requests.replaceChildren();
+      const options = { projectId: api.getState().projectId, done: async () => { await api.refresh(); await loadRace(); } };
+      for (const item of pending) { const card = item.kind === 'question' ? window.relayQuestions?.card(item, conversation.id, options) : window.relayApprovals?.card(item, conversation.id, options); if (card) col.requests.append(card); }
+      col.requests.hidden = !col.requests.children.length;
+    }
+    // What it changed, against the folder as it is now, and its tests, once it has ended.
+    const resultSig = JSON.stringify([entry ? [entry.files?.map(file => [file.path, file.added, file.removed, file.status]), entry.why, entry.conflicts, entry.check] : null, task.status]);
+    if (col.sig.result !== resultSig) {
+      col.sig.result = resultSig;
+      const files = entry?.files, added = (files || []).reduce((sum, file) => sum + file.added, 0), removed = (files || []).reduce((sum, file) => sum + file.removed, 0), nodes = [];
+      if (entry && !LIVE.has(task.status)) {
+        nodes.push(node('h3', 'race-result-title', 'What it changed'));
+        nodes.push(node('p', 'race-files-sum', files ? (files.length ? `${files.length} file${files.length === 1 ? '' : 's'} · +${added} −${removed}${entry.conflicts ? ` · ${entry.conflicts} conflict${entry.conflicts === 1 ? '' : 's'}` : ''}` : 'Changed nothing.') : entry.why || ''));
+        if (entry.check) { const check = node('p', 'race-check', entry.check.status === 'passed' ? `Tests passed: ${entry.check.command}` : `Tests ${entry.check.status === 'timed-out' ? 'didn’t finish' : 'failed'}: ${entry.check.command}`); check.dataset.status = entry.check.status; nodes.push(check); }
+        else if (files?.length) nodes.push(node('p', 'race-check', 'Not tested. Review and merge can run the tests on it.'));
+        if (files?.length) {
+          const list = node('ul', 'task-merge-files race-file-list');
+          list.append(...files.map(file => {
+            const item = node('li', 'task-merge-file'); item.dataset.status = file.status;
+            const fileHead = node(file.diff ? 'summary' : 'div', 'task-merge-head');
+            fileHead.append(node('span', 'task-merge-path', file.path), ...(file.added ? [node('span', 'line-count added', `+${file.added}`)] : []), ...(file.removed ? [node('span', 'line-count removed', `−${file.removed}`)] : []), node('span', 'task-merge-status', WORDS[file.status] || ''));
+            if (file.diff) { const details = node('details'); details.append(fileHead, node('pre', 'task-merge-diff', file.diff)); item.append(details); } else item.append(fileHead);
+            return item;
+          }));
+          nodes.push(list);
+        }
+      }
+      col.result.replaceChildren(...nodes);
+    }
+    // Its choice: only once both have ended, and one choice discards the other.
+    const anyLive = items.some(other => LIVE.has(other.status) || other.testing), choosable = Boolean(entry?.files) && !anyLive && kept == null && !ENDED_LABEL.has(task.status);
+    const footSig = JSON.stringify([kept, task.status, choosable, anyLive, raceBusy, canMerge(task)]);
+    if (col.sig.foot !== footSig) {
+      col.sig.foot = footSig; col.foot.replaceChildren();
+      if (kept === true) {
+        col.foot.append(node('span', 'race-kept', 'You kept this one.'));
+        if (canMerge(task)) col.foot.append(button('Review and merge', () => attempt(() => openReview(task)), 'primary-button'));
+      } else if (kept === false) col.foot.append(node('span', 'race-kept', 'Discarded.'));
+      else if (choosable) col.foot.append(button(raceBusy ? 'Keeping…' : 'Keep this one', () => keepRace(racePane.id, task), 'primary-button'));
+      else if (anyLive) col.foot.append(node('span', 'race-kept', LIVE.has(task.status) ? 'Working…' : 'Waiting for the other agent.'));
+      col.foot.querySelectorAll('button').forEach(item => { if (raceBusy) item.disabled = true; });
+    }
+  }
+  function renderRacePane() {
+    if (!racePane || !raceOpen) return;
+    const items = raceTasks(raceOpen); if (items.length !== 2) return;
+    const first = items[0], summary = raceSummary(items), entries = new Map((raceCompare?.entrants || []).map(entry => [entry.task.id, entry]));
+    const live = items.filter(task => LIVE.has(task.status) || task.testing).length, decided = items.some(task => task.race.kept === true);
+    $('race-title').textContent = first.title || 'Race';
+    $('race-summary').textContent = decided ? 'You chose a result. The other copy was discarded.'
+      : live ? `${live === 2 ? 'Both agents are' : 'One agent is'} working on the same task, each in its own copy. You can choose once both have finished.`
+      : summary.visual === 'review' ? `Both finished in ${first.folderName}. Nothing has reached the folder yet. Keep one, then review and merge it.`
+      : 'Neither result can be kept.';
+    const stopBoth = $('race-stop-both');
+    if (stopBoth) { stopBoth.hidden = live === 0; stopBoth.onclick = () => attempt(async () => { for (const task of items) { const conversation = raceConv.get(task.id); if (conversation?.id && (conversation.activeRun || conversation.status === 'running')) await api.post(`/api/conversations/${encodeURIComponent(conversation.id)}/stop`, {}, api.getState().projectId); } await api.refresh(); }); }
+    const prompt = $('race-prompt'), text = raceConv.get(first.id)?.messages?.find(message => message.role === 'user' && !message.steer)?.text || first.title || '';
+    if (racePane.sig.prompt !== text) { racePane.sig.prompt = text; prompt.textContent = text; prompt.title = text; }
+    for (const task of items) renderRaceColumn(racePane.cols[task.race.slot], task, entries.get(task.id), items);
+  }
   window.addEventListener('relay-state', () => { render(); followResolve(); followTests(); });
   window.relayExperimental?.onChange(() => { if (window.relayExperimental.enabled('tasks') === false) { const state = api.getState(), current = state.taskId ? tasks().find(item => item.id === state.taskId) : null; if (state.taskDraft || (current && !current.board && current.purpose !== 'plan-chat' && current.purpose !== 'project-review')) attempt(() => selectThread(null)); } render(true); });
   // describe() gives another list of these tasks, such as Flow's, the same state, words and order as the sidebar's.

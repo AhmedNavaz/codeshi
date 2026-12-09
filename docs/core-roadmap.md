@@ -401,7 +401,7 @@ Refactor the broker's single running slot and workspace mutation leases through 
 
 **Issue title:** Coordinate frontend, backend, database, design and QA agents through verified workflows
 
-**Tracking:** [#89](https://github.com/AhmedNavaz/codeshi/issues/89) — proposed, not implemented.
+**Tracking:** [#89](https://github.com/AhmedNavaz/codeshi/issues/89) — shipped across 0.38.0–1.2.0 (`src/orchestration.mjs`, `src/board.mjs`, `src/plan-review.mjs`, `src/task-ledger.mjs`), with the live single-agent versus specialist-team benchmark recorded in [`evals/README.md`](../evals/README.md#a-specialist-team-against-one-agent-live); larger real-work comparisons remain open.
 
 #### Problem
 
@@ -426,15 +426,15 @@ For a checkout promo-code feature: agree on API/data contracts; frontend and bac
 
 #### Acceptance criteria
 
-- [ ] Begin with builder + independent reviewer, then frontend + backend + QA; a larger team is opt-in after evaluation.
-- [ ] Shared contract first, independent implementation second, integration/checks third; dependent database work cannot race deployment or schema changes.
-- [ ] Every role's provider, scope, skills, cost/usage and result is attributable in both UI and machine-readable events.
-- [ ] QA failure blocks completion; an agent's self-report does not substitute for check evidence. Human acceptance remains distinct from worker completion.
-- [ ] No-change, failed, blocked, skipped and unverified outcomes remain distinct. New findings cannot create an unlimited recursive review loop.
-- [ ] Stop/pause/resume and targeted retry preserve completed work and do not replay side effects.
-- [ ] Benchmark against one competent agent on identical tasks; report quality, coordination overhead, usage and elapsed time.
-- [ ] Ingest project plan documents (markdown, text, PRDs, client briefs) to synthesize a draft start-to-end plan with specialist role and model assignments, dependencies, and acceptance checks without modifying project files.
-- [ ] User inspection and verification: generated plans are fully editable in the Orchestrate plan panel (Normal and Flow mode) and require explicit user approval before execution begins.
+- [x] Begin with builder + independent reviewer, then frontend + backend + QA; a larger team is opt-in after evaluation.
+- [x] Shared contract first, independent implementation second, integration/checks third; dependent database work cannot race deployment or schema changes.
+- [x] Every role's provider, scope, skills, cost/usage and result is attributable in both UI and machine-readable events.
+- [x] QA failure blocks completion; an agent's self-report does not substitute for check evidence. Human acceptance remains distinct from worker completion.
+- [x] No-change, failed, blocked, skipped and unverified outcomes remain distinct. New findings cannot create an unlimited recursive review loop.
+- [x] Stop/pause/resume and targeted retry preserve completed work and do not replay side effects.
+- [x] Benchmark against one competent agent on identical tasks; report quality, coordination overhead, usage and elapsed time.
+- [x] Ingest project plan documents (markdown, text, PRDs, client briefs) to synthesize a draft start-to-end plan with specialist role and model assignments, dependencies, and acceptance checks without modifying project files.
+- [x] User inspection and verification: generated plans are fully editable in the Orchestrate plan panel (Normal and Flow mode) and require explicit user approval before execution begins.
 
 **Dependencies:** Task-scoped context, portable skills, task budgets and concurrent task isolation. Builds on #12 and #15; #21 supplies reviewed project conventions.
 

@@ -59,11 +59,22 @@
   }
 
   function renderCounts() {
-    const sessions = Object.values(state().sessions), running = sessions.filter(active).length, hasFailure = sessions.some(failed);
+    const commands = state().commands, sessions = Object.values(state().sessions);
+    const running = sessions.filter(active).length, failedCount = sessions.filter(failed).length, hasFailure = failedCount > 0;
     if ($('run-tab-count')) { $('run-tab-count').textContent = running ? String(running) : ''; $('run-tab-count').hidden = !running; }
     const badge = $('status-run-state');
     if (badge) { badge.hidden = !running && !hasFailure; badge.dataset.state = running ? 'running' : 'failed'; badge.textContent = running ? String(running) : ''; badge.title = running ? `${running} running` : 'A command failed'; }
     $('status-run')?.setAttribute('aria-label', `Run${running ? `, ${running} running` : hasFailure ? ', a command failed' : ''}`);
+    if ($('command-total-count')) {
+      $('command-total-count').textContent = commands.length ? String(commands.length) : '';
+      $('command-total-count').hidden = !commands.length;
+    }
+    const pill = $('command-running-pill');
+    if (pill) {
+      pill.hidden = !running && !hasFailure;
+      pill.dataset.tone = running ? 'running' : 'failed';
+      pill.textContent = running ? `${running} running` : `${failedCount} failed`;
+    }
   }
 
   // With several folders, each folder heads the commands that run in it, with + to add one there.
@@ -83,56 +94,73 @@
   function renderList() {
     const list = $('command-list'), chosen = current(), commands = state().commands, folders = project()?.folders || [];
     list.hidden = !commands.length;
+    const addRow = $('command-list-add');
+    if (addRow) {
+      addRow.disabled = pending || commands.length >= 12;
+      addRow.title = commands.length >= 12 ? 'A workspace keeps up to 12 commands' : 'Add a script or dev server you run often';
+    }
     if (!several()) { list.replaceChildren(...commands.map(command => commandRow(command, chosen))); return; }
     const groups = [...folders.map(folder => ({ folder, commands: commands.filter(command => command.folderId === folder.id) })), { folder: null, commands: commands.filter(command => !folders.some(folder => folder.id === command.folderId)) }];
     list.replaceChildren(...groups.filter(group => group.commands.length).flatMap(group => [folderHeading(group.folder), ...group.commands.map(command => commandRow(command, chosen))]));
   }
+  // One line per command, as in an editor's script list: its state, name, and what it is doing, with its controls at
+  // the end. Edit and Restart appear on hover; Start or Stop, and Ask an agent after a failure, always show.
+  function rowDetail(command, session) {
+    if (!session) return { text: command.command, kind: 'command' };
+    const liveUrl = active(session) ? (session.urls || []).map(localAddress).find(Boolean) : null;
+    if (liveUrl) { try { return { text: new URL(liveUrl).host, kind: 'address' }; } catch {} }
+    if (session.status === 'running') return { text: `running · ${elapsed(session.startedAt)}`, kind: 'status' };
+    if (session.status === 'starting') return { text: 'starting…', kind: 'status' };
+    if (session.status === 'stopping') return { text: 'stopping…', kind: 'status' };
+    if (session.status === 'stopped') return { text: 'stopped', kind: 'status' };
+    if (!failed(session)) return { text: 'finished', kind: 'status' };
+    return { text: session.exitCode !== null && session.exitCode !== undefined ? `failed · exit ${session.exitCode}` : 'failed', kind: 'status' };
+  }
   function commandRow(command, chosen) {
-      const scope = projectId, session = sessionOf(command), row = node('div', 'command-row');
-      row.dataset.commandId = command.id; row.dataset.status = failed(session) ? 'failed' : session?.status || 'idle';
-      const pick = node('button', 'command-pick'); pick.type = 'button';
-      if (command === chosen) pick.setAttribute('aria-current', 'true');
-      pick.append(node('span', 'command-dot'), node('span', 'command-name', command.name));
-      // A command in a subdirectory of its folder says which.
-      if (command.directory) pick.append(node('span', 'command-where', command.directory));
-      if (command.test) { const mark = node('span', 'command-test-mark'); mark.title = 'Used by Check with tests'; mark.setAttribute('aria-label', 'Used by Check with tests'); pick.append(mark); }
-      pick.title = `${command.command}${place(command) ? ` · runs in ${place(command)}` : ''}`;
-      pick.addEventListener('click', () => { selected.set(scope, command.id); form = null; error(''); openOutput(command, scope); refresh(scope); render(); });
-      const running = active(session), actions = node('div', 'command-row-actions');
-      const edit = node('button', 'icon-button command-icon command-row-edit'); edit.type = 'button'; edit.dataset.icon = 'edit';
-      edit.setAttribute('aria-label', `Edit ${command.name}`); edit.title = 'Edit command'; edit.disabled = pending;
-      edit.addEventListener('click', () => openForm(command));
-      actions.append(edit);
-      if (window.relayTabs && session) {
-        const restart = node('button', 'icon-button command-icon command-row-restart'); restart.type = 'button'; restart.dataset.icon = 'restart';
-        restart.setAttribute('aria-label', `Restart ${command.name}`); restart.title = 'Restart'; restart.disabled = pending || session.status === 'stopping';
-        restart.addEventListener('click', () => perform(id => api.post('/api/commands/restart', { id: command.id }, id), scope));
-        actions.append(restart);
-      }
-      const quick = node('button', `icon-button command-quick ${running ? 'stop' : 'start'}`);
-      quick.type = 'button'; quick.setAttribute('aria-label', `${running ? 'Stop' : 'Start'} ${command.name}`); quick.title = running ? 'Stop' : 'Start';
-      quick.disabled = pending || session?.status === 'stopping';
-      quick.addEventListener('click', () => { selected.set(scope, command.id); running ? stop(command, scope) : start(command, scope); });
-      actions.append(quick);
-      row.append(pick, actions);
-      if (window.relayTabs) {
-        const status = node('span', 'command-row-state', session ? describe(session) : command.command);
-        if (!session) status.classList.add('idle-command');
-        status.title = session ? describe(session) : command.command;
-        row.append(status);
-        if (failed(session)) {
-          const ask = node('button', 'text-link command-row-fix', 'Ask the agent'); ask.type = 'button';
-          ask.addEventListener('click', () => askAgent(command, scope)); row.append(ask);
-        }
-      }
-      return row;
+    const scope = projectId, session = sessionOf(command), row = node('div', 'command-row');
+    row.dataset.commandId = command.id; row.dataset.status = failed(session) ? 'failed' : session?.status || 'idle';
+    const pick = node('button', 'command-pick'); pick.type = 'button';
+    if (command === chosen) pick.setAttribute('aria-current', 'true');
+    pick.append(node('span', 'command-dot'), node('span', 'command-name', command.name));
+    // A command in a subdirectory of its folder says which.
+    if (command.directory) pick.append(node('span', 'command-where', command.directory));
+    if (command.test) { const mark = node('span', 'command-test-mark'); mark.title = 'Used by Check with tests'; mark.setAttribute('aria-label', 'Used by Check with tests'); pick.append(mark); }
+    const detail = rowDetail(command, session);
+    pick.append(node(detail.kind === 'command' ? 'code' : 'span', `command-row-detail ${detail.kind}`, detail.text));
+    pick.title = `${command.command}${place(command) ? `\nRuns in ${place(command)}` : ''}${session ? `\n${describe(session)}` : ''}\nClick to show its output`;
+    pick.addEventListener('click', () => { selected.set(scope, command.id); form = null; error(''); openOutput(command, scope); refresh(scope); render(); });
+    row.addEventListener('click', event => { if (!event.target.closest('button')) pick.click(); });
+    const running = active(session), actions = node('div', 'command-row-actions');
+    // After a failure, its output can go to an agent: drafted in the message box, never sent from here.
+    if (failed(session)) {
+      const ask = node('button', 'icon-button command-row-fix'); ask.type = 'button';
+      ask.setAttribute('aria-label', `Ask an agent to fix ${command.name}`); ask.title = 'Ask an agent to fix it';
+      ask.addEventListener('click', () => askAgent(command, scope)); actions.append(ask);
+    }
+    const edit = node('button', 'icon-button command-icon command-row-edit'); edit.type = 'button'; edit.dataset.icon = 'edit';
+    edit.setAttribute('aria-label', `Edit ${command.name}`); edit.title = 'Edit command'; edit.disabled = pending;
+    edit.addEventListener('click', () => openForm(command));
+    actions.append(edit);
+    if (window.relayTabs && session && running) {
+      const restart = node('button', 'icon-button command-icon command-row-restart'); restart.type = 'button'; restart.dataset.icon = 'restart';
+      restart.setAttribute('aria-label', `Restart ${command.name}`); restart.title = 'Restart'; restart.disabled = pending || session.status === 'stopping';
+      restart.addEventListener('click', () => perform(id => api.post('/api/commands/restart', { id: command.id }, id), scope));
+      actions.append(restart);
+    }
+    const quick = node('button', `icon-button command-quick ${running ? 'stop' : 'start'}`);
+    quick.type = 'button'; quick.setAttribute('aria-label', `${running ? 'Stop' : 'Start'} ${command.name}`); quick.title = running ? 'Stop' : session ? 'Run again' : 'Start';
+    quick.disabled = pending || session?.status === 'stopping';
+    quick.addEventListener('click', () => { selected.set(scope, command.id); running ? stop(command, scope) : start(command, scope); });
+    actions.append(quick);
+    row.append(pick, actions);
+    return row;
   }
 
   function renderView(command = current(), scope = projectId, parts = null) {
     if (!command) return;
     const $ = id => parts ? parts[id.slice('command-'.length)] : document.getElementById(id);
     const session = sessionOf(command, scope), running = active(session);
-    $('command-state').textContent = describe(session); $('command-state').dataset.status = session?.status || 'idle';
+    $('command-state').textContent = describe(session); $('command-state').dataset.status = failed(session) ? 'failed' : session?.status || 'idle';
     $('command-line').textContent = command.command; $('command-line').title = place(command, scope) ? `Runs in ${place(command, scope)}` : '';
     // Where it runs, before what it runs: the folder, and the subdirectory inside it.
     const where = several(scope) || command.directory ? place(command, scope) : '';
@@ -299,9 +327,11 @@
     renderCounts();
     renderOutputs();
     if (panel.hidden) return;
-    const commands = state().commands;
+    const commands = state().commands, showList = !form && commands.length > 0;
     renderList();
-    $('command-list').hidden = Boolean(form) || !commands.length;
+    $('command-list').hidden = !showList;
+    if ($('command-list-wrap')) $('command-list-wrap').hidden = !showList;
+    if ($('command-section-head')) $('command-section-head').hidden = Boolean(form) || !projectId;
     $('command-form').hidden = !form;
     $('command-empty').hidden = Boolean(form) || commands.length > 0;
     $('command-view').hidden = Boolean(window.relayTabs) || Boolean(form) || !commands.length;
@@ -354,7 +384,11 @@
     if (still()) { selected.set(scope, saved.id); await refresh(scope); openOutput(saved, scope); }
   });
 
-  // The form adds a command or edits one. It offers what the chosen folder defines, and saves only what is entered.
+  // A command's name, when none is typed: the script it runs (`npm run dev` is "dev"), or its first words.
+  const nameFor = text => { const value = String(text || '').trim(), script = value.match(/^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([^\s-][^\s]*)/); return (script ? script[1] : value.split(/\s+/).slice(0, 2).join(' ')).slice(0, 40); };
+  let nameEdited = false;
+  // The form adds a command or edits one, in three steps: where it runs, what it runs (a script the folder defines, or
+  // a typed command), and its name, filled in from the command until one is typed. It saves only what is entered.
   function openForm(command = null, { test = false, folderId = null } = {}) {
     window.relaySidebar?.show('run');
     form = { id: command?.id || null };
@@ -363,15 +397,19 @@
     $('command-folder').replaceChildren(...folders.map(folder => { const option = node('option', '', (folder.displayName || folder.name) + (folder.available === false ? ' (unavailable)' : '')); option.value = folder.id; return option; }));
     $('command-folder').value = command?.folderId || folderId || api.selectedFolderId?.() || folders[0]?.id || '';
     $('command-folder-field').hidden = folders.length < 2;
+    // With one folder, its name stands where the folder list would be.
+    if ($('command-folder-static')) { $('command-folder-static').textContent = folders.length === 1 ? folders[0].displayName || folders[0].name : ''; $('command-folder-static').hidden = folders.length !== 1; $('command-folder-static').title = folders[0]?.path || ''; }
     $('command-name').value = command?.name || ''; $('command-directory').value = command?.directory || ''; $('command-text').value = command?.command || '';
+    nameEdited = Boolean(command);
     $('command-test').checked = command ? command.test === true : test;
     $('command-remove').hidden = !command;
+    $('command-save').textContent = command ? 'Save' : 'Add command';
     $('command-suggestions').replaceChildren(); $('command-suggestions').hidden = true;
     $('command-detection').textContent = ''; $('command-detection').hidden = true;
-    if ($('command-suggestions-count')) $('command-suggestions-count').hidden = true;
+    if ($('command-or')) $('command-or').hidden = true;
     if ($('command-suggestions-wrap')) $('command-suggestions-wrap').hidden = true;
     error(''); render(); suggest();
-    (command ? $('command-text') : $('command-name')).focus();
+    $('command-text').focus();
   }
   function closeForm() { form = null; error(''); render(); }
   let suggestTimer = null;
@@ -384,22 +422,25 @@
         const value = await detect(folderId, directory);
         if (scope !== projectId || opened !== form) return;
         const items = unused(value.suggestions);
-        $('command-detection').textContent = items.length ? '' : value.suggestions.length ? 'All detected scripts in this folder are already added.' : value.message;
-        $('command-detection').hidden = Boolean(items.length);
+        $('command-detection').textContent = items.length ? '' : value.suggestions.length ? 'Every script in this folder is already in your list.' : value.message;
+        $('command-detection').hidden = Boolean(items.length) || !$('command-detection').textContent;
         chips($('command-suggestions'), items, suggestion => {
-          $('command-name').value = suggestion.name; $('command-text').value = suggestion.command;
+          $('command-name').value = suggestion.name; $('command-text').value = suggestion.command; nameEdited = false;
           if (suggestion.test && !state().commands.some(command => command.test && command.id !== form?.id)) $('command-test').checked = true;
           syncSuggestionSelection();
           $('command-text').focus();
         });
-        if ($('command-suggestions-count')) { $('command-suggestions-count').textContent = items.length ? String(items.length) : ''; $('command-suggestions-count').hidden = !items.length; }
+        const where = [folderName(folderId), directory].filter(Boolean).join('/');
+        if ($('command-suggestions-title')) { $('command-suggestions-title').textContent = where ? `Pick a script from ${where}` : 'Pick a script from this folder'; $('command-suggestions-title').hidden = !items.length; }
+        if ($('command-or')) $('command-or').hidden = !items.length;
         if ($('command-suggestions-wrap')) $('command-suggestions-wrap').hidden = !items.length && $('command-detection').hidden;
         syncSuggestionSelection();
       } catch (failure) {
         if (scope === projectId && opened === form) {
           $('command-detection').textContent = failure.message; $('command-detection').hidden = false;
           chips($('command-suggestions'), [], () => {});
-          if ($('command-suggestions-count')) $('command-suggestions-count').hidden = true;
+          if ($('command-suggestions-title')) $('command-suggestions-title').hidden = true;
+          if ($('command-or')) $('command-or').hidden = true;
           if ($('command-suggestions-wrap')) $('command-suggestions-wrap').hidden = false;
         }
       }
@@ -407,17 +448,19 @@
   }
   $('command-folder').addEventListener('change', suggest);
   $('command-directory').addEventListener('input', suggest);
-  $('command-text').addEventListener('input', syncSuggestionSelection);
+  $('command-text').addEventListener('input', () => { if (!nameEdited) $('command-name').value = nameFor($('command-text').value); syncSuggestionSelection(); });
+  $('command-name').addEventListener('input', () => { nameEdited = Boolean($('command-name').value.trim()); });
   $('command-form').addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeForm(); } });
   $('command-form').addEventListener('submit', event => {
     event.preventDefault();
-    const input = { ...(form?.id ? { id: form.id } : {}), name: $('command-name').value.trim(), folderId: $('command-folder').value, directory: $('command-directory').value.trim(), command: $('command-text').value.trim(), test: $('command-test').checked };
+    const input = { ...(form?.id ? { id: form.id } : {}), name: $('command-name').value.trim() || nameFor($('command-text').value), folderId: $('command-folder').value, directory: $('command-directory').value.trim(), command: $('command-text').value.trim(), test: $('command-test').checked };
     perform(async (scope, still) => { const saved = await api.post('/api/commands/save', input, scope); if (still()) { selected.set(scope, saved.id); form = null; await refresh(scope); openOutput(saved, scope); } });
   });
   $('command-back')?.addEventListener('click', closeForm);
   $('command-cancel').addEventListener('click', closeForm);
   $('command-remove').addEventListener('click', () => { const id = form?.id; if (id) perform(async (scope, still) => { await api.post('/api/commands/remove', { id }, scope); if (still()) { selected.delete(scope); form = null; } }); });
   $('command-add').addEventListener('click', () => openForm());
+  $('command-list-add')?.addEventListener('click', () => openForm());
   $('command-custom').addEventListener('click', () => openForm());
   $('command-edit').addEventListener('click', () => { const command = current(); if (command) openForm(command); });
   $('command-preview').addEventListener('click', () => { if ($('command-preview').dataset.url) window.relayPreview?.open($('command-preview').dataset.url); });

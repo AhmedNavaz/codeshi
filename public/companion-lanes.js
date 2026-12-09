@@ -560,5 +560,5 @@
     reportDesktopLanes();
   }
 
-  window.relayLanes = { has: id => pins.includes(id), ids: () => [...pins], canPin, pin, unpin, reveal, expand, createCard, setDeckIds };
+  window.relayLanes = { has: id => pins.includes(id), ids: () => [...pins], canPin, pin, unpin, reveal, expand, createCard, setDeckIds, markdown };
 })();

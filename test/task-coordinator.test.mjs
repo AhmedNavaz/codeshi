@@ -1217,3 +1217,29 @@ test('a task working in a folder outside Git undoes its run there, under that fo
   await call('/api/checkpoints/apply', 'POST', { target, digest: preview.digest }, task.id);
   assert.equal(fs.readFileSync(path.join(env.folders.b, 'notes.md'), 'utf8'), 'first\n');
 });
+
+test('a race gives two agents the same task in their own copies, and keeping one discards the other (#16)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, root => ({ a: repository(path.join(root, 'a'), { 'app.txt': 'one\n' }), plain: (() => { const folder = path.join(root, 'plain'); populate(folder); return folder; })() }), { policy: { maxConcurrent: 5 } });
+  const race = (extra = {}) => env.broker.tasks.race(env.c, { text: 'Hold A', folderId: 'a', mode: 'edit', approvalPolicy: 'ask', requestId: 'race-1', entrants: [{ provider: 'codex' }, { provider: 'claude' }], ...extra });
+  assert.throws(() => race({ requestId: 'race-same', entrants: [{ provider: 'codex' }, { provider: 'codex' }] }), /different agent, model or effort/);
+  assert.throws(() => race({ requestId: 'race-plain', folderId: 'plain' }), /isn’t a Git repository/);
+  assert.equal((env.c.parallelTasks || []).length, 0, 'A refused race starts nothing.');
+  const view = race(), [a, b] = view.entrants.map(entry => entry.task);
+  assert.deepEqual(race().entrants.map(entry => entry.task.id), [a.id, b.id], 'Asking twice gets the same race.');
+  assert.deepEqual([a.provider, b.provider, a.race.slot, b.race.slot], ['codex', 'claude', 'A', 'B']);
+  await working(env, a); await working(env, b);
+  assert.deepEqual([env.task(a.id).mode, env.task(b.id).mode], ['worktree', 'worktree'], 'Each agent works in its own copy.');
+  assert.notEqual(env.task(a.id).scopePath, env.task(b.id).scopePath);
+  edit(env, a, 'app.txt', 'from A\n'); edit(env, b, 'app.txt', 'from B\n');
+  assert.throws(() => env.broker.tasks.raceKeep(env.c, view.id, a.id), /Wait for both agents/);
+  await finish(env, a); await finish(env, b);
+  const compared = env.broker.tasks.raceView(env.c, view.id);
+  assert.deepEqual(compared.entrants.map(entry => entry.files.map(file => file.path)), [['app.txt'], ['app.txt']]);
+  assert.equal(fs.readFileSync(path.join(env.folders.a, 'app.txt'), 'utf8'), 'one\n', 'Nothing reaches the folder before you choose.');
+  const kept = env.broker.tasks.raceKeep(env.c, view.id, b.id);
+  assert.deepEqual(kept.entrants.map(entry => entry.kept), [false, true]);
+  assert.equal(env.task(a.id).status, 'discarded');
+  const review = env.broker.tasks.review(env.c, b.id);
+  await env.broker.tasks.integrate(env.c, b.id, { digest: review.digest });
+  assert.equal(fs.readFileSync(path.join(env.folders.a, 'app.txt'), 'utf8'), 'from B\n', 'The kept result merges like any task.');
+});

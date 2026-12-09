@@ -118,15 +118,44 @@ export class TaskCoordinator {
     const home = c || [...this.main.conversations.values()].find(item => item.id === this.main.mainConversationId) || [...this.main.conversations.values()][0];
     const limit = this.main.budget.policy(home).maxConcurrent, others = this.activeWorkers - (task && (working(this.lanes.get(task.id)) || this.main.board?.subtasks.holding(task)) ? 1 : 0);
     if (others >= limit) throw fail(`${others} ${others === 1 ? 'task is' : 'tasks are'} already running, the most this workspace's task limits allow at once.`);
+    if (task && (task.parentTaskId || task.batch)) {
+      const shared = this.sharedUsage(home, task), taskPolicy = this.policyFor(home, task);
+      if (shared.running >= taskPolicy.maxConcurrent) throw fail(`This task already has ${taskPolicy.maxConcurrent} agents working.`);
+      if (shared.running > 0 && (taskPolicy.maxWorkingMinutes !== null || taskPolicy.maxTokens !== null || taskPolicy.maxSpendUSD !== null)) {
+        throw fail(task.batch
+          ? 'This run’s remaining time, token or spending allowance is reserved by another running card. Wait for it to finish.'
+          : 'This task’s remaining time, token or spending allowance is reserved by its running agent. Wait for it to finish.');
+      }
+    }
     if (task) this.syncPolicy(home, task);
   }
   // Whether the workspace chat's next message would be refused for want of a slot: it waits in the queue instead.
   full(c) { return !this.main.running && this.activeWorkers >= this.main.budget.policy(c).maxConcurrent; }
   available(task) { return task.purpose === 'plan-chat' ? this.main.workspaceFolders.some(folder => folder.id === task.folderId) : task.purpose === 'project-review' ? JSON.stringify(task.workspaceFolders.map(({ id, path }) => ({ id, path }))) === JSON.stringify(this.main.workspaceFolders.map(({ id, path }) => ({ id, path }))) : this.main.workspaceFolders.some(folder => folder.id === task.folderId); }
   syncPolicy(c, task) {
-    const lane = this.lanes.get(task.id); if (!lane) return;
+    const lane = this.lanes.get(task.id); if (!lane?.c) return;
     const policy = this.policyFor(c, task);
     if (JSON.stringify(lane.broker.budget.policy(lane.c)) !== JSON.stringify(policy)) lane.broker.budget.setPolicy(lane.c, policy);
+  }
+  // Changing a measured workspace limit while a lane or split group already has two concurrent workers could race on the new cap (#87).
+  cannotChangeMeasured(c, current, policy) {
+    if (!['maxWorkingMinutes', 'maxTokens', 'maxSpendUSD'].some(key => policy[key] !== null && policy[key] !== current[key])) return false;
+    const splits = new Map();
+    for (const task of c.parallelTasks || []) {
+      const lane = this.lanes.get(task.id);
+      if (lane?.c && Object.values(lane.c.taskBudgets || {}).some(state => Object.keys(state.active).length > 1)) return true;
+      if (task.parentTaskId) {
+        const active = this.activeCount(task);
+        if (active) splits.set(task.parentTaskId, (splits.get(task.parentTaskId) || 0) + active);
+      }
+    }
+    for (const [parentId, count] of splits) if (count + Object.keys(c.taskBudgets?.[parentId]?.active || {}).length > 1) return true;
+    return false;
+  }
+  // Push updated workspace task limits to every open lane immediately, so live edits take effect on running lanes too (#87).
+  syncPolicies(c) {
+    for (const task of c.parallelTasks || []) this.syncPolicy(c, task);
+    this.tick(c);
   }
 
   // What is working right now, for the plan: lanes as their records say, and the main run in every folder it can reach.
@@ -162,7 +191,7 @@ export class TaskCoordinator {
     return { ...plan, running, limit, full: running >= limit };
   }
 
-  start(c, input = {}, { queueExecution = null, prepareReview = false, held = false, plan = null, board = null, batch = null, splitRepair = null } = {}) {
+  start(c, input = {}, { queueExecution = null, prepareReview = false, held = false, plan = null, board = null, batch = null, splitRepair = null, race = null } = {}) {
     input = { ...input, purpose: prepareReview ? 'project-review' : null, ...(prepareReview ? { mode: 'read', approvalPolicy: 'ask' } : {}) };
     if (this.closed) throw fail('Codeshi is stopping.', 503);
     const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -197,7 +226,7 @@ export class TaskCoordinator {
     // Ownership is saved before anything can start, so a crash at any point finds a task it can recover. So is the part a
     // split's repair fixes (src/split-finish.mjs), which says what its copy starts with (before).
     const keeps = board ? keptFiles(input.ignoredFiles) : [];
-    const task = { id: policyId, execution, requestId: input.requestId, title: prepareReview ? 'Prepare project review' : line(input.title || text), ...(input.role ? { role: input.role } : {}), ...(plan ? { plan } : {}), ...(board ? { board } : {}), ...(splitRepair ? { splitRepair } : {}), ...(keeps.length ? { ignoredFiles: keeps } : {}), ...(batch ? { batch } : {}), ...(held ? { held: true } : {}),...(prepareReview ? { purpose: 'project-review', workspaceFolders: this.main.workspaceFolders.map(folder => ({ ...folder })) } : {}), text, folderId: folder.id, folderName: folder.displayName || folder.name, folderPath: folder.path, provider, model, effort, accessMode: mode, approvalPolicy, billingConfirmed: input.billingConfirmed === true, attachments, includeHistory: input.includeHistory === true, dependsOn, ...(input.routing ? { routing: input.routing } : {}), ...(parent ? { parentTaskId: parent.taskId, splitId: typeof parent.splitId === 'string' ? parent.splitId : null } : {}), status: 'waiting', reason: 'Starting', createdAt: new Date().toISOString() };
+    const task = { id: policyId, execution, requestId: input.requestId, title: prepareReview ? 'Prepare project review' : line(input.title || text), ...(input.role ? { role: input.role } : {}), ...(plan ? { plan } : {}), ...(board ? { board } : {}), ...(splitRepair ? { splitRepair } : {}), ...(race ? { race } : {}), ...(keeps.length ? { ignoredFiles: keeps } : {}), ...(batch ? { batch } : {}), ...(held ? { held: true } : {}),...(prepareReview ? { purpose: 'project-review', workspaceFolders: this.main.workspaceFolders.map(folder => ({ ...folder })) } : {}), text, folderId: folder.id, folderName: folder.displayName || folder.name, folderPath: folder.path, provider, model, effort, accessMode: mode, approvalPolicy, billingConfirmed: input.billingConfirmed === true, attachments, includeHistory: input.includeHistory === true, dependsOn, ...(input.routing ? { routing: input.routing } : {}), ...(parent ? { parentTaskId: parent.taskId, splitId: typeof parent.splitId === 'string' ? parent.splitId : null } : {}), status: 'waiting', reason: 'Starting', createdAt: new Date().toISOString() };
     this.main.record(c, { type: 'parallel_task', task });
     const saved = this.find(c, task.id);
     this.tick(c);
@@ -309,6 +338,90 @@ export class TaskCoordinator {
     if (unmerged.length) throw fail(`Merge or discard ${unmerged.map(task => `“${task.title}”`).join(', ')} first, so ${unmerged.length === 1 ? 'its changes aren’t' : 'their changes aren’t'} left behind.`);
     for (const task of tasks) if (!task.closed) this.update(c, task, { closed: true });
   }
+  // ---- Race mode (#16): the same task for two agents at once, each in its own copy from the last commit, and you keep the
+  // better result. It's only ever started by you, with both agents named. Nothing reaches the folder until you choose one
+  // and merge it; the other copy is discarded. With a time, token or spend limit, the two share one allowance, so a race
+  // never gets twice what one task may use.
+  race(c, input = {}) {
+    if (this.closed) throw fail('Codeshi is stopping.', 503);
+    if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(input.requestId)) throw fail('Invalid request ID.', 400);
+    const accepted = (c.parallelTasks || []).filter(task => task.race?.requestId === input.requestId);
+    if (accepted.length) return this.raceView(c, accepted[0].race.id);
+    const entrants = Array.isArray(input.entrants) ? input.entrants : [];
+    if (entrants.length !== 2 || entrants.some(entry => !entry || typeof entry !== 'object' || typeof entry.provider !== 'string')) throw fail('Choose two agents to race.', 400);
+    const pick = entry => ({ provider: entry.provider, model: typeof entry.model === 'string' && entry.model ? entry.model : null, effort: typeof entry.effort === 'string' && entry.effort ? entry.effort : null });
+    const [first, second] = entrants.map(pick);
+    if (first.provider === second.provider && first.model === second.model && first.effort === second.effort) throw fail('Choose a different agent, model or effort for the second one, so the two results can differ.', 400);
+    const folder = this.main.workspaceFolders.find(item => item.id === input.folderId);
+    if (!folder) throw fail('Choose a folder in this workspace.', 400);
+    const name = folder.displayName || folder.name;
+    let identity;
+    try { identity = folderIdentity(folder.path); } catch { throw fail(`${name} is unavailable.`, 404); }
+    // Each agent needs a copy of its own, and only Git can make one. Racing in the folder itself would let them overwrite each other.
+    if (!identity.git) throw fail(`${name} isn’t a Git repository, so the two agents can’t each have their own copy. Race mode needs Git.`);
+    if (!identity.head) throw fail(`${name} has no commits yet, so the two agents can’t each have their own copy. Commit once, then race.`);
+    const text = typeof input.text === 'string' ? input.text.trim() : '';
+    if (!text || text.length > 100000) throw fail('Enter a message between 1 and 100,000 characters.', 400);
+    const raceId = randomUUID(), policy = this.main.budget.policy(c);
+    const limits = { maxWorkingMinutes: policy.maxWorkingMinutes ?? null, maxTokens: policy.maxTokens ?? null, maxSpendUSD: policy.maxSpendUSD ?? null };
+    const shared = Object.values(limits).some(value => value !== null);
+    const batch = shared ? { id: `race-${raceId}`, title: `Race: ${line(text)}`, limits, startedAt: new Date().toISOString() } : null;
+    const made = [];
+    try {
+      for (const [index, entry] of [first, second].entries()) {
+        const slot = index === 0 ? 'A' : 'B';
+        const task = this.start(c, { text, title: line(input.title || text), provider: entry.provider, model: entry.model, effort: entry.effort, mode: input.mode, approvalPolicy: input.approvalPolicy, attachments: input.attachments, billingConfirmed: input.billingConfirmed === true, includeHistory: input.includeHistory === true, folderId: folder.id, requestId: `${input.requestId}-${slot.toLowerCase()}`, executionRevision: input.executionRevision }, { held: true, batch, race: { id: raceId, requestId: input.requestId, slot } });
+        made.push(task.id);
+      }
+    } catch (error) {
+      // Both start or neither does.
+      for (const id of made) { const task = this.find(c, id); if (task.status === 'waiting') this.finish(c, task, { status: 'cancelled' }); }
+      throw error;
+    }
+    for (const id of made) this.update(c, this.find(c, id), { held: false, reason: 'Starting' });
+    this.tick(c);
+    return this.raceView(c, raceId);
+  }
+  raceTasks(c, raceId) {
+    const tasks = (c.parallelTasks || []).filter(task => task.race?.id === raceId).sort((a, b) => a.race.slot.localeCompare(b.race.slot));
+    if (tasks.length !== 2) throw fail('That race is no longer here.', 404);
+    return tasks;
+  }
+  // Both results side by side: what each agent said at the end, what its copy changes against the folder as it is now,
+  // its tests on the combined result if you ran them, and what it used.
+  raceView(c, raceId) {
+    const entrants = this.raceTasks(c, raceId).map(task => {
+      const lane = this.lanes.get(task.id), running = Boolean(lane?.broker.running) || task.status === 'waiting';
+      const report = lane?.c?.messages?.findLast?.(message => message.role === 'assistant' && message.text?.trim() && message.status !== 'streaming')?.text || '';
+      let files = null, conflicts = 0, digest = null, why = null;
+      if (running) why = task.status === 'waiting' ? 'Hasn’t started yet.' : 'Still working.';
+      else if (task.mode !== 'worktree' || !task.worktree || ENDED.has(task.status)) why = task.status === 'discarded' ? 'Discarded.' : task.status === 'integrated' ? 'Merged.' : task.status === 'kept' ? 'Kept as a branch.' : 'Its copy is gone.';
+      else if (!fs.existsSync(task.worktree)) why = 'Its copy is gone.';
+      else {
+        try {
+          const { plan } = this.planFor(c, task);
+          conflicts = plan.conflicts; digest = plan.digest;
+          files = plan.files.slice(0, 80).map(file => ({ path: file.path, change: file.change, status: file.status, added: file.added || 0, removed: file.removed || 0, ...(file.diff ? { diff: clip(file.diff, 20000) } : {}) }));
+        } catch (error) { why = String(error.message).slice(0, 300); }
+      }
+      const check = digest && task.check?.digest === digest ? { status: task.check.status, command: task.check.command } : null;
+      return { task: this.public(task), slot: task.race.slot, kept: task.race.kept ?? null, report: clip(report, 12000), files, totalFiles: files ? files.length : null, conflicts, check, why };
+    });
+    return { id: raceId, entrants };
+  }
+  // Choosing one discards the other's copy. The one you chose still goes through Review and merge, so you can still
+  // check, merge or keep it as a branch.
+  raceKeep(c, raceId, taskId) {
+    const tasks = this.raceTasks(c, raceId), winner = tasks.find(task => task.id === taskId), other = tasks.find(task => task.id !== taskId);
+    if (!winner) throw fail('That agent isn’t in this race.', 400);
+    if (tasks.some(task => this.lanes.get(task.id)?.broker.running)) throw fail('Wait for both agents to finish, or stop the one still working, before choosing.');
+    if (winner.mode !== 'worktree' || ENDED.has(winner.status) || !winner.worktree || !fs.existsSync(winner.worktree)) throw fail('That result has no copy left to keep.');
+    if (!ENDED.has(other.status) && !['lost', 'detached'].includes(other.status)) this.discard(c, other.id);
+    this.update(c, winner, { race: { ...winner.race, kept: true } });
+    this.update(c, other, { race: { ...other.race, kept: false } });
+    this.main.message(c, 'system', `Race “${winner.title}”: you chose ${({ claude: 'Claude', codex: 'Codex', gemini: 'Gemini' })[winner.provider] || winner.provider}${winner.model ? ` (${winner.model})` : ''}. The other copy was discarded.`);
+    return this.raceView(c, raceId);
+  }
   tickAll() { for (const c of this.main.conversations.values()) if (c.parallelTasks?.some(task => task.status === 'waiting')) this.tick(c); }
   emptyCopy(c, task) {
     if (task.mode !== 'worktree' || task.status !== 'complete' || working(this.lanes.get(task.id))) return false;
@@ -353,7 +466,7 @@ export class TaskCoordinator {
         if (plan.mode === 'wait') { wait(plan.reason); continue; }
         try { this.launch(c, task, plan); }
         catch (error) {
-          if (error.status === 409 && /busy|already/i.test(error.message)) wait(error.message);
+          if (error.status === 409 && (/busy|already|reserved/i.test(error.message) || error.details?.budget?.limit === 'reservation')) wait(error.message);
           else this.update(c, task, { status: 'failed', reason: String(error.message).slice(0, 500) });
         }
       }
@@ -383,7 +496,7 @@ export class TaskCoordinator {
       this.update(c, task, { setup, reason: null });
       try { this.begin(c, task); }
       catch (error) {
-        if (error.status === 409 && /busy|already/i.test(error.message)) this.update(c, task, { reason: error.message });
+        if (error.status === 409 && (/busy|already|reserved/i.test(error.message) || error.details?.budget?.limit === 'reservation')) this.update(c, task, { reason: error.message });
         else this.update(c, task, { status: 'failed', reason: String(error.message).slice(0, 500) });
       }
       setImmediate(() => this.tick(c));
@@ -593,9 +706,17 @@ export class TaskCoordinator {
     for (const other of (c.parallelTasks || []).filter(item => kin(item) && item.id !== task.id)) rows.push(this.spentBy(other));
     return sum(rows);
   }
+  activeCount(task) {
+    const lane = this.lanes.get(task.id), state = lane?.c?.taskBudgets?.[task.id];
+    const tracked = state ? Object.keys(state.active).length : 0;
+    if (tracked > 0) return tracked;
+    return this.preparing.has(task.id) || working(lane) || this.main.board?.subtasks.holding(task) ? 1 : 0;
+  }
   spentBy(task) {
     const lane = this.lanes.get(task.id), state = lane?.c?.taskBudgets?.[task.id];
-    return state ? this.budgetUsage(state, lane.broker.budget) : task.budgetUsed || null;
+    const base = state ? this.budgetUsage(state, lane.broker.budget) : task.budgetUsed || null;
+    const running = Math.max(base?.running || 0, this.activeCount(task));
+    return base ? (running === base.running ? base : { ...base, running }) : running ? { running } : null;
   }
 
   // ---- Flow's Run Ready (#132)

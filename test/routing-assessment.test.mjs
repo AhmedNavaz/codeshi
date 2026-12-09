@@ -231,7 +231,7 @@ test('assessment usage can reach the shared token budget before the coding agent
   const { broker, c, input } = setup(t);
   broker.budget.setPolicy(c, { maxTokens: 20 });
   broker.router.worker = async (_broker, _run, _config, metadata) => { metadata({ usage: { total: { inputTokens: 40, cachedInputTokens: 0, outputTokens: 5 } } }); return JSON.stringify(assessment); };
-  await assert.rejects(broker.dispatch(c, input), /stopped/);
+  await assert.rejects(broker.dispatch(c, input), /stopped/i);
   const request = c.routingRequests[input.requestId], budget = c.taskBudgets[request.taskId];
   assert.equal(budget.tokens.input, 40); assert.equal(budget.stopped.kind, 'maxTokens');
   assert.equal(c.requests[input.requestId], undefined);

@@ -28,6 +28,10 @@ export function createTaskRoutes({ registry, body, json }) {
     const input = await body(req);
     if (url.pathname === '/api/tasks/plan') { json(res, 200, tasks.preview(c, input)); return true; }
     if (url.pathname === '/api/tasks/from-queue') { json(res, 202, tasks.fromQueue(c, input)); return true; }
+    // Race mode (#16): two agents, one task, each in its own copy; you keep one.
+    if (url.pathname === '/api/tasks/race') { json(res, 202, tasks.race(c, input)); return true; }
+    const race = url.pathname.match(/^\/api\/tasks\/race\/([\da-f-]{36})\/(compare|keep)$/);
+    if (race) { json(res, 200, race[2] === 'compare' ? tasks.raceView(c, race[1]) : tasks.raceKeep(c, race[1], typeof input.taskId === 'string' ? input.taskId : '')); return true; }
     const match = url.pathname.match(/^\/api\/tasks\/([\da-f-]{36})\/(review|check|merge|resolve|keep|discard|start|close|execution-policy)$/);
     if (!match) fail('Not found.', 404);
     const [, id, action] = match;

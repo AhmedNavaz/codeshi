@@ -228,9 +228,54 @@
     if (empty) $('run-details-disclosure').open = false;
   }
 
-  let gitData = null, gitScope = null, gitBusy = false, gitView = 'changes', gitRequest = 0, gitFolderId = null;
+  let gitData = null, gitScope = null, gitBusy = false, gitView = 'changes', gitRequest = 0, gitFolderId = null, gitMenuOpen = false;
+  const glyph = name => { const node = el('span', undefined, `git-glyph git-glyph-${name}`); node.setAttribute('aria-hidden', 'true'); return node; };
+  // A folder's state in a few characters, for the repository list: changed files, untracked folders, or clean.
+  function repoState(row) {
+    if (!row.available) return el('span', 'No Git', 'git-repo-state');
+    const { changed, folders, more } = repoSummaryParts(row), state = el('span', undefined, 'git-repo-state');
+    if (changed) state.append(el('span', `${changed}${more}`, 'git-repo-count'));
+    if (folders) state.append(el('span', `${folders} untracked`, 'git-repo-untracked'));
+    if (!changed && !folders) state.append(el('span', 'Clean', 'git-repo-clean'));
+    return state;
+  }
+  function chooseRepo(folderId) {
+    gitFolderId = folderId; $('git-repository').value = folderId; gitMenuOpen = false;
+    api.selectFolder?.(folderId); renderGit();
+    document.querySelector('.git-repo-switch')?.focus();
+  }
+  function setGitMenu(open) {
+    gitMenuOpen = open; renderGit();
+    if (open) (document.querySelector('.git-repo-option[aria-selected="true"]') || document.querySelector('.git-repo-option'))?.focus();
+  }
+  // One row that names the folder and its branch. With several folders it opens a list of all of them, so three or
+  // more read as an aligned list instead of a row of chips.
+  function renderRepoBar(repositories, repo) {
+    const bar = $('git-summary'), menu = $('git-repo-menu'), multi = repositories.length > 1;
+    bar.replaceChildren(); menu.replaceChildren();
+    if (!repo) { menu.hidden = true; gitMenuOpen = false; return; }
+    const switcher = el(multi ? 'button' : 'div', undefined, 'git-repo-switch');
+    if (multi) {
+      switcher.type = 'button'; switcher.setAttribute('aria-haspopup', 'listbox'); switcher.setAttribute('aria-expanded', String(gitMenuOpen));
+      switcher.title = 'Switch folder'; switcher.addEventListener('click', () => setGitMenu(!gitMenuOpen));
+    }
+    switcher.append(glyph('folder'), el('span', repo.name, 'git-repo-name'));
+    if (repo.available) switcher.append(el('span', repo.branch, 'git-branch'));
+    if (multi) switcher.append(glyph('chevron'));
+    bar.append(switcher);
+    menu.hidden = !(multi && gitMenuOpen);
+    if (!multi || !gitMenuOpen) return;
+    for (const row of repositories) {
+      const option = action('', () => chooseRepo(row.folderId), 'git-repo-option');
+      option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(row.folderId === repo.folderId)); option.tabIndex = -1;
+      option.append(glyph('folder'), el('span', row.name, 'git-repo-name'));
+      if (row.available) option.append(el('span', row.branch, 'git-branch'));
+      option.append(repoState(row));
+      menu.append(option);
+    }
+  }
   function renderGit() {
-    const repositories = gitData?.repositories || [], select = $('git-repository'), tabs = $('git-repo-tabs');
+    const repositories = gitData?.repositories || [], select = $('git-repository');
     const selectedId = select.value;
     select.replaceChildren(...repositories.map(row => {
       const summary = repositories.length > 1 && row.available ? repoSummaryParts(row).parts.join(' · ') : '';
@@ -241,36 +286,19 @@
     const folderId = gitFolderId || api.selectedFolderId?.();
     if (repositories.some(row => row.folderId === folderId)) select.value = folderId; else if (repositories.some(row => row.folderId === selectedId)) select.value = selectedId;
     const repo = repositories.find(row => row.folderId === select.value) || repositories[0];
-    const multi = repositories.length > 1;
-    select.hidden = multi;
-    if (tabs) {
-      tabs.hidden = !multi;
-      tabs.replaceChildren(...(multi ? repositories.map(row => {
-        const tab = action('', () => { gitFolderId = row.folderId; select.value = row.folderId; api.selectFolder?.(row.folderId); renderGit(); }, 'git-repo-tab');
-        tab.setAttribute('role', 'tab');
-        tab.setAttribute('aria-selected', String(row.folderId === repo?.folderId));
-        tab.append(el('span', row.name, 'git-repo-tab-name'));
-        if (row.available) {
-          const { changed, folders, more } = repoSummaryParts(row);
-          if (changed) tab.append(el('span', `${changed}${more}`, 'git-repo-tab-count'));
-          if (folders) tab.append(el('span', `${folders} untracked`, 'git-repo-tab-untracked'));
-        }
-        return tab;
-      }) : []));
-    }
-    $('git-summary').replaceChildren(); $('git-content').replaceChildren();
-    $('git-changes-tab').setAttribute('aria-pressed', String(gitView === 'changes')); $('git-commits-tab').setAttribute('aria-pressed', String(gitView === 'commits'));
+    renderRepoBar(repositories, repo);
+    $('git-content').replaceChildren();
+    for (const [view, id] of [['changes', 'git-changes-tab'], ['commits', 'git-commits-tab'], ['issues', 'git-issues-tab']]) $(id).setAttribute('aria-pressed', String(gitView === view));
     $('git-commit').hidden = true;
+    $('git-open-github').hidden = !repo?.githubURL;
+    const counted = repo?.available ? repoSummaryParts(repo) : null;
+    $('git-changes-count').textContent = counted && (counted.changed || counted.folders) ? `${counted.changed + counted.folders}${counted.more}` : '';
+    const issues = repo ? issueState(repo) : null;
+    $('git-issues-count').textContent = issues?.status === 'ready' ? String(issues.data.issues.length) : '';
+    $('git-updated').textContent = '';
     if (!repo) { $('git-content').append(el('p', 'Add a workspace folder to view Git activity.', 'inspector-empty')); return; }
+    if (gitView === 'issues') { renderIssues(repo); return; }
     if (!repo.available) { $('git-content').append(el('p', repo.error || 'Git is not available for this folder.', 'inspector-empty')); return; }
-    const summary = repoSummaryParts(repo);
-    $('git-summary').dataset.clean = String(repo.totalChanges === 0);
-    $('git-summary').append(el('span', repo.branch, 'git-branch'));
-    if (summary.changed || !summary.folders) $('git-summary').append(el('span', `${summary.changed}${summary.more} changed`, 'git-change-count'));
-    if (summary.folders) $('git-summary').append(el('span', `${summary.folders} untracked folder${summary.folders === 1 ? '' : 's'}`, summary.changed ? 'git-untracked-count' : 'git-change-count'));
-    if (repo.githubURL) $('git-summary').append(action('Open on GitHub ↗', () => external(repo.githubURL), 'text-link'));
-    // Pushing is never automatic: this opens a preview of the remote, branch and commits first (#18).
-    if (repo.githubURL && repo.branch !== 'Detached HEAD' && window.relayPullRequest) { const open = action('Open pull request', () => window.relayPullRequest.open(repo), 'text-link git-pull-request'); open.disabled = Boolean(gitWriting); $('git-summary').append(open); }
     if (repo.error) $('git-content').append(el('p', repo.error, 'import-error'));
     $('git-commit').hidden = gitView !== 'changes';
     if (gitView === 'changes') {
@@ -285,15 +313,108 @@
     } else {
       if (!repo.commits.length) $('git-content').append(el('p', 'No commits yet. Your commits will appear here.', 'inspector-empty'));
       for (const commit of repo.commits) {
-        const row = el('article', undefined, 'commit-card'), subject = action(commit.subject || commit.shortHash, () => openCommit(repo, commit), 'git-commit-subject'); subject.title = 'Show this commit’s changes'; row.append(subject, el('p', `${commit.author} · ${date(commit.date)}`));
-        row.append(commit.url ? action(commit.shortHash + ' ↗', () => external(commit.url), 'commit-hash') : el('code', commit.shortHash, 'commit-hash')); $('git-content').append(row);
+        const row = el('article', undefined, 'commit-card'), subject = action(commit.subject || commit.shortHash, () => openCommit(repo, commit), 'git-commit-subject'); subject.title = 'Show this commit’s changes'; row.append(subject, el('p', `${commit.author} · ${ago(commit.date)}`));
+        const hash = commit.url ? action(commit.shortHash, () => external(commit.url), 'commit-hash') : el('code', commit.shortHash, 'commit-hash');
+        if (commit.url) hash.title = 'Open this commit on GitHub';
+        row.append(hash); $('git-content').append(row);
       }
     }
     $('git-updated').textContent = (gitView === 'commits' ? 'Latest 15 local commits · refreshed ' : 'Local Git · refreshed ') + date(gitData.checkedAt);
   }
+  // How long ago, in the fewest words: “now”, “5m”, “3h”, “2d”, then the date.
+  const ago = value => {
+    const at = Date.parse(value); if (Number.isNaN(at)) return 'Date unavailable';
+    const minutes = Math.max(0, Math.round((Date.now() - at) / 60000));
+    if (minutes < 1) return 'now'; if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.round(minutes / 60); if (hours < 24) return `${hours}h ago`;
+    const days = Math.round(hours / 24); if (days < 30) return `${days}d ago`;
+    return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(at).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  };
+
+  // Issues: the open issues of the folder's GitHub repository, read through the person's own gh login with the same
+  // read-only overview the phone uses. Read when the tab is opened, kept per folder, read again on Refresh.
+  const issueCache = new Map();
+  let issueFilter = '';
+  const issueKey = repo => `${api.getState().projectId}:${repo.folderId}`;
+  const issueState = repo => issueCache.get(issueKey(repo));
+  async function loadIssues(repo, fresh = false) {
+    const projectId = api.getState().projectId, key = issueKey(repo), previous = issueCache.get(key);
+    if (!projectId || !repo.githubURL || previous?.status === 'loading') return;
+    const token = Symbol('issues');
+    issueCache.set(key, { status: 'loading', token, data: previous?.data });
+    if (gitView === 'issues') renderGit();
+    try {
+      const data = await api.api(`/api/git/github?folderId=${encodeURIComponent(repo.folderId)}${fresh ? '&fresh=1' : ''}`, {}, projectId);
+      if (issueCache.get(key)?.token !== token) return;
+      // The overview falls back to another folder's repository when this one has none on GitHub; never show those.
+      if (data.folderId && data.folderId !== repo.folderId) throw new Error('This folder has no GitHub repository Codeshi can read.');
+      issueCache.set(key, { status: 'ready', data: { ...data, issues: Array.isArray(data.issues) ? data.issues : [] } });
+    } catch (error) {
+      if (issueCache.get(key)?.token !== token) return;
+      issueCache.set(key, { status: 'error', error: error.message || 'GitHub could not be read.', data: previous?.data });
+    }
+    if (api.getState().projectId === projectId) renderGit();
+  }
+  function renderIssues(repo) {
+    const content = $('git-content');
+    if (!repo.githubURL) { content.append(el('p', 'This folder has no GitHub remote, so there are no issues to show.', 'inspector-empty')); return; }
+    const state = issueState(repo);
+    if (!state) { loadIssues(repo); content.append(el('p', 'Reading open issues from GitHub…', 'inspector-empty')); return; }
+    if (state.status === 'error') {
+      const box = el('div', undefined, 'git-issues-error');
+      box.append(el('p', state.error), action('Try again', () => loadIssues(repo, true), 'secondary-button'));
+      content.append(box);
+      if (!state.data) return;
+    }
+    if (!state.data) { content.append(el('p', 'Reading open issues from GitHub…', 'inspector-empty')); return; }
+    const issues = state.data.issues, section = el('section', undefined, 'git-section git-issues'), head = el('div', undefined, 'git-section-head');
+    head.append(el('h3', 'Open issues'), el('span', String(issues.length), 'git-section-count'));
+    const add = action('', () => external(`${repo.githubURL}/issues/new`), 'icon-button git-new-issue'); add.title = 'New issue on GitHub'; add.setAttribute('aria-label', add.title);
+    head.append(add); section.append(head);
+    const list = el('div', undefined, 'git-issue-list');
+    if (issues.length > 6) {
+      const filter = el('input', undefined, 'git-issue-filter'); filter.type = 'search'; filter.placeholder = 'Filter by title, number or label'; filter.setAttribute('aria-label', 'Filter issues'); filter.value = issueFilter;
+      filter.addEventListener('input', () => { issueFilter = filter.value; issueRows(repo, issues, list); });
+      section.append(filter);
+    }
+    section.append(list); content.append(section);
+    issueRows(repo, issues, list);
+    $('git-updated').textContent = `Open issues on GitHub · refreshed ${date(state.data.checkedAt)}`;
+  }
+  function issueRows(repo, issues, list) {
+    const words = issueFilter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = issues.filter(issue => { const text = `#${issue.number} ${issue.title} ${(issue.labels || []).map(label => label.name).join(' ')} ${issue.author || ''}`.toLowerCase(); return words.every(word => text.includes(word)); });
+    list.replaceChildren();
+    if (!issues.length) { list.append(el('p', 'No open issues.', 'inspector-empty')); return; }
+    if (!shown.length) { list.append(el('p', 'No open issues match.', 'inspector-empty')); return; }
+    for (const issue of shown) {
+      const row = el('div', undefined, 'git-issue'), open = action('', () => issue.url && external(issue.url), 'git-issue-main');
+      open.title = issue.url ? 'Open on GitHub' : ''; open.disabled = !issue.url;
+      const body = el('span', undefined, 'git-issue-body'), meta = el('span', undefined, 'git-issue-meta');
+      meta.append(el('span', `#${issue.number}`, 'git-issue-number'), el('span', [issue.author, issue.updatedAt ? ago(issue.updatedAt) : ''].filter(Boolean).join(' · ')));
+      if (issue.comments) { const comments = el('span', String(issue.comments), 'git-issue-comments'); comments.title = `${issue.comments} comment${issue.comments === 1 ? '' : 's'}`; meta.append(comments); }
+      body.append(el('span', issue.title, 'git-issue-title'), meta);
+      if (issue.labels?.length) {
+        const labels = el('span', undefined, 'git-issue-labels');
+        for (const label of issue.labels.slice(0, 3)) { const chip = el('span', label.name, 'git-issue-label'); if (label.color) chip.style.setProperty('--label', `#${label.color}`); labels.append(chip); }
+        body.append(labels);
+      }
+      open.append(glyph('issue'), body);
+      const ask = action('', async () => {
+        if (!window.relayGitHubContext) return;
+        ask.disabled = true;
+        try { await window.relayGitHubContext.add(issue.url || String(issue.number), repo.folderId); }
+        catch (error) { api.showNotice?.(error.message || 'GitHub could not be read.'); }
+        finally { ask.disabled = false; }
+      }, 'icon-button git-issue-add');
+      ask.title = 'Add to message'; ask.setAttribute('aria-label', `Add issue #${issue.number} to the message`);
+      row.append(open, ask); list.append(row);
+    }
+  }
   const codeNames = { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Conflict', '?': 'New' };
   const statusOf = code => code === 'D' ? 'deleted' : code === '?' || code === 'A' ? 'added' : code === 'R' ? 'renamed' : 'modified';
-  // One list of changes with a stage or unstage button on each file and for the whole list.
+  // One list of changes with a stage or unstage button on each file and for the whole list. Each row leads with the
+  // file's name, then its folder in a fainter tone, and ends with the status letter, as in an editor's source control.
   function gitSection(repo, title, files, act, fullCount = null, { all: stageAll = false, untrackedFolders: isFolders = false } = {}) {
     const section = el('section', undefined, 'git-section'), head = el('div', undefined, 'git-section-head');
     const count = fullCount ?? files.length, clipped = Boolean(repo.changesClipped && !isFolders);
@@ -305,12 +426,17 @@
     head.append(all); section.append(head);
     for (const file of files) {
       const code = act === 'stage' ? file.code[1] : file.code[0], status = statusOf(code), row = el('div', undefined, 'git-file-row');
-      const open = action('', () => openDiff(repo, file), 'git-file'); open.dataset.status = status; open.title = isUntrackedFolder(file) ? 'Show folder contents' : 'Show changes';
-      const inside = isUntrackedFolder(file) ? folderFileCount(file) : 0;
-      const statusText = isUntrackedFolder(file) ? (inside ? `${inside} file${inside === 1 ? '' : 's'}` : 'New folder') : (codeNames[code] || 'Changed');
-      open.append(el('span', code === '?' ? 'U' : code, 'git-file-code'), el('span', file.path, 'git-file-name'), el('span', statusText, 'git-file-status'));
+      const folder = isUntrackedFolder(file), inside = folder ? folderFileCount(file) : 0;
+      const statusText = folder ? (inside ? `${inside} file${inside === 1 ? '' : 's'}` : 'New folder') : (codeNames[code] || 'Changed');
+      const parts = String(file.path).replace(/\/$/, '').split('/'), base = parts.pop() + (folder ? '/' : ''), dir = parts.join('/');
+      const open = action('', () => openDiff(repo, file), 'git-file'); open.dataset.status = status;
+      open.title = `${file.originalPath ? `${file.originalPath} → ` : ''}${file.path} · ${statusText}\n${folder ? 'Show folder contents' : 'Show changes'}`;
+      open.append(el('span', base, 'git-file-name'));
+      if (dir) open.append(el('span', dir, 'git-file-dir'));
+      if (folder) open.append(el('span', statusText, 'git-file-dir'));
+      const letter = el('span', code === '?' ? 'U' : code, 'git-file-code'); letter.dataset.status = status; letter.title = folder ? 'Untracked' : statusText;
       const toggle = action('', () => gitWrite(act, repo, { paths: [file.path] }), `icon-button git-stage-button ${act}`); toggle.title = act === 'stage' ? 'Stage' : 'Unstage'; toggle.setAttribute('aria-label', `${toggle.title} ${file.path}`); toggle.disabled = gitWriting;
-      row.append(open, toggle); section.append(row);
+      row.append(open, toggle, letter); section.append(row);
     }
     $('git-content').append(section);
   }
@@ -325,12 +451,16 @@
     if (box.dataset.folder !== repo.folderId) { box.dataset.folder = repo.folderId; message.value = commitDrafts.get(repo.folderId) || ''; if (commitOutcome?.folderId !== repo.folderId) commitOutcome = null; }
     message.placeholder = `Message (${window.relayDesktop?.platform === 'darwin' || /Mac/.test(globalThis.navigator?.platform || '') ? '⌘' : 'Ctrl+'}↵ to commit${repo.branch && repo.branch !== 'Detached HEAD' ? ` on ${repo.branch}` : ''})`;
     message.disabled = Boolean(gitWriting);
+    // Pushing is never automatic: this opens a preview of the remote, branch and commits first (#18).
+    const pull = $('git-pull-request');
+    pull.hidden = !(repo.githubURL && repo.branch !== 'Detached HEAD' && window.relayPullRequest);
+    pull.disabled = Boolean(gitWriting);
     const button = $('git-commit-button');
     button.textContent = gitWriting === 'commit' || gitWriting === 'commit-all' ? 'Committing…' : count ? (all && folders ? `Commit ${count}${more} changed file${count === 1 && !more ? '' : 's'}` : `Commit ${all ? 'all ' : ''}${count}${more} file${count === 1 && !more ? '' : 's'}`) : 'Commit';
     button.disabled = Boolean(gitWriting) || !count || !message.value.trim();
     button.title = !count ? (folders ? 'Stage an untracked folder below to commit it' : 'There are no changes to commit') : !message.value.trim() ? 'Write a commit message' : all && folders ? 'Stages the changed files below, then commits them. Untracked folders stay unstaged unless you stage them.' : all ? 'Stages every change listed below, then commits them' : 'Commits the staged files';
     const who = repo.committer;
-    $('git-committer').textContent = who?.name && who?.email ? `as ${who.name}` : 'Set your Git name and email to commit';
+    $('git-committer').textContent = who?.name && who?.email ? `Committing as ${who.name}` : 'Set your Git name and email to commit';
     $('git-committer').title = who?.email ? `${who.name} <${who.email}>` : 'git config --global user.name and user.email';
     $('git-committer').classList.toggle('warning', !(who?.name && who?.email));
     const result = $('git-commit-result');
@@ -415,7 +545,7 @@
     }
     $('git-panel').hidden = !open; $('open-git').setAttribute('aria-expanded', String(open));
     if (remember) try { localStorage.setItem('throughline:side-panel', open ? 'git' : 'none'); } catch { /* Panel state is a convenience. */ }
-    if (open) { window.relayReviews?.closePanel(); window.relayTimeline?.close(); window.relayAgents?.close(); window.relayBrief?.close(); loadGit(); }
+    if (open) { window.relayReviews?.closePanel(); window.relayAgents?.close(); window.relayBrief?.close(); loadGit(); }
     window.dispatchEvent(new CustomEvent('relay-side-panel'));
   }
   $('open-git').addEventListener('click', () => setGitPanel(window.relaySidebar && !sheetedGit() ? window.relaySidebar.active?.() !== 'git' : $('git-panel').hidden));
@@ -893,8 +1023,21 @@
   $('refresh-usage').addEventListener('click',()=>{ if (usageProvider) loadUsage(usageProvider,true); });
   setInterval(renderUsageDetails,60000);
   window.addEventListener('relay-flow', renderUsage);
-  $('refresh-git').addEventListener('click', loadGit); $('git-repository').addEventListener('change', () => { gitFolderId = $('git-repository').value; api.selectFolder?.(gitFolderId); renderGit(); });
-  $('git-changes-tab').addEventListener('click', () => { gitView = 'changes'; renderGit(); }); $('git-commits-tab').addEventListener('click', () => { gitView = 'commits'; renderGit(); });
+  $('refresh-git').addEventListener('click', () => { loadGit(); const repo = currentRepo(); if (gitView === 'issues' && repo) loadIssues(repo, true); });
+  $('git-repository').addEventListener('change', () => { gitFolderId = $('git-repository').value; api.selectFolder?.(gitFolderId); renderGit(); });
+  for (const [view, id] of [['changes', 'git-changes-tab'], ['commits', 'git-commits-tab'], ['issues', 'git-issues-tab']]) $(id).addEventListener('click', () => { gitView = view; renderGit(); });
+  $('git-open-github').addEventListener('click', () => { const repo = currentRepo(); if (repo?.githubURL) external(repo.githubURL); });
+  $('git-pull-request').addEventListener('click', () => { const repo = currentRepo(); if (repo && window.relayPullRequest) window.relayPullRequest.open(repo); });
+  // The folder list moves like a menu: arrows, Home and End, Escape or Tab to close.
+  $('git-repo-menu').addEventListener('keydown', event => {
+    const options = [...$('git-repo-menu').querySelectorAll('.git-repo-option')], index = options.indexOf(document.activeElement);
+    const go = next => { event.preventDefault(); options[(next + options.length) % options.length]?.focus(); };
+    if (event.key === 'ArrowDown') go(index + 1); else if (event.key === 'ArrowUp') go(index - 1);
+    else if (event.key === 'Home') go(0); else if (event.key === 'End') go(options.length - 1);
+    else if (event.key === 'Escape') { event.preventDefault(); setGitMenu(false); document.querySelector('.git-repo-switch')?.focus(); }
+    else if (event.key === 'Tab') { setGitMenu(false); document.querySelector('.git-repo-switch')?.focus(); }
+  });
+  document.addEventListener('pointerdown', event => { if (gitMenuOpen && !event.target.closest?.('.git-toolbar')) setGitMenu(false); });
 
   let runningProject = null, lastFolder = null;
   function render() {
@@ -912,7 +1055,7 @@
     if (state.ready && (state.status?.providers?.[state.provider]?.available || state.accounts?.[state.provider]?.available || state.accounts?.[state.provider]?.installed) && state.accounts?.[state.provider]?.authenticated === true && !catalog[state.provider] && !attemptedModels[state.provider] && !loadingModels[state.provider]) loadModels();
     $('open-git').disabled = !state.projectId;
     if (lastProject !== state.projectId) {
-      lastProject = state.projectId; $('custom-model-editor').hidden = true; gitData = null; gitFolderId = null; gitRequest++; gitBusy = false; gitLoading = null; gitChanged(); $('git-repository').replaceChildren(); if ($('git-repo-tabs')) { $('git-repo-tabs').replaceChildren(); $('git-repo-tabs').hidden = true; } $('git-repository').hidden = false; $('git-summary').replaceChildren(); $('git-updated').textContent = '';
+      lastProject = state.projectId; $('custom-model-editor').hidden = true; gitData = null; gitFolderId = null; gitRequest++; gitBusy = false; gitLoading = null; gitChanged(); $('git-repository').replaceChildren(); $('git-repo-menu').replaceChildren(); $('git-repo-menu').hidden = true; gitMenuOpen = false; issueCache.clear(); issueFilter = ''; $('git-summary').replaceChildren(); $('git-changes-count').textContent = ''; $('git-issues-count').textContent = ''; $('git-open-github').hidden = true; $('git-updated').textContent = '';
       // There is nothing to inspect without a workspace.
       if (!state.projectId) { $('git-panel').hidden = true; $('open-git').setAttribute('aria-expanded', 'false'); }
       else if (!$('git-panel').hidden) loadGit();

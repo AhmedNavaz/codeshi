@@ -36,12 +36,14 @@ export class ReviewJobs {
     try {
       const folders = copyReviewFiles(review.snapshot, project.folders, path.join(directory, 'snapshot'));
       if (reviewFreshness(review, project.folders).stale) fail('The selected changes moved. Refresh the review preview.');
-      worker = new Broker({ workspaceId: main.workspaceId, workspace: folders[0].path, workspaces: folders.map(folder => folder.path), workspaceFolders: folders, bins: main.configuredBins, dataDir: path.join(directory, 'journal') });
+      worker = new Broker({ workspaceId: main.workspaceId, workspace: folders[0].path, workspaces: folders.map(folder => folder.path), workspaceFolders: folders, bins: main.configuredBins, googleRoot: main.googleRoot, accounts: main.accounts, dataDir: path.join(directory, 'journal') });
       const conversation = worker.get(worker.create().id), id = randomUUID();
       const budgetTaskId = taskId || id;
+      const account = main.accountFor?.(c, review.provider, input.account ?? review.account ?? null) || null;
       // The copied-files worker has no previous task history. Its native API cap must come from its parent's remaining
       // allowance, and the parent's monitor below enforces all measured limits against the shared, durable totals.
       worker.budget.remainingSpend = () => main.budget.remainingSpend(c, budgetTaskId);
+      worker.budget.nativeStop = (run, options = {}) => main.budget.nativeStop(run, { ...options, c, taskId: budgetTaskId, recordRunId: id });
       worker.updateContext(conversation, c.context);
       // Save ownership before launching a provider. A crash in either journal can then be recovered as interrupted.
       main.record(c, { type: 'background_review', taskId: budgetTaskId, parentRunId: parent?.id || null, review: { ...review, id, requestId: input.requestId, fingerprint, background: true, startedAt: new Date().toISOString(), status: 'running', findings: [] } });
@@ -63,7 +65,7 @@ export class ReviewJobs {
       };
       // Persist the worker PID in the main journal before its start message can launch the native provider.
       worker.on('update', progress);
-      const result = worker.start(conversation, { text: 'Review approved changes: ' + review.goal, provider: review.provider, model: review.model, mode: 'read', requestId: input.requestId, billingConfirmed: input.billingConfirmed === true }, { review: { ...review, background: true }, verifyReview() {}, verifyExecution: () => { if (execution) main.execution.assert(c, execution, { action: sequence ? 'review' : 'manual', sequence: sequence, provider: review.provider, model: review.model }); } });
+      const result = worker.start(conversation, { text: 'Review approved changes: ' + review.goal, provider: review.provider, ...(account ? { account } : {}), model: review.model, mode: 'read', requestId: input.requestId, billingConfirmed: input.billingConfirmed === true }, { review: { ...review, background: true }, verifyReview() {}, verifyExecution: () => { if (execution) main.execution.assert(c, execution, { action: sequence ? 'review' : 'manual', sequence: sequence, provider: review.provider, model: review.model }); } });
       const job = { id, worker, conversation, directory, done: null }; this.jobs.set(project.id, job); main.backgroundReview = job;
       progress();
       job.done = worker.running.done.then(async () => {

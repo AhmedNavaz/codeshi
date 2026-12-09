@@ -757,7 +757,7 @@ export class Broker extends EventEmitter {
     // A finished run counts toward the day's activity with its new tokens. Only live records count, never a journal
     // being read again at startup.
     let finished = null;
-    if (['run_end', 'review_result', 'routing_assessment_end'].includes(record.type)) { try { finished = finishingRun(c, record); } catch { /* Not counted. */ } }
+    if (['run_end', 'review_result', 'routing_assessment_end', 'board_suggest_result', 'board_split_result'].includes(record.type)) { try { finished = finishingRun(c, record); } catch { /* Not counted. */ } }
     this.apply(c, record);
     if (finished) noteActivity('run', finished.tokens, { provider: finished.provider, workspace: this.workspaceId });
     for (const observation of observationsFor(c, record)) {
@@ -1083,7 +1083,7 @@ export class Broker extends EventEmitter {
     const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
     if (tryOtherAccount && failedAccount && this.accounts.multiple(failedProvider)) {
       // A yes to charges was for the first account, so another account goes only if it is on a subscription.
-      const other = await this.handoff.otherAccount(c, { provider: failedProvider, account: failedAccount, model: failedModel, startModel: failedModel, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, mode: run.mode, approvalPolicy: run.approvalPolicy }, { threshold, action: 'routing', automatic: true }).catch(() => null);
+      const other = await this.handoff.otherAccount(c, { provider: failedProvider, account: failedAccount, model: failedModel, startModel: failedModel, effort: run.effort ?? null, execution: run.execution, taskId: run.taskId, runId: run.id, mode: run.mode, approvalPolicy: run.approvalPolicy }, { threshold, action: 'routing', automatic: true }).catch(() => null);
       if (other) return { provider: failedProvider, descriptor: this.accounts.descriptor(failedProvider, other.account.id), model: failedModel, effort: run.effort ?? null, steppedDown: false, routing: { mode, reason: [baseReason, 'Moved to another account near its limit'].filter(Boolean).join(' · ').slice(0, 300), tier: tier || null, ...(savedAssessment ? { assessment: savedAssessment } : {}) }, usage: null, account: null, quota: other.quotaEvidence };
     }
     const candidates = [];
@@ -1094,7 +1094,8 @@ export class Broker extends EventEmitter {
       let account, provUsage, models;
       try {
         account = await this.handoff.account(provider, { ...options, workspace: this.workspace });
-        if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.isolation === 'unsupported' || (!allowApi && account.billingSource !== 'subscription') || !this.handoff.supportsWorkspace(provider, account, run)) return null;
+        const mayCharge = allowApi && (provider === failedProvider ? descriptor.accountId === (failedAccount?.accountId || EXISTING) : descriptor.accountId === this.accountFor(c, provider));
+        if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.isolation === 'unsupported' || (!mayCharge && account.billingSource !== 'subscription') || !this.handoff.supportsWorkspace(provider, account, run)) return null;
         if (provider === failedProvider && usage && descriptor.accountId === (failedAccount?.accountId || EXISTING)) { provUsage = usage; } else { provUsage = this.router?.readings?.get(key)?.usage; if (!provUsage && c.quotaReadings?.[key]) { provUsage = { available: true, windows: c.quotaReadings[key].windows, checkedAt: c.quotaReadings[key].observedAt }; } if (!provUsage) provUsage = await this.checks.usage(provider, options); }
         this.observeQuota(c, provider, provUsage, descriptor);
         const providerOffered = provider === failedProvider && Array.isArray(offeredModels)
@@ -1407,8 +1408,9 @@ export class Broker extends EventEmitter {
           this.checkAccount(provider, account, signedIn);
           this.record(c, { type: 'run_metadata', metadata: { account: { authenticated: signedIn.authenticated, authMode: signedIn.authMode, billingSource: signedIn.billingSource } } });
           if (signedIn.authenticated === false) throw Object.assign(new Error('Sign in through the provider’s supported authentication flow before running.'), { category: 'authentication' });
-          // A charge needs your yes for this account: a yes given for the first account doesn't carry to another.
-          if (signedIn.billingSource !== 'subscription' && (!billingConfirmed || account.accountId !== previousAccount?.accountId)) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
+          // A charge needs your yes for this account: a yes given for one account doesn't carry to another account of the same agent or an unchosen secondary account (#87, #186).
+          const consentedAccount = provider === previousProvider ? account.accountId === previousAccount?.accountId : account.accountId === this.accountFor(c, provider);
+          if (signedIn.billingSource !== 'subscription' && (!billingConfirmed || !consentedAccount)) throw Object.assign(new Error(`Billing source is ${signedIn.billingSource}. Explicitly confirm this provider run before it may consume usage.`), { category: 'permission' });
           run.billingSource = signedIn.billingSource;
           prepared = prepareContext(c, text, { verification, rollover, workspace: this.workspace, workspaceFolders: this.workspaceFolders, fresh: true, provider, mode, session: { sessionReason: provider === previousProvider ? 'account-changed' : 'cross-agent-handoff', previousProvider }, attachments, readAttachment: id => this.attachments.forAgent(id), policy: this.contextPolicy, journal: path.join(this.dataDir, `${c.id}.jsonl`), retrieval: this.retrieval, skills: local ? null : this.skills.forTask(c, { text, relation: task.relation, fresh: true, provider, native: this.nativeSkillRoute(provider, actualTransport) }), ...(local ? { maxBytes: 96000, includeImages: false } : {}) });
           this.record(c, { type: 'run_metadata', metadata: { routingFallback: { from: previousProvider, fromModel: previousModel, to: provider, toModel: model, toEffort: effort ?? null, toTransport: actualTransport, ...(previousAccount ? { fromAccount: previousAccount.accountId } : {}), toAccount: { id: account.accountId, revision: account.revision }, freshSession: !sessionId, reason } } });
@@ -1768,8 +1770,8 @@ export class Broker extends EventEmitter {
     }
     if (event.type === 'system' && event.subtype === 'init' && event.model) this.record(c, { type: 'run_metadata', metadata: { effectiveModel: event.model } });
     if (event.type === 'result') {
-      if (c.activeRun?.transport === 'cli' && (event.usage || event.modelUsage)) {
-        this.record(c, { type: 'run_metadata', metadata: { usage: { ...event.usage, ...(event.modelUsage ? { modelUsage: event.modelUsage } : {}), ...run.subagents?.reading() }, ...(typeof event.total_cost_usd === 'number' ? { costUSD: event.total_cost_usd } : {}) } });
+      if (c.activeRun?.transport === 'cli' && (event.usage || event.modelUsage || typeof event.total_cost_usd === 'number')) {
+        this.record(c, { type: 'run_metadata', metadata: { ...(event.usage || event.modelUsage ? { usage: { ...event.usage, ...(event.modelUsage ? { modelUsage: event.modelUsage } : {}), ...run.subagents?.reading() } } : {}), ...(typeof event.total_cost_usd === 'number' ? { costUSD: event.total_cost_usd } : {}) } });
         this.budget.check(run);
       }
       run.terminalSuccess = event.subtype === 'success' && !event.is_error;

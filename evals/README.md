@@ -21,6 +21,8 @@ Small repeatable tasks for finding out whether a change to Codeshi helps, before
 | `long-chat-short` | The same formats 31 exchanges back in a chat of short replies: within the old cut-off, and within the rolling brief since it is bounded by size |
 | `long-task` | Six turns building a notes library after a long chat: two formats agreed early, a correction, a detour into another folder, then work that needs all of it |
 | `review` | A read-only review that has to find a seeded bug |
+| `single-agent-feature` | A promo-code feature across `api` and `web`, built by one agent in one turn |
+| `specialist-team-feature` | The same repository and checks as `single-agent-feature`, run as a four-card Plan: contract first, backend and frontend side by side in worktrees, then independent QA |
 
 One task per starter skill, for running with and without it. Each is an ordinary request that leaves out the point its starter covers. They were written knowing the starters, so they show whether a procedure is followed where it matters, not how often real work needs it.
 
@@ -88,8 +90,9 @@ The shared run budget covers every turn. Evaluation `--max-tokens` counts measur
 An agent is written `provider:model:effort`, and any part after the provider can be left out. `--context` compares `task`, the current selection, with `recency`, the older one. `task-unfolded` is `task` without the rolling brief from 0.38.0: history past the 48 KB allowance is cut off by age, as before. Only evaluations use it, as a baseline for `long-chat` and `long-chat-short`. `long-chat-short` was a known gap while the brief kept a fixed 16 requests. It now fills its size instead, and a recorded run under `task` passes. A run on another billing basis than a subscription fails rather than spending money.
 
 ```sh
-npm run eval -- report    # compares everything saved
-npm run eval -- compare   # manual small-edit against routing-assessment, per verified run
+npm run eval -- report                  # compares everything saved
+npm run eval -- compare                 # manual small-edit against routing-assessment, per verified run
+npm run eval -- compare --preset team   # single-agent-feature against specialist-team-feature
 npm run eval -- list
 npm run eval -- delete all
 ```
@@ -114,7 +117,7 @@ The provider-reported model and effort are checked after execution too. A change
 
 ### Manual against routed
 
-`compare` pairs saved `small-edit` (manual) and `routing-assessment` (routed) results that share the repository snapshot, hidden checks, builder agent, context policy, engine and runtime. It uses the same rules as the app's Smart results (`src/smart-results.mjs`): usage per verified run, failed runs included, totals summed, a fixed-seed range, and a quality gate before anything counts as a saving. Evaluations always run their checks, so the only lower thresholds are the repeat counts: 3 on each side. `--baseline` and `--routed` pick other fixtures, and `--live` keeps live results only. It runs nothing and spends nothing. Recorded results only check the arithmetic; only live repeats are evidence, and only for that fixture and agent.
+`compare` pairs saved `small-edit` (manual) and `routing-assessment` (routed) results that share the repository snapshot, hidden checks, builder agent, context policy, engine and runtime. It uses the same rules as the app's Smart results (`src/smart-results.mjs`): usage per verified run, failed runs included, totals summed, a fixed-seed range, and a quality gate before anything counts as a saving. Evaluations always run their checks, so the only lower thresholds are the repeat counts: 3 on each side. `--preset team` pairs `single-agent-feature` with `specialist-team-feature` on the same shared snapshot and hidden checks, `--baseline` and `--routed` pick other fixtures, and `--live` keeps live results only. It runs nothing and spends nothing. Recorded results only check the arithmetic; only live repeats are evidence, and only for that fixture and agent.
 
 ## Reading the results
 
@@ -334,6 +337,26 @@ The first live run of `compare`, with Claude on November 12, 2026: `small-edit` 
 - **By list price, routed was about a twenty-fifth of manual.** The same caveat applies: on a subscription that is not a charge, and Codeshi doesn't know how Claude's limits weigh Haiku against Opus.
 
 This is one small edit on one agent, three runs a side, so it shows a direction only and supports no claim. On a task this small, routing's assessment costs more tokens than a smaller builder saves. Larger tasks, where a light model might fail or need a retry, and Codex and Gemini are not measured.
+
+### A specialist team against one agent, live
+
+`compare --preset team --live` on December 7, 2026: `single-agent-feature` on `claude:haiku` against `specialist-team-feature` with `claude:haiku` on the three implementation cards (`backend` contract, `backend` pricing and `frontend` checkout banner) and `codex::low` (`gpt-6.1-terra` at low effort) on the independent `qa` card, within a stated 1.5M-token cap.
+
+The first discovery pair (2 live calls, 89,614 total tokens) uncovered an unattended harness deadlock: Card 1 ended its report with a `## Plan changes` section, and `Board.noticeChanges` held Cards 2–4 waiting for someone to accept or discard drafted Plan edits. `runTeam()` in `evals/harness.mjs` now releases `card.autoUpdate` in unattended runs (counting any end-of-card `Questions for you`) without starting an unbudgeted Plan-update call or bypassing card checks and review holds. Because `evals/experiment.mjs` hashes `evals/` into the engine pin, three alternating post-fix rounds (15 live calls; 956,828 total tokens including the discovery pair) ran on the fixed harness:
+
+| | Models | Calls per run | Verified | New tokens per run | Mean | Cache reads | Summed work | Wall time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Single agent | Haiku 5.5 | 1 | 3 of 3 | 15,481, 14,519, 11,479 | 13,826 | 37,837–65,240 | 12.9–17.4 s | 14.1–19.4 s |
+| Specialist team | Haiku 5.5 (×3) → Codex `gpt-6.1-terra` low (×1) | 4 | 3 of 3 | 56,252, 56,450, 73,077 | 61,926 | 153,341–174,239 | 70.8–78.8 s | 67.8–77.0 s |
+| Team, Haiku builders only | `backend` (2 calls) + `frontend` (1 call) | 3 | — | 41,489, 41,639, 41,911 | 41,680 | 99,561–124,191 | 38.9–41.4 s | — |
+| Team, Codex QA only | `qa` (1 call) | 1 | — | 14,763, 14,811, 31,166 | 20,247 | 50,048–70,400 | 29.4–38.3 s | — |
+
+`compare --preset team --live` puts the team at 347.9% more new tokens per verified run (90% range 279.5% to 440.1% more) and 376.1% more summed working time (325.6% to 445.9% more), with `100.0% / 100.0%` verified completion (`3/3` first-attempt passes on both sides) and all `12/12` team calls reporting every token field by role.
+
+- **Contract handoff and parallel worktrees worked end to end.** Every team round published 1 contract, recorded 3 downstream handoffs and 4 card outcomes, and needed 0 repair rounds. After Card 1 integrated `shop/promo-contract.mjs`, the backend (`api`) and frontend (`web`) cards ran concurrently in isolated worktrees, so end-to-end wall time (`67.8–77.0 s`) stayed below summed agent working time (`70.8–78.8 s`) in all three rounds.
+- **Review holds stayed enforced when QA omitted a pass verdict.** In Rounds 1 and 2, Codex QA wrote a QA test file, emitted a `pass` review block, and merged (`4/4` cards done, `4` worktrees integrated). In Round 3, all three Haiku builder cards merged and passed every hidden check, while Codex QA verified the integrated code with 9 shell commands (`0` file edits) without a structured `pass` block, so `reviewHolds` kept the QA card in `Review` (`3/4` cards done, `3` worktrees integrated) rather than auto-accepting it.
+- **Each fresh specialist lane pays its own startup context.** The three Haiku builder cards used `41,489–41,911` new tokens per round — almost exactly three times a single Haiku run (`13,826` mean), because each worktree card starts a fresh session and warms its own cache. Codex QA added `14,763–31,166` new tokens on a second provider whose tokenizer and subscription allowance are separate from Claude's (`Smart results` marks cross-provider token totals with `different-agents`).
+- **Teams stay opt-in.** On a two-folder feature small enough for one Haiku call to pass every time, a four-card team costs roughly three times the Haiku builder tokens plus an independent QA run, and about four times the wall time, for the same verified result. Larger multi-module work — where a single session drifts across folder contracts or benefits from independent QA catching a real regression — is not yet measured here.
 
 ### Claude subagents
 

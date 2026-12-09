@@ -94,8 +94,189 @@
     });
     return addSnapshots(snapshots);
   }
-  let nav = null, pendingNav = null;
-  const isDirty = () => Boolean(selected?.editing && selected.draftText !== selected.savedText);
+  let nav = null, pendingNav = null, pinNext = null;
+  // Each opened file is its own tab in the work area, as in VS Code, with its own edits, undo history and scroll
+  // position. One click opens a preview tab (italic) that the next one replaces; a double-click or an edit keeps it.
+  // Where the tab strip isn't shown (the Plan) one preview covers the conversation instead, as it always did.
+  const fileTabs = new Map(), recent = [], restoredProjects = new Set();
+  const preview = $('file-preview'), previewHome = preview.parentNode;
+  const tabsOn = () => Boolean(window.relayTabs?.upsert) && window.relayFlow?.view?.() !== 'plan';
+  const dirtyOf = state => Boolean(state?.editing && state.draftText !== state.savedText);
+  const isDirty = () => dirtyOf(selected);
+  const pathTabId = (folderId, relative) => 'file:' + encodeURIComponent(folderId) + ':' + encodeURIComponent(relative);
+  const tabIdOf = (file, saved, target) => saved ? 'file:saved:' + file.id
+    : file?.inCopy || file?.branch ? 'file:' + encodeURIComponent(target?.folder?.id || '') + ':' + (file.inCopy ? 'copy' : 'branch:' + encodeURIComponent(file.branch)) + ':' + encodeURIComponent(target?.relative || file.path || '')
+    : pathTabId(target?.folder?.id || '', target?.relative || file?.path || '');
+  const tabName = state => state.file?.name || String(state.restore?.path || state.relative || '').split('/').pop() || 'File';
+  // fileShown() is true while a file is in front: its tab, or the preview over the conversation.
+  const fileShown = () => !preview.hidden && (preview.parentNode === previewHome || Boolean(selected && preview.parentNode === selected.element && window.relayTabs?.isVisible?.(selected.tabId, selected.projectId)));
+  function goHome() { const composer = $('composer-region'); if (composer?.parentNode === previewHome) previewHome.insertBefore(preview, composer); else previewHome.append(preview); }
+  function fill(state, file, label, saved, target) {
+    const text = file.kind === 'text' ? String(file.text || '') : '';
+    return Object.assign(state, {
+      file, label, saved, folder: target?.folder || null, relative: target?.relative || file.path || null, editable: canEdit(file, saved, target),
+      editing: false, savedText: text, savedHash: file.sha256 || null, draftText: text, history: [{ text, start: 0, end: 0 }], historyIndex: 0,
+      lastEditAt: 0, saving: false, conflict: null, prompt: null, error: null, statusNote: null, loaded: true, loadError: null,
+    });
+  }
+  function syncTab(state) {
+    if (!state.element || !window.relayTabs?.upsert || fileTabs.get(state.tabId) !== state) return;
+    state.shownDirty = dirtyOf(state);
+    window.relayTabs.upsert({
+      id: state.tabId, projectId: state.projectId, kind: 'file', title: tabName(state), tooltip: state.label || tabName(state), element: state.element,
+      state: state.loadError ? 'failed' : 'stopped', transient: state.transient, dirty: state.shownDirty, renamable: false, ephemeral: !state.restore,
+      restore: state.restore ? { ...state.restore, transient: state.transient } : undefined,
+      onSelect: () => mount(state), onClose: () => closeRequested(state), onPin: () => pin(state),
+    });
+  }
+  function pin(state) { if (!state?.transient) return; state.transient = false; syncTab(state); }
+  function remember(state) {
+    if (selected !== state || preview.hidden) return;
+    const content = $('file-preview-content');
+    state.scroll = { top: content.scrollTop || 0, left: content.scrollLeft || 0 };
+    const input = editorNodes?.input;
+    if (input && typeof input.selectionStart === 'number') state.caret = [input.selectionStart, input.selectionEnd];
+  }
+  function mount(state) {
+    if (fileTabs.get(state.tabId) !== state) return;
+    if (selected && selected !== state) remember(selected);
+    selected = state; nav = state.nav || null;
+    const tabbed = Boolean(state.element && tabsOn());
+    if (tabbed) { if (preview.parentNode !== state.element) state.element.append(preview); }
+    else if (preview.parentNode !== previewHome) goHome();
+    document.body.classList.toggle('file-preview-open', !tabbed);
+    preview.hidden = false;
+    $('close-file-preview').hidden = tabbed;
+    recent.splice(0, recent.length, state.tabId, ...recent.filter(id => id !== state.tabId));
+    paint(state);
+    if (!state.loaded && !state.loading) load(state);
+  }
+  function paint(state) {
+    editorNodes = null;
+    $('file-preview-name').textContent = tabName(state);
+    $('file-preview-path').textContent = state.label || '';
+    const content = $('file-preview-content');
+    if (!state.loaded) {
+      content.replaceChildren(el('p', 'file-preview-note', state.loadError ? 'Could not open this file. ' + state.loadError : 'Opening…'));
+      for (const id of ['edit-preview', 'undo-preview', 'redo-preview', 'revert-preview', 'save-preview', 'attach-preview', 'file-preview-dirty']) if ($(id)) $(id).hidden = true;
+      if ($('file-preview-banner')) $('file-preview-banner').hidden = true;
+      $('file-preview-meta').textContent = '';
+    } else {
+      if (state.conflict?.comparing) renderCompareView();
+      else if (state.editing) mountEditor();
+      else renderReadOnlySource(state.file);
+      renderBanner(); renderEditorControls();
+      if (state.scroll) { content.scrollTop = state.scroll.top; content.scrollLeft = state.scroll.left; }
+      if (state.caret && editorNodes?.input) { try { editorNodes.input.setSelectionRange(...state.caret); } catch {} }
+    }
+    paintNav(); syncTreeSelection();
+  }
+  async function load(state) {
+    state.loading = true; state.loadError = null;
+    if (selected === state) paint(state);
+    try {
+      const project = api.getState().projects.find(item => item.id === state.projectId), folder = project?.folders?.find(item => item.id === state.restore?.folderId);
+      if (!folder) throw Error('That folder is no longer in this workspace.');
+      const file = await api.api('/api/files/preview?folderId=' + encodeURIComponent(folder.id) + '&path=' + encodeURIComponent(state.restore.path), {}, state.projectId);
+      if (fileTabs.get(state.tabId) !== state) return;
+      fill(state, file, (folder.displayName || folder.name) + ' / ' + state.restore.path, false, { folder, relative: state.restore.path });
+    } catch (error) { if (fileTabs.get(state.tabId) !== state) return; state.loadError = error.message; }
+    finally { state.loading = false; }
+    syncTab(state);
+    if (selected === state) paint(state);
+  }
+  // Takes a file out of view, before its tab (and the tab's element) goes.
+  function detach(state) {
+    if (selected !== state) return;
+    selected = null; editorNodes = null; nav = null;
+    if ($('file-preview-banner')) $('file-preview-banner').hidden = true;
+    if ($('file-preview-dirty')) $('file-preview-dirty').hidden = true;
+    preview.hidden = true;
+    if (preview.parentNode !== previewHome) goHome();
+    document.body.classList.remove('file-preview-open');
+    paintNav(); syncTreeSelection();
+  }
+  function forget(state) { fileTabs.delete(state.tabId); const at = recent.indexOf(state.tabId); if (at >= 0) recent.splice(at, 1); }
+  // Closing the file in front shows the one used before it, as in VS Code.
+  function activateRecent(projectId) {
+    const next = recent.find(id => fileTabs.get(id)?.projectId === projectId && fileTabs.get(id).element);
+    if (next && tabsOn()) window.relayTabs.select(next, { focus: false });
+  }
+  function dropTab(state, { activateNext = true } = {}) {
+    const wasActive = Boolean(state.element && tabsOn() && window.relayTabs.isActive?.(state.tabId, state.projectId));
+    detach(state); forget(state);
+    if (state.element && window.relayTabs?.remove) window.relayTabs.remove(state.tabId, { projectId: state.projectId });
+    if (wasActive && activateNext) activateRecent(state.projectId);
+  }
+  // The tab's × or ⌘W: a file with unsaved changes asks first, and stays open until you answer.
+  function closeRequested(state) {
+    if (dirtyOf(state)) {
+      window.relayTabs.select(state.tabId, { focus: false });
+      state.prompt = { kind: 'close', onProceed: null };
+      if (selected === state) { renderBanner(); $('file-discard-save')?.focus(); }
+      return false;
+    }
+    const wasActive = Boolean(window.relayTabs.isActive?.(state.tabId, state.projectId));
+    detach(state); forget(state);
+    if (wasActive) setTimeout(() => { if (window.relayTabs.isActive?.('chat', state.projectId)) activateRecent(state.projectId); }, 0);
+    return true;
+  }
+  // Opens a file read from disk: in its tab, or in the one preview where there are no tabs.
+  function present(file, label, id, saved = false, target = null, { pin: keep = false, nav: steps = null } = {}) {
+    const tabId = tabIdOf(file, saved, target), keepIt = keep || pinNext === tabId;
+    pinNext = null;
+    const restore = !saved && target?.folder?.id && target?.relative && !file.inCopy && !file.branch ? { folderId: target.folder.id, path: target.relative } : null;
+    if (!tabsOn() || id !== api.getState().projectId) {
+      for (const other of [...fileTabs.values()]) if (!other.element && other.tabId !== tabId) { detach(other); forget(other); }
+      let state = fileTabs.get(tabId);
+      if (!state) { state = { tabId, projectId: id, element: null, transient: !keepIt, restore }; fileTabs.set(tabId, state); }
+      if (!dirtyOf(state)) fill(state, file, label, saved, target);
+      state.nav = steps; state.scroll = null;
+      if (window.relayTabs && !window.relayTabs.isActive?.('chat')) window.relayTabs.select?.('chat', { focus: false });
+      mount(state);
+      return state;
+    }
+    let state = fileTabs.get(tabId);
+    if (state) {
+      if (selected === state) remember(state);
+      if (!state.editing) fill(state, file, label, saved, target);
+      if (keepIt) state.transient = false;
+    } else {
+      state = fill({ tabId, projectId: id, element: el('div', 'file-tab-view'), transient: !keepIt, restore }, file, label, saved, target);
+      const replaced = [...fileTabs.values()].find(other => other.transient && other.element && other.projectId === id && !other.editing);
+      fileTabs.set(tabId, state); syncTab(state);
+      if (replaced) { window.relayTabs.move?.(tabId, replaced.tabId); dropTab(replaced, { activateNext: false }); }
+    }
+    state.nav = steps;
+    syncTab(state);
+    window.relayTabs.select(tabId, { focus: false });
+    if (selected !== state || preview.hidden) mount(state);
+    return state;
+  }
+  // Leaving the Plan: a preview opened there becomes a tab, and the file tab in front is shown again.
+  function ensureMounted() {
+    if (!tabsOn()) return;
+    const id = api.getState().projectId;
+    for (const state of fileTabs.values()) if (!state.element && state.projectId === id) { state.element = el('div', 'file-tab-view'); state.transient = false; syncTab(state); if (selected === state && !preview.hidden) window.relayTabs.select(state.tabId, { focus: false }); }
+    for (const state of fileTabs.values()) {
+      if (state.element && state.projectId === id && window.relayTabs.isVisible?.(state.tabId, id) && (selected !== state || preview.parentNode !== state.element || preview.hidden)) { mount(state); break; }
+    }
+  }
+  function restoreTabs(projectId) {
+    if (!tabsOn() || restoredProjects.has(projectId)) return;
+    const project = api.getState().projects.find(item => item.id === projectId);
+    if (!project) return;
+    restoredProjects.add(projectId);
+    for (const saved of window.relayTabs.getSaved?.(projectId, 'file') || []) {
+      const spot = saved.restore, folder = project.folders?.find(item => item.id === spot?.folderId);
+      const tabId = folder && typeof spot.path === 'string' && spot.path ? pathTabId(folder.id, spot.path) : null;
+      if (!tabId || tabId !== saved.id) { window.relayTabs.upsert({ id: saved.id, projectId, kind: 'file', title: saved.title || 'File', renamable: false }); window.relayTabs.remove(saved.id, { projectId }); continue; }
+      if (fileTabs.has(tabId)) continue;
+      const state = { tabId, projectId, element: el('div', 'file-tab-view'), transient: Boolean(spot.transient), restore: { folderId: folder.id, path: spot.path }, label: (folder.displayName || folder.name) + ' / ' + spot.path, loaded: false };
+      fileTabs.set(tabId, state); syncTab(state);
+    }
+    ensureMounted();
+  }
   const canEdit = (file, saved, target) => Boolean(
     !saved &&
     target?.folder?.id &&
@@ -107,7 +288,7 @@
     !/\.(pdf|docx)$/i.test(file?.name || '')
   );
   function paintNav() {
-    const on = !!nav && !$('file-preview').hidden;
+    const on = !!nav && fileShown();
     for (const id of ['preview-prev', 'preview-next']) $(id).hidden = !on;
     if (on) { $('preview-prev').disabled = nav.index <= 0; $('preview-next').disabled = nav.index >= nav.count - 1; $('preview-count').textContent = (nav.index + 1) + ' of ' + nav.count; }
     $('preview-count').hidden = !on;
@@ -124,17 +305,12 @@
       node.setAttribute('aria-selected', String(match));
     }
   }
+  // Closes the file in front, and its tab.
   function forceClosePreview() {
     nav = pendingNav = null;
-    paintNav();
     previewVersion++;
-    selected = null;
-    editorNodes = null;
-    if ($('file-preview-banner')) $('file-preview-banner').hidden = true;
-    if ($('file-preview-dirty')) $('file-preview-dirty').hidden = true;
-    $('file-preview').hidden = true;
-    document.body.classList.remove('file-preview-open');
-    syncTreeSelection();
+    if (selected) dropTab(selected);
+    else { preview.hidden = true; document.body.classList.remove('file-preview-open'); paintNav(); syncTreeSelection(); }
   }
   function requestClosePreview(onProceed = null) {
     if (!isDirty()) {
@@ -179,9 +355,10 @@
   function renderReadOnlySource(file) {
     const content = $('file-preview-content'); content.replaceChildren();
     editorNodes = null;
-    if (file.kind === 'image') { const img = el('img'); img.src = 'data:' + file.mime + ';base64,' + file.data; img.alt = file.name; content.append(img); zoomable(content, img); return; }
+    // The image gets a box of its own, so zooming one never leaves its listeners or styles on the next file.
+    if (file.kind === 'image') { const box = el('div', 'file-image-box'), img = el('img'); img.src = 'data:' + file.mime + ';base64,' + file.data; img.alt = file.name; box.append(img); content.append(box); zoomable(box, img); return; }
     // Syntax colors come from the shared highlighter so previews match chat code blocks.
-    const source = el('pre', 'file-source'), text = String(file.text || ''), lines = highlightText(text, file.name);
+    const source = el('pre', 'file-source' + (/\.(md|markdown|txt)$/i.test(file.name) ? ' file-source-prose' : '')), text = String(file.text || ''), lines = highlightText(text, file.name);
     lines.forEach((tokens, index) => {
       const row = el('span', 'source-line'), code = el('code');
       for (const [kind, value] of tokens) code.append(kind ? el('span', 'tok-' + kind, value) : document.createTextNode(value));
@@ -338,6 +515,7 @@
   }
   function enterEditMode() {
     if (!selected || !selected.editable || selected.editing) return;
+    pin(selected);
     selected.editing = true;
     selected.draftText = selected.savedText;
     selected.history = [{ text: selected.savedText, start: 0, end: 0 }];
@@ -536,6 +714,7 @@
     $('file-preview-meta').textContent = size(bytes) + ' · ' + (selected.file.kind === 'image'
       ? selected.file.mime.replace('image/', '').toUpperCase()
       : (read ? 'Text from the ' + (read === 'pdf' ? 'PDF' : 'Word document') : 'UTF-8') + ' · ' + plural(linesCount, 'line')) + ' · ' + modeLabel;
+    if (selected.element && selected.shownDirty !== dirty) syncTab(selected);
   }
   async function saveFile({ force = false, confirmActiveRun = false, closeAfter = false, onProceed = null } = {}) {
     if (!selected?.editing || selected.saving) return false;
@@ -558,7 +737,8 @@
         ...(force ? { force: true } : { expectedHash: snapshot.savedHash }),
         ...(confirmActiveRun ? { confirmActiveRun: true } : {}),
       }, snapshot.projectId);
-      if (selected !== snapshot || snapshot.projectId !== api.getState().projectId) return false;
+      if (fileTabs.get(snapshot.tabId) !== snapshot) return false;
+      const here = selected === snapshot;
       snapshot.saving = false;
       snapshot.file = { ...snapshot.file, ...saved };
       snapshot.savedText = typeof saved.text === 'string' ? saved.text : text;
@@ -567,18 +747,20 @@
       snapshot.prompt = null;
       snapshot.error = null;
       snapshot.statusNote = 'Saved';
-      if (!editorNodes && snapshot.editing) mountEditor();
-      renderEditorControls();
-      renderBanner();
+      if (here && !editorNodes && snapshot.editing) mountEditor();
+      syncTab(snapshot);
+      if (here) { renderEditorControls(); renderBanner(); }
       window.relayGit?.refresh?.();
       api.announce?.(`Saved ${snapshot.file.name}.`);
-      if (closeAfter && !isDirty()) {
-        forceClosePreview();
+      if (closeAfter && !dirtyOf(snapshot)) {
+        previewVersion++;
+        dropTab(snapshot);
         onProceed?.();
       }
       return true;
     } catch (error) {
-      if (selected !== snapshot || snapshot.projectId !== api.getState().projectId) return false;
+      if (fileTabs.get(snapshot.tabId) !== snapshot) return false;
+      const here = selected === snapshot;
       snapshot.saving = false;
       snapshot.statusNote = null;
       const details = error?.details || null;
@@ -586,70 +768,41 @@
         snapshot.conflict = { ...(details.current || {}), activeRun: details.activeRun || null, comparing: false, closeAfter, onProceed };
         snapshot.prompt = null;
         snapshot.error = null;
-        if (!editorNodes) mountEditor();
+        if (here && !editorNodes) mountEditor();
       } else if (error?.status === 409 && details?.code === 'ACTIVE_RUN') {
         snapshot.prompt = { kind: 'active-run', activeRun: details.activeRun || null, message: error.message, force, closeAfter, onProceed };
         snapshot.error = null;
       } else {
         snapshot.error = error?.message || 'Could not save this file.';
       }
-      renderEditorControls();
-      renderBanner();
+      if (here) { renderEditorControls(); renderBanner(); }
       return false;
     }
   }
-  function showPreview(file, label, id, saved = false, target = null) {
-    nav = null;
-    const editable = canEdit(file, saved, target);
-    const initialText = file.kind === 'text' ? String(file.text || '') : '';
-    selected = {
-      file,
-      projectId: id,
-      saved,
-      folder: target?.folder || null,
-      relative: target?.relative || file.path || null,
-      editable,
-      editing: false,
-      savedText: initialText,
-      savedHash: file.sha256 || null,
-      draftText: initialText,
-      history: [{ text: initialText, start: 0, end: 0 }],
-      historyIndex: 0,
-      lastEditAt: 0,
-      saving: false,
-      conflict: null,
-      prompt: null,
-      error: null,
-      statusNote: null,
-    };
-    $('file-preview-name').textContent = file.name;
-    $('file-preview-path').textContent = label;
-    renderReadOnlySource(file);
-    renderBanner();
-    renderEditorControls();
-    if (window.relayTabs && !window.relayTabs.isActive?.('chat')) window.relayTabs.select?.('chat', { focus: false });
-    $('file-preview').hidden = false; document.body.classList.add('file-preview-open');
-    syncTreeSelection();
-  }
+  // With tabs, another file opens beside one with unsaved changes; the single preview asks about them first.
+  const mustAsk = () => !tabsOn() && isDirty();
   async function openSaved(file, id) {
-    if (isDirty()) { requestClosePreview(() => openSaved(file, id)); return; }
+    if (mustAsk()) { requestClosePreview(() => openSaved(file, id)); return; }
     const version = ++previewVersion;
-    try { const data = await api.api('/api/attachments/preview?id=' + encodeURIComponent(file.id), {}, id); if (version === previewVersion && id === api.getState().projectId) showPreview(data, 'Saved attachment', id, true); }
+    try { const data = await api.api('/api/attachments/preview?id=' + encodeURIComponent(file.id), {}, id); if (version === previewVersion && id === api.getState().projectId) present(data, 'Saved attachment', id, true); }
     catch (error) { if (version === previewVersion) api.showNotice(error.message); }
   }
-  async function openFile(folder, entry, id, { focusPreview = false } = {}) {
-    if (isDirty()) {
+  async function openFile(folder, entry, id, { focusPreview = false, pin: keep = false } = {}) {
+    if (mustAsk()) {
       syncTreeSelection();
-      requestClosePreview(() => openFile(folder, entry, id, { focusPreview }));
+      requestClosePreview(() => openFile(folder, entry, id, { focusPreview, pin: keep }));
       return false;
     }
+    // A file being edited is already open as it should be: its tab comes to the front, unsaved edits and all.
+    const open = tabsOn() && fileTabs.get(pathTabId(folder.id, entry.path));
+    if (open?.editing) { if (keep) pin(open); window.relayTabs.select(open.tabId, { focus: false }); return true; }
     const version = ++previewVersion;
     $('files-error').hidden = true;
     try {
       const file = await api.api('/api/files/preview?folderId=' + encodeURIComponent(folder.id) + '&path=' + encodeURIComponent(entry.path), {}, id);
       if (version !== previewVersion || id !== api.getState().projectId) return;
-      showPreview(file, (folder.displayName || folder.name) + ' / ' + entry.path, id, false, { folder, relative: entry.path });
-      if (focusPreview) $('close-file-preview').focus();
+      const state = present(file, (folder.displayName || folder.name) + ' / ' + entry.path, id, false, { folder, relative: entry.path }, { pin: keep });
+      if (focusPreview && !state.element) $('close-file-preview').focus();
       return true;
     } catch (error) {
       if (version === previewVersion) {
@@ -680,6 +833,7 @@
           else {
             const file = treeRow(button('', 'tree-row tree-file', () => { for (const node of $('file-tree').querySelectorAll('.tree-file')) { node.classList.remove('selected'); node.setAttribute('aria-selected','false'); } file.classList.add('selected'); file.setAttribute('aria-selected','true'); openFile(folder,entry,id,{ focusPreview: false }); }), level + 1);
             file.dataset.folderId = folder.id; file.dataset.path = entry.path;
+            file.addEventListener('dblclick', () => { const tabId = pathTabId(folder.id, entry.path), open = fileTabs.get(tabId); if (open) pin(open); else pinNext = tabId; });
             const active = Boolean(selected && !selected.saved && selected.folder?.id === folder.id && selected.relative === entry.path);
             file.classList.toggle('selected', active); file.setAttribute('aria-selected', String(active));
             const ext = entry.name.split('.').at(-1).toLowerCase(), image = ['png','jpg','jpeg','gif','webp'].includes(ext);
@@ -746,11 +900,16 @@
     const state = api.getState(), current = state.projects.find(p => p.id === state.projectId), next = JSON.stringify([state.projectId,current?.folders,api.selectedFolderId?.(),api.sidebarLevel?.()]);
     if (filesTab && !window.relaySidebar) filesTab.disabled = !state.projectId;
     if (signature !== next) {
-      signature = next; forceClosePreview(); treeVersion++; treeSignature = '';
+      signature = next; treeVersion++; treeSignature = '';
+      // File tabs stay open as you move around; the single preview closes, as before. A folder removed from the
+      // workspace takes its tabs with it.
+      if (!tabsOn()) { if (selected && !selected.element) forceClosePreview(); }
+      else if (current) for (const state of [...fileTabs.values()]) { const folderId = state.folder?.id || state.restore?.folderId; if (state.projectId === current.id && folderId && !current.folders?.some(folder => folder.id === folderId)) dropTab(state); }
       if (explorerOpen()) refreshTree(); else $('file-tree').replaceChildren();
     }
     if (!state.projectId && explorerOpen() && !window.relaySidebar) closeExplorer();
     if (project !== state.projectId) { project = state.projectId; status(); }
+    if (state.projectId) restoreTabs(state.projectId);
     update();
   }
   $('attach-files').addEventListener('click', () => { $('attachment-input').value = ''; $('attachment-input').click(); });
@@ -775,7 +934,10 @@
     const snapshot = selected;
     if (snapshot.projectId !== api.getState().projectId) return;
     const added = await addSnapshots([snapshot.file], snapshot.projectId);
-    if (selected === snapshot && added?.length) { forceClosePreview(); $('message-input').focus(); }
+    if (selected !== snapshot || !added?.length) return;
+    // A file tab stays open; the conversation comes to the front for the message, unless it's already beside the file.
+    if (snapshot.element && preview.parentNode === snapshot.element) { renderEditorControls(); if (window.relayTabs.isActive?.(snapshot.tabId)) window.relayTabs.select('chat'); else $('message-input').focus(); }
+    else { forceClosePreview(); $('message-input').focus(); }
   });
   $('refresh-files').addEventListener('click',refreshTree);
   // Files lives in the left sidebar switch, so browsing stays open while previewing multiple files.
@@ -788,11 +950,14 @@
     $('sidebar-tab-workspaces')?.addEventListener('click', () => closeExplorer());
   }
   window.addEventListener('keydown', event => {
-    if (event.isComposing || document.querySelector('dialog[open]') || $('file-preview').hidden) return;
+    if (event.isComposing || document.querySelector('dialog[open]') || !fileShown()) return;
     if (event.key === 'Escape') {
+      // A tab's Escape belongs to the file only while you're in it, and never closes the tab, as in VS Code.
+      const tabbed = preview.parentNode !== previewHome;
+      if (tabbed && !preview.contains(event.target) && event.target !== document.body) return;
       if (selected?.prompt?.kind === 'close') { selected.prompt = null; renderBanner(); editorNodes?.input?.focus(); return; }
       if (selected?.conflict?.comparing) { selected.conflict.comparing = false; mountEditor(); renderBanner(); renderEditorControls(); editorNodes?.input?.focus(); return; }
-      requestClosePreview();
+      if (!tabbed) requestClosePreview();
       return;
     }
     if (!selected?.editing || event.altKey) return;
@@ -819,15 +984,16 @@
     }
   });
   window.addEventListener('keydown', event => {
-    if (!nav || $('file-preview').hidden || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open]')) return;
+    if (!nav || !fileShown() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog[open]')) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     const target = event.target; if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     event.preventDefault(); stepImage(event.key === 'ArrowLeft' ? -1 : 1);
   });
-  window.addEventListener('beforeunload', event => { if (isDirty()) { event.preventDefault(); event.returnValue = ''; } });
+  window.addEventListener('beforeunload', event => { if ([...fileTabs.values()].some(dirtyOf)) { event.preventDefault(); event.returnValue = ''; } });
   $('preview-prev').addEventListener('click', () => stepImage(-1));
   $('preview-next').addEventListener('click', () => stepImage(1));
   window.addEventListener('relay-state',sync);
+  window.addEventListener('relay-flow', () => { const id = api.getState().projectId; if (id) restoreTabs(id); ensureMounted(); });
   function focusLine(line, endLine = line, id = api.getState().projectId) {
     if (id !== api.getState().projectId || !Number.isSafeInteger(line) || line < 1) return;
     const rows = $('file-preview-content').querySelectorAll('.source-line'), finish = Number.isSafeInteger(endLine) && endLine >= line ? endLine : line;
@@ -839,6 +1005,7 @@
     close: closeExplorer,
     toggle: toggleExplorer,
     isOpen: explorerOpen,
+    shown: fileShown,
     async openAt(folderId, relative, line, endLine = line) {
       const state = api.getState(), id = state.projectId, folder = state.projects.find(project => project.id === id)?.folders.find(folder => folder.id === folderId);
       if (!folder) return api.showNotice('That folder is no longer in this workspace.');
@@ -846,12 +1013,11 @@
       focusLine(line, endLine, id);
     },
     showPreviewAt(folder, relative, file, line, endLine = line) {
-      if (isDirty()) { requestClosePreview(() => window.relayFiles.showPreviewAt(folder, relative, file, line, endLine)); return; }
-      const id = api.getState().projectId;
-      previewVersion++;
-      showPreview(file, (folder.displayName || folder.name) + (file.inCopy ? ' (copy)' : file.branch ? ` (${file.branch})` : '') + ' / ' + relative, id, false, { folder, relative });
-      nav = pendingNav; pendingNav = null; paintNav();
-      $('close-file-preview').focus();
+      if (mustAsk()) { requestClosePreview(() => window.relayFiles.showPreviewAt(folder, relative, file, line, endLine)); return; }
+      const id = api.getState().projectId, steps = pendingNav;
+      previewVersion++; pendingNav = null;
+      const state = present(file, (folder.displayName || folder.name) + (file.inCopy ? ' (copy)' : file.branch ? ` (${file.branch})` : '') + ' / ' + relative, id, false, { folder, relative }, { nav: steps });
+      if (!state.element || !tabsOn()) $('close-file-preview').focus();
       focusLine(line, endLine, id);
     },
     setImageNav(next) { pendingNav = next; },
@@ -870,7 +1036,8 @@
     },
     take(id, ids) { held.set(id, new Set(ids)); const taken = files(id).filter(file => ids.includes(file.id)); if (id === api.getState().projectId) { status(); update(); } return taken; },
     giveBack(id) { if (!held.delete(id)) return; if (id === api.getState().projectId) { status(attachedLine(id), true); update(); } },
-    accepted(id, ids) { held.delete(id); drafts.set(id, files(id).filter(file => !ids.includes(file.id))); save(id); pruneThumbnails(); if (id === api.getState().projectId) { status(); forceClosePreview(); update(); } },
+    // Sending closes the single preview that covers the conversation; a file tab stays open.
+    accepted(id, ids) { held.delete(id); drafts.set(id, files(id).filter(file => !ids.includes(file.id))); save(id); pruneThumbnails(); if (id === api.getState().projectId) { status(); if (selected && preview.parentNode === previewHome && !preview.hidden) forceClosePreview(); update(); } },
     renderMessageAttachments(row, attachments = []) { if (!attachments.length) return; const host = el('div','message-attachments'), id = api.getState().projectId; for (const file of attachments) { const chip = button((file.kind === 'image' ? '▧ ' : '≡ ') + attachmentLabel(file) + (file.withheld ? ' · left out' : ''),'saved-attachment',() => openSaved(file,id)); if (file.plan) chip.title = 'What went with this message from the Plan. Select to read it.'; if (file.withheld) { chip.classList.add('withheld'); chip.title = `Not sent to the agent: ${file.withheld}.`; } host.append(chip); } row.append(host); },
   };
   sync();

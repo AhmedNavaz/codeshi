@@ -29,6 +29,20 @@
     $('github-context-reference').focus();
     $('github-context-reference').select();
   }
+  // Puts what was read at the end of the message box, for the person to read and edit before sending.
+  function insert(result) {
+    const input = $('message-input');
+    input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${result.text}` : result.text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    const what = `${result.kind === 'pull' ? 'Pull request' : 'Issue'} #${result.number}`;
+    const removed = [result.removed?.secrets ? `${result.removed.secrets} possible secret${result.removed.secrets === 1 ? '' : 's'}` : '', result.removed?.paths ? `${result.removed.paths} local path${result.removed.paths === 1 ? '' : 's'}` : ''].filter(Boolean);
+    // The text appearing in the message box says it was added. A notice is shown only when the text was altered on the way in.
+    const altered = `${removed.length ? `Removed ${removed.join(' and ')} from ${what}.` : ''}${result.truncated ? `${removed.length ? ' It' : what} was shortened to fit.` : ''}`;
+    if (altered) api.showNotice?.(altered);
+    api.announce?.(`${what} is in the message box.${altered ? ` ${altered}` : ''}`);
+  }
   async function add(reference) {
     if (busy) return;
     const token = ++generation, projectId = scope;
@@ -36,18 +50,8 @@
     try {
       const result = await api.post('/api/git/github-context', { reference, folderId: $('github-context-folder').value || '' }, projectId);
       if (token !== generation || projectId !== api.getState().projectId) return;
-      const input = $('message-input');
-      input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${result.text}` : result.text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
       busy = false; dialog.close();
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-      const what = `${result.kind === 'pull' ? 'Pull request' : 'Issue'} #${result.number}`;
-      const removed = [result.removed?.secrets ? `${result.removed.secrets} possible secret${result.removed.secrets === 1 ? '' : 's'}` : '', result.removed?.paths ? `${result.removed.paths} local path${result.removed.paths === 1 ? '' : 's'}` : ''].filter(Boolean);
-      // The text appearing in the message box says it was added. A notice is shown only when the text was altered on the way in.
-      const altered = `${removed.length ? `Removed ${removed.join(' and ')} from ${what}.` : ''}${result.truncated ? `${removed.length ? ' It' : what} was shortened to fit.` : ''}`;
-      if (altered) api.showNotice?.(altered);
-      api.announce?.(`${what} is in the message box.${altered ? ` ${altered}` : ''}`);
+      insert(result);
     } catch (failure) {
       if (token !== generation) return;
       busy = false; error(failure.message || 'GitHub could not be read.');
@@ -64,6 +68,17 @@
   $('github-context-branch').addEventListener('click', () => add(''));
   for (const id of ['github-context-close', 'github-context-cancel']) $(id).addEventListener('click', () => { generation++; busy = false; dialog.close(); });
   dialog.addEventListener('close', () => { if (busy) { generation++; busy = false; } });
+  // The Git panel's Issues list adds an issue the same way, without the dialog. Rejects with GitHub's reason.
+  window.relayGitHubContext = {
+    async add(reference, folderId = '') {
+      const projectId = api.getState().projectId;
+      if (!projectId) throw new Error('Select a workspace first.');
+      const result = await api.post('/api/git/github-context', { reference, folderId }, projectId);
+      if (projectId !== api.getState().projectId) return false;
+      insert(result);
+      return true;
+    },
+  };
   window.addEventListener('relay-state', render);
   render();
 })();

@@ -18,7 +18,7 @@
   const scoped = (path, taskId) => taskId ? `${path}?task=${encodeURIComponent(taskId)}` : path;
   let current = null, generation = 0, busy = false;
 
-  // Shared two-choice Undo menu (#196) anchored to a message's Undo button or a Timeline row's Undo button.
+  // Shared two-choice Undo menu (#196) anchored to a message's Undo button or a History row's Undo button, with a way into History.
   const undoMenu = $('message-undo-menu'), undoChangesBtn = $('message-undo-changes'), undoRemoveBtn = $('message-undo-remove');
   let activeMenuAnchor = null, menuState = null, menuProjectId = null, menuTaskId = null, suppressMenuClick = null;
   const undoMenuOpen = () => Boolean(undoMenu && typeof undoMenu.matches === 'function' && undoMenu.matches(':popover-open'));
@@ -63,6 +63,10 @@
       undoRemoveBtn.disabled = info.beforeAvailable === false;
       undoRemoveBtn.title = undoRemoveBtn.disabled ? (info.beforeReason || 'Checkpoint before this message is unavailable.') : '';
     }
+    const history = $('message-undo-history');
+    if (history) history.hidden = anchor.dataset?.inHistory === 'true';
+    const separator = undoMenu.querySelector?.('.message-undo-separator');
+    if (history && separator) separator.hidden = history.hidden;
     anchor.setAttribute('aria-expanded', 'true');
     if (!undoMenuOpen()) undoMenu.showPopover();
     positionMenu(anchor);
@@ -103,15 +107,19 @@
     return button;
   }
 
-  // The Undo / Redo action placed beside Copy on a user message whose run changed files (#196).
+  // The Undo / Redo pill on the top edge of a prompt whose run changed files (#196): always in view, half over the bubble,
+  // so going back starts where the work was asked for. Its menu also leads to the full History.
   // beforeReason: why the files can't go back to before this message, such as a task's copy that took in newer files since.
   function button({ runId, beforeRunId = null, undone = null, files = 0, beforeReason = null, disabled = false } = {}) {
     if (!runId || !files) return null;
-    const action = node('button', undone ? 'Redo' : 'Undo', `message-action message-undo${undone ? ' message-redo' : ''}`);
+    const action = node('button', undefined, `message-undo${undone ? ' message-redo' : ''}`);
+    action.append(node('span', undone ? 'Redo' : 'Undo', 'message-undo-label'));
+    if (!undone) action.append(node('span', plural(files, 'file'), 'message-undo-count'));
     action.type = 'button';
     action.dataset.runId = runId;
     action.disabled = Boolean(disabled);
-    action.title = action.disabled ? 'Available when the current run finishes' : undone ? 'Redo this run’s changes, or remove this message from chat' : 'Undo this message’s changes';
+    action.setAttribute('aria-label', undone ? `Redo: this message’s changes to ${plural(files, 'file')} were undone` : `Undo this message’s changes to ${plural(files, 'file')}`);
+    action.title = action.disabled ? 'Available when the current run finishes' : undone ? 'Redo this run’s changes, or remove this message from chat' : 'Undo this message’s changes, or undo and remove it from chat';
     return bindMenuButton(action, { runId, beforeRunId: beforeRunId || runId, undone, canUndo: true, beforeAvailable: !beforeReason, beforeReason: beforeReason || '' });
   }
 
@@ -243,7 +251,7 @@
     else if (dialog.open && current?.preview && !busy) render(current.preview);
   });
 
-  // A commit in Timeline (#20): its files and lines, read only. Nothing in Git changes, and restoring stays with checkpoints.
+  // A commit in History (#20): its files and lines, read only. Nothing in Git changes, and restoring stays with checkpoints.
   const commitDialog = $('commit-dialog'), STATUS = { added: 'Added', modified: 'Modified', deleted: 'Deleted', renamed: 'Renamed', copied: 'Copied', type: 'Type changed' };
   let commitRequest = 0, commitUrl = null;
   const external = url => window.relayDesktop ? window.relayDesktop.openExternal(url) : window.open(url, '_blank', 'noopener,noreferrer');
@@ -289,11 +297,11 @@
   $('close-commit')?.addEventListener('click', closeCommit);
   $('done-commit')?.addEventListener('click', closeCommit);
   $('commit-github')?.addEventListener('click', () => { if (commitUrl) Promise.resolve(external(commitUrl)).catch(error => api.showNotice(error.message)); });
-  // A task's Timeline has no commits, so opening one closes a commit left open from the workspace chat.
+  // A task's History has no commits, so opening one closes a commit left open from the workspace chat.
   window.addEventListener('relay-state', () => { if (commitDialog?.open && taskOf()) closeCommit(); });
 
   function checkpointButton(entry, point) {
-    const label = entry.kind === 'restore' && point.target.phase === 'before' ? 'Before restore · recover' : point.target.phase === 'before' ? 'Before' : 'After';
+    const label = entry.kind === 'restore' && point.target.phase === 'before' ? 'Review before restore' : point.target.phase === 'before' ? 'Review files before' : 'Review files after';
     const act = node('button', label, 'secondary-button');
     act.type = 'button';
     act.disabled = !point.available || api.isRunning();
@@ -328,7 +336,7 @@
     return row;
   }
 
-  // Group flat /api/checkpoints entries into one Timeline row per message, with checkpoints, restores and commits
+  // Group flat /api/checkpoints entries into one History row per message, with checkpoints, restores and commits
   // nested inside each message row's details (#196).
   function groupTimeline(entries) {
     const groups = [], byKey = new Map(), byRunId = new Map();
@@ -391,7 +399,7 @@
     if (prompt) {
       const promptButton = node('button', prompt, 'checkpoint-prompt timeline-prompt');
       promptButton.type = 'button'; promptButton.title = 'Jump to this message in chat';
-      promptButton.addEventListener('click', () => api.jumpToRun?.(first.runId || first.id));
+      promptButton.addEventListener('click', () => { closeHistory(); api.jumpToRun?.(first.runId || first.id); });
       head.append(promptButton);
     } else {
       head.append(node('strong', providers.join(' → '), 'timeline-fallback-title'));
@@ -410,6 +418,7 @@
     if (undoable) {
       const undoBtn = node('button', undone ? 'Redo' : 'Undo', 'secondary-button timeline-undo');
       undoBtn.type = 'button';
+      undoBtn.dataset.inHistory = 'true';
       undoBtn.disabled = api.isRunning();
       undoBtn.title = undoBtn.disabled ? 'Available when the current run finishes.' : undone ? 'Redo this run’s changes, or remove this message from chat' : 'Undo changes, or undo and remove from chat';
       bindMenuButton(undoBtn, {
@@ -435,9 +444,10 @@
         group.rewinds.length ? plural(group.rewinds.length, 'restore') : '',
         hasPending ? 'Recovery available' : ''
       ].filter(Boolean);
-      details.append(node('summary', summaryParts.join(' · '), 'timeline-details-summary'));
+      details.append(node('summary', `Saved points & activity · ${summaryParts.join(' · ')}`, 'timeline-details-summary'));
       const body = node('div', undefined, 'timeline-details-body');
       if (checkpointCount) {
+        body.append(node('p', 'Saved points let you review files from before or after the work. You choose what to restore in the next step.', 'timeline-checkpoint-help'));
         for (const run of ordered) {
           if (!run.checkpoints?.length) continue;
           const block = node('div', undefined, 'timeline-subrow');
@@ -469,16 +479,19 @@
     return item;
   }
 
-  const panel = $('timeline-panel'), host = $('timeline-content');
-  let shown = null, historyRequest = 0, lastProject = null;
+  // History (#20, #196): every saved point, restore and commit, in a dialog opened from the Undo menu or ⌘K.
+  // It replaced the Timeline side panel: going back starts from the Undo on each message, and this holds the rest,
+  // such as a restore's recovery point or a commit made outside a run.
+  const historyDialog = $('history-dialog'), host = $('history-content');
+  let shown = null, historyRequest = 0, lastProject = null, historyFocus = null;
   const scope = () => { const state = api.getState(); return JSON.stringify([state.projectId, state.taskId, state.conversation?.id, state.conversation?.checkpointRevision, state.conversation?.status]); };
-  const remember = value => { try { localStorage.setItem('throughline:side-panel', value); } catch { /* A convenience. */ } };
-  function renderTimeline(entries) {
+  const historyOpen = () => Boolean(historyDialog?.open);
+  function renderHistory(entries) {
     host.replaceChildren();
     const { groups, standaloneRewinds, earlierCommits } = groupTimeline(entries);
     const multiple = (api.getState().projects?.find(project => project.id === api.getState().projectId)?.folders?.length || 1) > 1;
     if (!groups.length && !standaloneRewinds.length) {
-      host.append(node('p', taskOf() ? 'No checkpoints yet. This task’s files are saved before and after each of its runs.' : 'No checkpoints yet. Files are saved before and after each agent run.', 'panel-empty'));
+      host.append(node('p', taskOf() ? 'No saved points yet. This task’s agent work will appear here as it runs.' : 'No saved points yet. Agent work and available file checkpoints will appear here.', 'panel-empty'));
       if (earlierCommits.length) {
         const details = node('details', undefined, 'timeline-details timeline-commits-only');
         details.open = true;
@@ -506,37 +519,37 @@
       host.append(details);
     }
   }
-  async function loadTimeline(force = false) {
-    if (!panel || panel.hidden) return;
+  async function loadHistory(force = false) {
+    if (!host || !historyOpen()) return;
     const state = api.getState(), key = scope();
     if (!force && key === shown) return;
     shown = key; const request = ++historyRequest;
-    if (!state.projectId) { host.replaceChildren(node('p', 'Select a workspace to view its checkpoints.', 'panel-empty')); return; }
-    // A task with nothing to undo, such as one whose copy was merged, says why in the panel.
-    host.replaceChildren(node('p', 'Loading checkpoints…', 'panel-empty'));
-    try { const result = await api.api(scoped('/api/checkpoints', state.taskId), {}, state.projectId); if (request === historyRequest && key === scope()) renderTimeline(result.entries || []); }
+    $('history-title').textContent = taskOf() ? 'Task history' : 'Workspace history';
+    if (!state.projectId) { host.replaceChildren(node('p', 'Select a workspace to view its history.', 'panel-empty')); return; }
+    // A task with nothing to undo, such as one whose copy was merged, says why here.
+    host.replaceChildren(node('p', 'Loading history…', 'panel-empty'));
+    try { const result = await api.api(scoped('/api/checkpoints', state.taskId), {}, state.projectId); if (request === historyRequest && key === scope()) renderHistory(result.entries || []); }
     catch (error) { if (request === historyRequest && key === scope()) { shown = null; host.replaceChildren(node('p', error.message, 'panel-empty')); } }
   }
-  function setTimeline(open, keep = true) {
-    if (!panel) return;
-    panel.hidden = !open;
-    if (keep) remember(open ? 'timeline' : 'none');
-    if (open) { window.relayAgents?.close(); window.relayGit?.close(); window.relayBrief?.close(); window.relayReviews?.closePanel?.(); loadTimeline(true); }
-    window.dispatchEvent(new CustomEvent('relay-side-panel'));
+  function openHistory() {
+    if (!historyDialog) return;
+    closeMenu();
+    historyFocus = document.activeElement;
+    if (!historyDialog.open) historyDialog.showModal();
+    loadHistory(true);
   }
-  $('refresh-timeline')?.addEventListener('click', () => loadTimeline(true));
-  // Flow and the Plan have no side panel and show an open one as a sheet, so a workspace opened in either reopens nothing.
+  function closeHistory() { historyRequest++; shown = null; if (historyDialog?.open) historyDialog.close(); }
+  historyDialog?.addEventListener('close', () => { historyRequest++; shown = null; if (historyFocus?.isConnected) historyFocus.focus?.(); historyFocus = null; });
+  $('close-history')?.addEventListener('click', closeHistory);
+  $('refresh-history')?.addEventListener('click', () => loadHistory(true));
+  $('message-undo-history')?.addEventListener('click', openHistory);
+  // A different workspace closes the history; a new checkpoint or a task switch refreshes it in place.
   window.addEventListener('relay-state', () => {
     const projectId = api.getState().projectId;
-    if (projectId !== lastProject) {
-      lastProject = projectId;
-      let preferred; try { preferred = localStorage.getItem('throughline:side-panel'); } catch { /* Default closed. */ }
-      if (!projectId) setTimeline(false, false);
-      else if (panel?.hidden && preferred === 'timeline' && window.relayFlow?.view?.() !== 'plan' && window.matchMedia?.('(min-width: 1101px)').matches) setTimeline(true, false);
-    }
-    loadTimeline();
+    if (projectId !== lastProject) { lastProject = projectId; if (!projectId) closeHistory(); }
+    loadHistory();
   });
-  window.relayTimeline = { open: () => setTimeline(true), close: () => { if (panel && !panel.hidden) setTimeline(false, false); } };
+  window.relayHistory = { open: openHistory, close: closeHistory };
 
   window.relayRewind = { open, openMenu, button };
 })();
