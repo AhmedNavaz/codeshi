@@ -1869,7 +1869,7 @@ test('a card whose report says the Plan should change updates it by itself, and 
   assert.ok(env.c.messages.some(message => /“Research sessions” found that the Plan should change/.test(message.text)));
   // The queued card is told it may change, and waits rather than starting from a Plan that's about to.
   assert.match(await until(() => requests(env).find(text => /has finished, and its findings are below/.test(text || '')), 'the update’s request'), /haven’t started: they are queued to run[\s\S]*Build the session store/);
-  await until(() => /Plan updates from what “Research sessions” found/.test(env.task(tasks[build.id]).reason || ''), 'the next card to wait for the update');
+  await until(() => /(?:update the Plan|Plan updates) from what “Research sessions” found/.test(env.task(tasks[build.id]).reason || ''), 'the next card to wait for the update');
   assert.equal(env.task(tasks[build.id]).status, 'waiting');
   const held = () => env.board.list(env.c).find(item => item.id === research.id).taskState;
   assert.deepEqual([held().holds, /Plan updates/.test(held().planUpdate)], [true, true]);
@@ -1951,7 +1951,7 @@ test('continuing anyway lets the cards after a card go while its Plan update is 
   env.script(after, null, 'Wrote the guide.');
   scriptMatch(env, 'has finished, and its findings are below', { behavior: 'hold', text: JSON.stringify({ summary: 'One new card.', steps: [{ title: 'Write the install page', instructions: 'Cover macOS and Windows.', tier: 'light' }] }) });
   const { tasks } = env.board.run(env.c, { ids: [after.id, research.id] });
-  await until(() => /Plan updates from what “Audit the docs” found/.test(env.task(tasks[after.id]).reason || ''), 'the next card to wait for the update');
+  await until(() => /(?:update the Plan|Plan updates) from what “Audit the docs” found/.test(env.task(tasks[after.id]).reason || ''), 'the next card to wait for the update');
   env.board.proceed(env.c, research.id);
   await until(() => env.card(after.id).column === 'review', 'the next card to run once you continue');
   assert.equal(env.card(research.id).autoUpdate.released, true);
