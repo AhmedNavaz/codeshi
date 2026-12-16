@@ -251,6 +251,16 @@ test('the retry prompt names the command and keeps only the end of the output', 
   assert.match(text, /```\nFAIL src\/cart.test.js\n```/);
 });
 
+test('in Ultra, a retry step past what the plan can sustain is offered with its cost instead of started', { skip: scriptCLIs }, async t => {
+  const env = setup(t, [{ status: 'failed', exitCode: 1, output: 'Failing assertion' }]), broker = env.open(), c = broker.get(broker.create().id);
+  const held = 'Max effort on Opus 5.5 would use about 36% of Claude’s 5-hour limit';
+  broker.setRouting(c, { mode: 'ultra', check: true });
+  broker.start(c, { text: 'Add promo codes', ...routed('ultra', { escalation: { ...step, held } }) });
+  await until(() => c.retryOffer);
+  assert.equal(c.retryOffer.blocked, held);
+  assert.equal(c.runs.length, 1, 'Ultra asks before a retry the plan can’t sustain.');
+});
+
 test('unavailable or stale quota makes a failed routed check ask before retrying automatically', { skip: scriptCLIs }, async t => {
   const env = setup(t, [{ status: 'failed', exitCode: 1, output: 'Failing assertion' }]), broker = env.open(), c = broker.get(broker.create().id);
   broker.checks.usage = async () => ({ available: false });

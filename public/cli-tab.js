@@ -51,10 +51,11 @@
     const font = (typeof getComputedStyle === 'function' && getComputedStyle(document.documentElement).getPropertyValue('--mono').trim()) || 'Menlo, monospace';
     // Links, and the file paths an agent's reply names, open from the same menu as in the terminal (#161).
     let links = null;
-    const term = new Terminal({ cursorBlink: true, fontFamily: font, fontSize: 13, lineHeight: 1.2, scrollback: 10000, allowProposedApi: false, macOptionIsMeta: false, theme: theme(), linkHandler: { activate: (event, uri) => links?.handler(event, uri), allowNonHttpProtocols: false } });
+    const term = new Terminal({ cursorBlink: true, fontFamily: font, fontSize: 13, lineHeight: 1.2, scrollback: 10000, allowProposedApi: false, macOptionIsMeta: false, theme: theme(), linkHandler: { activate: (event, uri) => links?.handler(event, uri), hover: (event, uri) => links?.hover(event, uri), leave: () => links?.leave(), allowNonHttpProtocols: false } });
     const fit = new FitAddon();
     links = window.relayTerminalLinks?.attach({ term, session: () => entry.session?.id, projectId: () => id, say: text => say(text, id), hover: text => { host.title = text; }, files: true }) || null;
-    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri))); term.open(host);
+    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri), { hover: (event, uri) => links?.hover(event, uri), leave: () => links?.leave() })); term.open(host);
+    host.addEventListener('contextmenu', event => { if (links?.contextMenu(event)) event.preventDefault(); });
     Object.assign(entry, { term, fit, host, stream: null, queue: '', sending: false, resizeTimer: null });
     // Option+Enter and Shift+Enter start a new line in the message, as in a terminal that reports them.
     term.attachCustomKeyEventHandler?.(event => {

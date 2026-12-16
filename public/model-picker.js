@@ -158,7 +158,7 @@
   const AUTO_MODES = [
     { mode: 'smart', hint: t('Matches the model and effort to each message') },
     { mode: 'saver', hint: t('Lighter models at low effort, to save allowance') },
-    { mode: 'ultra', hint: t('Strongest models and deepest effort first') },
+    { mode: 'ultra', hint: t('Strongest models and effort your plans can sustain') },
   ];
   function autoRows() {
     if (purpose) return [];

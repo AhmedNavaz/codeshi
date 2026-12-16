@@ -57,6 +57,54 @@
 .sidebar-switch .icon { width: 14px; height: 14px; flex: none; }
 .sidebar-switch button:hover { background: var(--hover); color: var(--text); }
 .sidebar-switch button[aria-selected="true"] { background: var(--hover); color: var(--text-strong); }
+
+/* Shared project & folder bar at the top of Files, Run and Git. */
+.sidebar-project-bar { display: flex; align-items: center; gap: 0; flex: none; margin: 7px 8px 0; padding: 2px; border: 1px solid var(--input-border); border-radius: 6px; background: var(--surface-input); min-width: 0; }
+.sidebar-project-bar:focus-within { border-color: var(--border-strong); }
+.sidebar-project-trigger, .sidebar-folder-trigger { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; padding: 0 7px; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background-color .12s, color .12s; }
+.sidebar-project-trigger { flex: 1 1 auto; }
+.sidebar-folder-trigger { flex: 0 1 auto; max-width: 55%; color: var(--muted); }
+.sidebar-project-trigger:hover:enabled, .sidebar-folder-trigger:hover:enabled,
+.sidebar-project-trigger[aria-expanded="true"], .sidebar-folder-trigger[aria-expanded="true"] { background: var(--hover); color: var(--text-strong); }
+.sidebar-project-trigger:focus-visible, .sidebar-folder-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.sidebar-project-trigger:disabled, .sidebar-folder-trigger:disabled { opacity: .6; cursor: default; }
+.sidebar-project-icon { flex: none; width: 14px; height: 14px; background: currentColor; color: var(--muted); -webkit-mask: var(--icon-folder) center / 14px no-repeat; mask: var(--icon-folder) center / 14px no-repeat; }
+.sidebar-project-name { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-strong); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-folder-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-project-sep { flex: none; padding: 0 1px; color: var(--faint); font-size: 12px; line-height: 1; user-select: none; }
+.sidebar-project-chevron { flex: none; width: 11px; height: 11px; margin-left: auto; background: currentColor; color: var(--faint); transition: transform .12s; -webkit-mask: var(--icon-chevron-down) center / contain no-repeat; mask: var(--icon-chevron-down) center / contain no-repeat; }
+[aria-expanded="true"] > .sidebar-project-chevron { transform: rotate(180deg); color: var(--text); }
+.sidebar-project-status { flex: none; }
+.sidebar-project-status.waiting { min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--warning); color: var(--bg); font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
+.sidebar-project-status.running { width: 6px; height: 6px; border-radius: 50%; background: var(--link); animation: pulse 1.4s ease-in-out infinite; }
+
+/* Quick project switcher and folder picker popovers. */
+.sidebar-project-popover, .sidebar-folder-popover { position: fixed; inset: auto; margin: 0; padding: 0; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--overlay-bg); color: var(--text); box-shadow: 0 16px 40px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.16); overflow: hidden; }
+.sidebar-project-popover:popover-open, .sidebar-folder-popover:popover-open { display: flex; flex-direction: column; }
+.sidebar-project-search-wrap { flex: none; padding: 6px; border-bottom: 1px solid var(--border); }
+.sidebar-project-filter { display: block; width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--input-border); border-radius: 6px; background: var(--surface-input); color: var(--text); font: inherit; font-size: 12.5px; }
+.sidebar-project-filter:focus { outline: none; border-color: var(--focus); }
+.sidebar-project-list, .sidebar-folder-list { display: grid; gap: 1px; max-height: min(380px, 65vh); padding: 4px; overflow-y: auto; }
+.sidebar-switcher-option { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 29px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.sidebar-switcher-option.folder { padding-left: 24px; font-size: 12px; color: var(--muted); }
+.sidebar-switcher-option:hover:enabled, .sidebar-switcher-option.highlighted, .sidebar-switcher-option:focus-visible { background: var(--hover); color: var(--text-strong); outline: none; }
+.sidebar-switcher-option[aria-selected="true"] { background: var(--list-active); color: var(--text-strong); }
+.sidebar-switcher-option.unavailable { opacity: .65; }
+.sidebar-switcher-icon { flex: none; width: 14px; height: 14px; background: currentColor; color: var(--faint); -webkit-mask: var(--icon-folder) center / 14px no-repeat; mask: var(--icon-folder) center / 14px no-repeat; }
+.sidebar-switcher-option[aria-selected="true"] .sidebar-switcher-icon { color: var(--accent); }
+.sidebar-switcher-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-switcher-option.workspace .sidebar-switcher-name { font-weight: 500; }
+.sidebar-switcher-option[aria-selected="true"] .sidebar-switcher-name { font-weight: 600; }
+.sidebar-switcher-meta { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.sidebar-switcher-running { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
+.sidebar-switcher-running::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--link); animation: pulse 1.4s ease-in-out infinite; }
+.sidebar-switcher-note { color: var(--faint); font-size: 11px; }
+.sidebar-switcher-branch { max-width: 96px; overflow: hidden; color: var(--faint); font: 11px/1.3 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-switcher-check { flex: none; width: 13px; height: 13px; background: currentColor; color: var(--accent); opacity: 0; -webkit-mask: var(--icon-check) center / contain no-repeat; mask: var(--icon-check) center / contain no-repeat; }
+.sidebar-switcher-option[aria-selected="true"] .sidebar-switcher-check { opacity: 1; }
+.sidebar-switcher-empty { margin: 0; padding: 14px 10px; color: var(--faint); font-size: 12px; text-align: center; }
+.run-folder-empty { display: grid; justify-items: start; gap: 6px; padding: 10px 8px; }
+.run-folder-empty .command-note { margin: 0; }
 .sidebar-workspaces { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .sidebar-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .sidebar-run { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
@@ -84,6 +132,7 @@
 button.git-repo-switch { cursor: pointer; transition: border-color .12s, color .12s; }
 button.git-repo-switch:hover, .git-repo-switch[aria-expanded="true"] { border-color: var(--border-strong); color: var(--text); }
 .git-repo-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.git-repo-switch.static { height: 24px; padding: 0 4px; border-color: transparent; background: transparent; }
 .git-repo-name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-strong); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .git-panel .git-branch { position: relative; display: block; flex: 0 1 auto; min-width: 0; padding-left: 17px; overflow: hidden; color: var(--muted); font: 11.5px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .git-panel .git-branch::before { position: absolute; left: 0; top: 50%; width: 13px; height: 13px; transform: translateY(-50%); }
@@ -176,10 +225,11 @@ button.git-repo-switch:hover, .git-repo-switch[aria-expanded="true"] { border-co
 
 /* Activity bar: on a wide window the sidebar's tools sit in a vertical icon rail down its left edge, as in VS Code. */
 @media (min-width: 761px) {
-  .sidebar { display: grid; grid-template-columns: 40px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { display: grid; grid-template-columns: 40px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
   .sidebar > .sidebar-titlebar { grid-column: 1 / -1; grid-row: 1; }
-  .sidebar > .sidebar-switch { grid-column: 1; grid-row: 2; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-bottom: 0; border-right: 1px solid var(--border); }
-  .sidebar > :not(.sidebar-titlebar, .sidebar-switch) { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; }
+  .sidebar > .sidebar-switch { grid-column: 1; grid-row: 2 / -1; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-bottom: 0; border-right: 1px solid var(--border); }
+  .sidebar > .sidebar-project-bar { grid-column: 2; grid-row: 2; }
+  .sidebar > :not(.sidebar-titlebar, .sidebar-switch, .sidebar-project-bar) { grid-column: 2; grid-row: 3; min-width: 0; min-height: 0; }
   .sidebar-switch button { position: relative; flex: none; width: 40px; height: 40px; padding: 0; border-radius: 0; background: none; }
   .sidebar-switch button > span:not(.count-badge) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .sidebar-switch .icon { width: 22px; height: 22px; stroke-width: 1.5; }

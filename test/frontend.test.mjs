@@ -302,6 +302,7 @@ async function browser({existing=true,available=true,providers={},authenticated=
   if(commandsUI)vm.runInContext(fs.readFileSync(new URL('../public/project-commands.js',import.meta.url),'utf8'),context,{filename:'public/project-commands.js'});
   if(filesUI)vm.runInContext(fs.readFileSync(new URL('../public/files.js',import.meta.url),'utf8'),context,{filename:'public/files.js'});
   if(searchUI)vm.runInContext(fs.readFileSync(new URL('../public/conversation-search.js',import.meta.url),'utf8'),context,{filename:'public/conversation-search.js'});
+  if(searchUI)vm.runInContext(fs.readFileSync(new URL('../public/file-search.js',import.meta.url),'utf8'),context,{filename:'public/file-search.js'});
   if(reviewsUI)vm.runInContext(fs.readFileSync(new URL('../public/agent-review.js',import.meta.url),'utf8'),context,{filename:'public/agent-review.js'});
   if(automaticReviewUI)vm.runInContext(fs.readFileSync(new URL('../public/automatic-review.js',import.meta.url),'utf8'),context,{filename:'public/automatic-review.js'});
   if(githubUI)vm.runInContext(fs.readFileSync(new URL('../public/github-context.js',import.meta.url),'utf8'),context,{filename:'public/github-context.js'});
@@ -1512,6 +1513,27 @@ test('Find in Conversation, Find Next and Find Previous do what ⌘F, Enter and 
   for(const command of ['find','find-next','find-previous'])ui.menu(command);
   const find=new UIEvent('keydown',{key:'f',ctrlKey:true});ui.document.dispatchEvent(find);
   assert.equal(find.defaultPrevented,false,'Over a dialog ⌘F goes on to the menu, whose item waits too.');assert.equal(ui.$('conversation-search').hidden,true);
+});
+
+test('Find in a file: ⌘F searches the file in front, leaves the conversation alone, and gives the keys back when no file is shown',async()=>{
+  const ui=await browser({desktop:true,desktopControls:true,searchUI:true,filesUI:true}),count=()=>ui.$('file-search-count').textContent,names=()=>[...ui.highlights.get('file-search')||[]].length;
+  const source='const alpha = 1;\nconst beta = alpha + 2;\nreturn Alpha;\n';
+  ui.window.relayFiles.showPreviewAt({id:'frontend',name:'frontend'},'src/app.js',{name:'app.js',kind:'text',mime:'text/plain',bytes:source.length,text:source},1);await flush();
+  assert.equal(ui.$('file-preview').hidden,false);
+  const find=new UIEvent('keydown',{key:'f',ctrlKey:true});ui.document.dispatchEvent(find);
+  assert.equal(find.defaultPrevented,true);assert.equal(ui.$('file-search').hidden,false);assert.equal(ui.$('conversation-search').hidden,true,'The conversation’s search stays closed behind the file.');
+  assert.equal(ui.document.activeElement,ui.$('file-search-input'));
+  ui.$('file-search-input').value='alpha';ui.fire('file-search-input','input');await flush();
+  assert.equal(count(),'1 of 3','The search ignores case and the line numbers.');assert.equal(names(),3);
+  ui.menu('find-next');assert.equal(count(),'2 of 3');ui.menu('find-previous');ui.menu('find-previous');assert.equal(count(),'3 of 3');
+  ui.$('file-search-input').dispatchEvent(new UIEvent('keydown',{key:'Enter'}));assert.equal(count(),'1 of 3');
+  ui.$('file-search-input').value='1';ui.fire('file-search-input','input');await flush();assert.equal(count(),'1 of 1','Line numbers are not searched, only the file’s text.');
+  ui.$('file-search-input').value='zzz';ui.fire('file-search-input','input');await flush();assert.equal(count(),'No results');assert.equal(ui.$('file-search-next').disabled,true);
+  const escape=new UIEvent('keydown',{key:'Escape'});ui.$('file-search-input').dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented,true);assert.equal(ui.$('file-search').hidden,true);assert.equal(ui.highlights.has('file-search'),false);
+  ui.$('file-search-input').value='alpha';ui.menu('find-next');assert.equal(ui.$('file-search').hidden,false,'Find Next opens the search again.');
+  ui.$('close-file-preview').click();await flush();
+  ui.menu('find');assert.equal(ui.$('conversation-search').hidden,false,'With no file in front the conversation has the keys again.');
 });
 
 test('the menu bar follows the page: the workspace, a run, the agent, Continue, Files, Git activity and the first nine workspaces',async()=>{
@@ -11144,4 +11166,159 @@ test('Plan Review and merge, Merge, and Accept show immediate progress feedback 
   acceptGate.resolve(); await flush();
   assert.equal(ui.$('board-drawer').getAttribute('aria-busy'), null);
   assert.equal(ui.$('board-drawer-title').textContent.startsWith('Done'), true);
+});
+
+test('shared sidebar project bar switches workspace and folder across Files, Run and Git, replaces Git repo dropdown, and opens with ⌘P', async () => {
+  const ui = await browser({ moreProjects: true, tabsUI: true, filesUI: true, commandsUI: true, insights: true });
+  // Mark project-two as running with a pending approval so badges show in the quick switcher.
+  ui.projects[1].runningConversationId = 'conv-two';
+  ui.projects[1].pendingApprovals = 2;
+  await ui.window.relayUI.refreshProjects();
+  const gitByProject = {
+    'project-one': [
+      { folderId: 'frontend', name: 'Frontend', available: true, branch: 'main', totalChanges: 1, changes: [{ path: 'app.js', code: ' M', staged: false }], stagedPaths: [], commits: [], committer: { name: 'Pat', email: 'pat@example.com' } },
+      { folderId: 'backend', name: 'Backend', available: true, branch: 'api-v2', totalChanges: 0, changes: [], stagedPaths: [], commits: [], committer: { name: 'Pat', email: 'pat@example.com' } },
+    ],
+    'project-two': [
+      { folderId: 'api', name: 'API', available: true, branch: 'api', totalChanges: 0, changes: [], stagedPaths: [], commits: [], committer: { name: 'Pat', email: 'pat@example.com' } },
+    ],
+  };
+  ui.setIntercept((request, next) => request.path === '/api/git' && request.method === 'GET' ? response({ checkedAt: new Date().toISOString(), repositories: gitByProject[request.projectId] || [] }) : next());
+  await ui.window.relayUI.post('/api/commands/save', { name: 'site', command: 'npm run dev', folderId: 'frontend', directory: '' }, 'project-one');
+  await ui.window.relayUI.post('/api/commands/save', { name: 'api', command: 'npm run api', folderId: 'backend', directory: '' }, 'project-one');
+
+  // Hidden on Workspaces, visible on Files with All folders selected for a multi-folder workspace.
+  assert.equal(ui.$('sidebar-project-bar').hidden, true);
+  ui.$('sidebar-tab-files').click(); await flush();
+  assert.equal(ui.$('sidebar-project-bar').hidden, false);
+  assert.equal(ui.$('sidebar-project-name').textContent, 'Example workspace');
+  assert.equal(ui.$('sidebar-folder-trigger').hidden, false);
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'All folders');
+  assert.equal(ui.$('files-location').textContent, '', 'Files does not repeat the workspace name under the project bar.');
+  assert.deepEqual(ui.document.querySelectorAll('.tree-root').map(node => node.textContent), ['Frontend', 'Backend']);
+
+  // Picking Backend in the folder popover narrows Files and Run, and stays in sync with Workspaces.
+  ui.$('sidebar-folder-trigger').click(); await flush();
+  assert.equal(ui.$('sidebar-folder-popover').matches(':popover-open'), true);
+  assert.deepEqual(ui.$('sidebar-folder-list').querySelectorAll('[role="option"]').map(node => node.querySelector('.sidebar-switcher-name').textContent), ['All folders', 'Frontend', 'Backend']);
+  ui.$('sidebar-folder-list').querySelectorAll('[role="option"]')[2].click(); await flush();
+  assert.equal(ui.$('sidebar-folder-popover').matches(':popover-open'), false);
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'Backend');
+  assert.equal(ui.window.relayUI.sidebarLevel(), 'folder');
+  assert.equal(ui.window.relayUI.selectedFolderId(), 'backend');
+  assert.deepEqual(ui.document.querySelectorAll('.tree-root').map(node => node.textContent), ['Backend']);
+
+  // Run reflects the selected Backend folder.
+  ui.$('sidebar-tab-run').click(); await flush(); await flush();
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'Backend');
+  assert.deepEqual(ui.$('command-list').querySelectorAll('.command-name').map(node => node.textContent), ['api']);
+
+  // Switching back to All folders shows both folders in Run again.
+  ui.$('sidebar-folder-trigger').click(); await flush();
+  ui.$('sidebar-folder-list').querySelectorAll('[role="option"]')[0].click(); await flush();
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'All folders');
+  assert.deepEqual(ui.$('command-list').querySelectorAll('.command-name').map(node => node.textContent), ['site', 'api']);
+
+  // Git shows the active repository without a duplicate repo dropdown, and switches via the project bar folder menu.
+  ui.$('sidebar-tab-git').click(); await flush(); await flush();
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'Backend');
+  const gitRow = ui.document.querySelector('.git-repo-switch');
+  assert.equal(gitRow.tagName, 'DIV', 'Git no longer renders a second folder dropdown button when the project bar is active.');
+  assert.equal(ui.$('git-repo-menu').hidden, true);
+  assert.match(gitRow.textContent, /api-v2/);
+  ui.$('sidebar-folder-trigger').click(); await flush();
+  const gitOptions = ui.$('sidebar-folder-list').querySelectorAll('[role="option"]');
+  assert.deepEqual(gitOptions.map(node => node.querySelector('.sidebar-switcher-name').textContent), ['Frontend', 'Backend']);
+  assert.match(gitOptions[0].textContent, /main/, 'Folder picker includes live Git branch info.');
+  gitOptions[0].click(); await flush();
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'Frontend');
+  assert.match(ui.$('git-content').textContent, /app\.js/);
+
+  // ⌘P opens the quick switcher with workspaces, indented folders and approval badges; filtering + Enter switches workspace while staying on Git.
+  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'p', ctrlKey: true })); await flush();
+  assert.equal(ui.$('sidebar-project-popover').matches(':popover-open'), true);
+  const allRows = ui.$('sidebar-project-list').querySelectorAll('[role="option"]');
+  assert.deepEqual(allRows.map(node => [node.dataset.kind, node.querySelector('.sidebar-switcher-name').textContent]), [['workspace', 'Example workspace'], ['folder', 'Frontend'], ['folder', 'Backend'], ['workspace', 'Other workspace']]);
+  assert.equal(allRows[3].querySelector('.workspace-approval-badge')?.textContent, '2', 'Pending approval badge appears in the quick switcher.');
+  ui.$('sidebar-project-filter').value = 'oth';
+  ui.fire('sidebar-project-filter', 'input');
+  assert.deepEqual(ui.$('sidebar-project-list').querySelectorAll('[role="option"]').map(node => node.querySelector('.sidebar-switcher-name').textContent), ['Other workspace']);
+  ui.$('sidebar-project-filter').dispatchEvent(new UIEvent('keydown', { key: 'Enter' })); await flush(); await flush();
+  assert.equal(ui.$('sidebar-project-popover').matches(':popover-open'), false);
+  assert.equal(ui.state().projectId, 'project-two', 'Workspace and conversation switched together (Option 1).');
+  assert.equal(ui.window.relaySidebar.active(), 'git', 'Stayed on the Git panel after switching workspaces.');
+  assert.equal(ui.$('sidebar-project-name').textContent, 'Other workspace');
+  assert.equal(ui.$('sidebar-folder-trigger').hidden, true, 'Single-folder workspace hides the folder part of the bar.');
+
+  // From Other workspace on Git, jumping directly to Backend inside Example workspace switches both in one step.
+  ui.$('sidebar-project-trigger').click(); await flush();
+  ui.$('sidebar-project-filter').value = 'back';
+  ui.fire('sidebar-project-filter', 'input');
+  const backRows = ui.$('sidebar-project-list').querySelectorAll('[role="option"]');
+  assert.deepEqual(backRows.map(node => [node.dataset.kind, node.querySelector('.sidebar-switcher-name').textContent]), [['workspace', 'Example workspace'], ['folder', 'Backend']]);
+  ui.$('sidebar-project-filter').dispatchEvent(new UIEvent('keydown', { key: 'ArrowDown' }));
+  ui.$('sidebar-project-filter').dispatchEvent(new UIEvent('keydown', { key: 'Enter' })); await flush(); await flush();
+  assert.equal(ui.state().projectId, 'project-one');
+  assert.equal(ui.window.relayUI.sidebarLevel(), 'folder');
+  assert.equal(ui.window.relayUI.selectedFolderId(), 'backend');
+  assert.equal(ui.window.relaySidebar.active(), 'git');
+  assert.equal(ui.$('sidebar-folder-name').textContent, 'Backend');
+});
+
+test('right-clicking a link or file path in a terminal, or a file in the Files panel, opens the link or file menu', async () => {
+  const files = { 'src/app.js': { folderId: 'frontend', folderName: 'Frontend', relative: 'src/app.js', absolute: '/workspace/example/frontend/src/app.js' } };
+  const intercept = request => {
+    if (request.path === '/api/files' && request.method === 'GET') {
+      return response({ entries: [{ name: 'src', path: 'src', type: 'directory' }], nextOffset: null });
+    }
+    if (request.path === '/api/files/preview') {
+      return response({ name: 'app.js', kind: 'text', mime: 'text/plain', bytes: 5, text: 'hello' });
+    }
+    return null;
+  };
+  const { ui, term, print, later, menu, items } = await realShell({ desktop: true, filesUI: true, files, intercept });
+  ui.window.relayDesktop.revealFile = async () => true;
+  await print('Local: http://localhost:5173/ and src/app.js:3\r\n');
+  const found = await later('Local:');
+  const local = found.find(item => item.text === 'http://localhost:5173/');
+  const file = found.find(item => item.text === 'src/app.js:3');
+
+  // Right-clicking a terminal URL opens the link menu instead of the terminal selection menu.
+  local.hover(new UIEvent('mousemove'), local.text);
+  term.host.dispatchEvent(new UIEvent('contextmenu', { clientX: 120, clientY: 200 }));
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.equal(ui.$('terminal-link-target').textContent, 'http://localhost:5173/');
+  assert.notEqual(ui.document.querySelector('.terminal-context')?.hidden, false);
+  local.leave(new UIEvent('mouseleave'), local.text);
+  ui.document.dispatchEvent(new UIEvent('mousedown', { target: ui.$('message-input') }));
+
+  // Right-clicking a terminal file path opens the file menu with its path and actions.
+  file.hover(new UIEvent('mousemove'), file.text);
+  term.host.dispatchEvent(new UIEvent('contextmenu', { clientX: 140, clientY: 220 }));
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.equal(ui.$('terminal-link-target').textContent, '/workspace/example/frontend/src/app.js:3');
+  assert.deepEqual(items(), [['codeshi', 'Open in CodeshiCtrl+click'], ['reveal', 'Show in FolderCtrl+Shift+click'], ['copy-path', 'Copy path']]);
+  file.leave(new UIEvent('mouseleave'), file.text);
+  ui.document.dispatchEvent(new UIEvent('mousedown', { target: ui.$('message-input') }));
+
+  // Right-clicking a file in the Files tree opens the same file menu.
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/files' && request.method === 'GET') {
+      return response({ entries: [{ name: 'app.js', path: 'app.js', type: 'file', size: 5 }], nextOffset: null });
+    }
+    if (request.path === '/api/files/preview') {
+      return response({ name: 'app.js', kind: 'text', mime: 'text/plain', bytes: 5, text: 'hello' });
+    }
+    return next();
+  });
+  ui.$('sidebar-tab-files').click(); await flush();
+  const treeFile = ui.document.querySelector('.tree-file');
+  assert.ok(treeFile);
+  treeFile.dispatchEvent(new UIEvent('contextmenu', { clientX: 80, clientY: 160 }));
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.equal(ui.$('terminal-link-target').textContent, '/workspace/example/frontend/app.js');
+  assert.deepEqual(items(), [['codeshi', 'Open in Codeshi'], ['reveal', 'Show in Folder'], ['copy-path', 'Copy path']]);
 });

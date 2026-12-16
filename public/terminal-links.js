@@ -77,8 +77,9 @@
   }
   // ⌘-click does the first item and ⇧⌘-click the second, as their shortcuts say; a plain click shows the menu unless
   // Settings says to do the first. A shortcut with no item here shows the menu, so it never does nothing.
-  function act(event, details, ctx) {
-    const [first, second] = details.actions, chosen = primary(event) ? (event.shiftKey ? second : first) : clickMode() === 'open' && !event.shiftKey ? first : null;
+  function act(event, details, ctx, menuOnly = false) {
+    if (ctx.plain) for (const action of details.actions) delete action.keys;
+    const [first, second] = details.actions, chosen = menuOnly ? null : primary(event) ? (event.shiftKey ? second : first) : clickMode() === 'open' && !event.shiftKey ? first : null;
     if (chosen) { close(); chosen.run(); return; }
     show(event, details, ctx);
   }
@@ -102,31 +103,31 @@
 
   // A link xterm found: an address it printed, or one a program marked up (OSC 8). A file:// link a program marked up is
   // a file path like any other.
-  function link(event, uri, ctx) {
-    if (event.button !== 0 || ctx.term.hasSelection?.()) return;
+  function link(event, uri, ctx, menuOnly = false) {
+    if (!menuOnly && (event.button !== 0 || ctx.term.hasSelection?.())) return;
     let url = null; try { url = new URL(uri); } catch { /* Not an address. */ }
-    if (url?.protocol === 'file:' && ctx.files) { markedFile(event, url, ctx); return; }
+    if (url?.protocol === 'file:' && ctx.files) { markedFile(event, url, ctx, menuOnly); return; }
     if (!url || !opens(url)) { ctx.say(REFUSED); return; }
     const actions = [{ id: 'browser', label: window.relayDesktop ? 'Open in your browser' : 'Open in a new tab', keys: keys[0], icon: 'globe', refocus: true, run: () => openExternal(url, ctx) }];
     if (previewable(url)) actions.push({ id: 'preview', label: 'Open in Codeshi’s preview', keys: keys[1], icon: 'window', run: () => window.relayPreview.open(url.href) });
-    act(event, { label: 'Link', title: url.href, copy: { label: 'Copy address', run: () => copy(url.href, 'Address', ctx) }, actions }, ctx);
+    act(event, { label: 'Link', title: url.href, copy: { label: 'Copy address', run: () => copy(url.href, 'Address', ctx) }, actions }, ctx, menuOnly);
   }
-  async function markedFile(event, url, ctx) {
+  async function markedFile(event, url, ctx, menuOnly = false) {
     let path = ''; try { path = decodeURIComponent(url.pathname); } catch { /* Not a path. */ }
     if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
     // ls --hyperlink and others name the computer, as file://its-name/path.
     const hash = /^#L?(\d+)(?::(\d+)|C(\d+))?$/i.exec(url.hash || ''), [found] = path ? await check([path], ctx) : [null];
     if (!found) { ctx.say('That file isn’t in this workspace’s folders, so it stays closed.'); return; }
-    file(event, { ...found, line: hash ? Number(hash[1]) : null, column: hash ? Number(hash[2] || hash[3]) || null : null }, ctx);
+    file(event, { ...found, line: hash ? Number(hash[1]) : null, column: hash ? Number(hash[2] || hash[3]) || null : null }, ctx, menuOnly);
   }
   // A file of the workspace: { folderId, relative, absolute, line, column }.
-  function file(event, found, ctx) {
-    if (event.button !== 0 || ctx.term.hasSelection?.()) return;
+  function file(event, found, ctx, menuOnly = false) {
+    if (!menuOnly && (event.button !== 0 || ctx.term.hasSelection?.())) return;
     const where = `${found.absolute}${found.line ? `:${found.line}${found.column ? `:${found.column}` : ''}` : ''}`;
-    const actions = [{ id: 'codeshi', label: 'Open in Codeshi', keys: keys[0], icon: 'file', run: () => api.openFolderFile?.(found.folderId, found.relative, found.line) }];
+    const actions = [{ id: 'codeshi', label: 'Open in Codeshi', keys: keys[0], icon: 'file', run: () => (ctx.open || (() => api.openFolderFile?.(found.folderId, found.relative, found.line)))() }];
     if (window.relayDesktop?.revealFile) actions.push({ id: 'reveal', label: mac ? 'Show in Finder' : windows ? 'Show in File Explorer' : 'Show in Folder', keys: keys[1], icon: 'folder', refocus: true, run: () => reveal(found, ctx) });
     actions.push({ id: 'copy-path', label: 'Copy path', icon: 'copy', refocus: true, run: () => copy(found.absolute, 'Path', ctx) });
-    act(event, { label: 'File', title: where, actions }, ctx);
+    act(event, { label: 'File', title: where, actions }, ctx, menuOnly);
   }
   async function reveal(found, ctx) {
     try { await window.relayDesktop.revealFile({ projectId: ctx.projectId(), folderId: found.folderId, relative: found.relative }); ctx.say(''); }
@@ -215,7 +216,7 @@
               range: { start: { x: first.x + 1, y: first.y + 1 }, end: { x: last.x + last.width, y: last.y + 1 } }, text: item.text,
               decorations: { pointerCursor: true, underline: true },
               activate: event => file(event, details, ctx),
-              hover: () => ctx.hover?.(hit.absolute), leave: () => ctx.hover?.(''),
+              hover: () => { ctx.pointed?.({ file: details }); ctx.hover?.(hit.absolute); }, leave: () => { ctx.pointed?.(null); ctx.hover?.(''); },
             });
           });
           callback(links.length ? links : undefined);
@@ -228,9 +229,25 @@
   // panel, hover: text => its tooltip, files: whether printed paths are links }. Returns xterm's linkHandler and the
   // handler for the web links addon.
   function attach(ctx) {
+    // The link the pointer is over, so a right-click shows the same menu as a click.
+    let pointed = null;
+    ctx.pointed = value => { pointed = value; };
     const handler = (event, uri) => link(event, uri, ctx);
+    const contextMenu = event => {
+      if (!pointed) return false;
+      if (pointed.uri) link(event, pointed.uri, ctx, true); else file(event, pointed.file, ctx, true);
+      return true;
+    };
     if (ctx.files && typeof ctx.term.registerLinkProvider === 'function') ctx.term.registerLinkProvider(fileLinks(ctx));
-    return { handler, close: () => { if (open?.ctx === ctx) close(); } };
+    return {
+      handler, contextMenu,
+      // For the web links addon's options and the OSC 8 handler: remember the address under the pointer.
+      hover: (event, uri) => { pointed = { uri }; }, leave: () => { pointed = null; },
+      close: () => { if (open?.ctx === ctx) close(); },
+    };
   }
-  window.relayTerminalLinks = { attach, clickMode, setClickMode, keys, candidates, refused: REFUSED };
+  // A file of the Files panel: the same menu on a right-click. found is { folderId, relative, absolute }; ctx has
+  // projectId(), say(text) and open().
+  function fileMenu(event, found, ctx) { file(event, found, { term: {}, plain: true, ...ctx }, true); }
+  window.relayTerminalLinks = { attach, fileMenu, clickMode, setClickMode, keys, candidates, refused: REFUSED };
 })();

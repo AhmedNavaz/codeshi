@@ -1,0 +1,57 @@
+/* The Devices tab (devices.js): the simulators and emulators on the left, the chosen one's screen, Run app and its
+   buttons on the right. */
+.devices-view { display: flex; height: 100%; min-height: 0; background: var(--panel-bg, var(--bg)); }
+.devices-view[hidden] { display: none; }
+.devices-side { display: flex; flex-direction: column; flex: none; width: 240px; min-height: 0; border-right: 1px solid var(--border); }
+.devices-side-head { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 6px 0 12px; color: var(--muted); font-size: var(--font-ui-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.devices-list { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 8px; }
+.devices-group { margin: 10px 6px 4px; color: var(--faint); font-size: var(--font-ui-xs); font-weight: 600; }
+.devices-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius); background: none; color: var(--text); text-align: left; }
+.devices-row:hover { background: var(--hover); }
+.devices-row[aria-selected="true"] { background: var(--hover); box-shadow: inset 2px 0 0 var(--accent); }
+.devices-row:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px; }
+.devices-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--faint); }
+.devices-row[data-state="booted"] .devices-dot { border-color: var(--success); background: var(--success); }
+.devices-row[data-state="booting"] .devices-dot, .devices-row[data-state="stopping"] .devices-dot { border-color: var(--accent); animation: devices-pulse 1.2s ease-in-out infinite; }
+@keyframes devices-pulse { 50% { background: var(--accent); } }
+@media (prefers-reduced-motion: reduce) { .devices-row .devices-dot { animation: none; } }
+.devices-row-text { display: flex; flex-direction: column; min-width: 0; }
+.devices-row-name { overflow: hidden; font-size: var(--font-ui-md); text-overflow: ellipsis; white-space: nowrap; }
+.devices-row-meta { color: var(--muted); font-size: var(--font-ui-xs); }
+.devices-none, .devices-tool-note { margin: 8px; color: var(--muted); font-size: var(--font-ui-sm); line-height: 1.45; }
+.devices-tools { flex: none; border-top: 1px solid var(--border); }
+.devices-tools:empty { display: none; }
+.devices-tool-note { user-select: text; }
+
+.devices-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.devices-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.devices-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.devices-name { overflow: hidden; color: var(--text-strong, var(--text)); font-size: var(--font-ui-lg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.devices-meta { color: var(--muted); font-size: var(--font-ui-sm); white-space: nowrap; }
+.devices-actions { display: flex; gap: 6px; }
+.devices-run { display: flex; align-items: center; gap: 6px; padding: 8px 12px 0; }
+.devices-run[hidden] { display: none; }
+.devices-folder { flex: none; width: auto; max-width: 160px; }
+.devices-folder[hidden] { display: none; }
+.devices-command { flex: 1; min-width: 0; font-family: var(--mono, monospace); }
+.devices-reset[hidden] { display: none; }
+.devices-note { margin: 4px 12px 0; color: var(--muted); font-size: var(--font-ui-xs); }
+.devices-note[hidden], .devices-message[hidden] { display: none; }
+.devices-message { margin: 8px 12px 0; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); font-size: var(--font-ui-sm); }
+.devices-message[data-kind="error"], .devices-message[data-kind="screen"] { border-color: var(--danger-border); background: var(--danger-bg); }
+.devices-stage { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; padding: 12px; overflow: hidden; }
+/* The whole screen, as large as fits, whatever the device's shape. */
+.devices-screen { position: absolute; inset: 12px; display: block; width: auto; height: auto; max-width: calc(100% - 24px); max-height: calc(100% - 24px); margin: auto; border-radius: 18px; box-shadow: 0 0 0 1px var(--border-strong), 0 8px 28px rgb(0 0 0 / .25); user-select: none; -webkit-user-drag: none; }
+.devices-screen[hidden] { display: none; }
+.devices-screen-taps { cursor: pointer; touch-action: none; }
+.devices-screen:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 3px; }
+.devices-empty { max-width: 340px; color: var(--muted); font-size: var(--font-ui-md); text-align: center; }
+.devices-empty[hidden] { display: none; }
+.devices-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.devices-controls[hidden] { display: none; }
+.devices-controls .secondary-button[aria-pressed="true"] { background: var(--hover); border-color: var(--accent); }
+.devices-type, .devices-link { flex: 1 1 160px; width: auto; min-width: 120px; }
+.devices-capture { margin-left: auto; }
+@container main-panel (max-width: 640px) { .devices-side { width: 180px; } }
+/* The tab's icon: a phone. */
+.work-tab[data-kind="devices"] .main-tab-state::before { mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2.5' width='10' height='19' rx='2.5'/%3E%3Cpath d='M11 18.5h2'/%3E%3C/svg%3E"); -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2.5' width='10' height='19' rx='2.5'/%3E%3Cpath d='M11 18.5h2'/%3E%3C/svg%3E"); }

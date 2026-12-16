@@ -978,3 +978,43 @@ test('Smart weekly pacing pools all connected subscriptions and accounts, adapts
   assert.equal(report.smart.choices[1].pacing.posture, 'conserve');
   assert.equal(report.smart.choices[1].effort, 'low');
 });
+
+test('Ultra runs each account at the strongest model and effort its plan can sustain', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const agent = (provider, plan, { used = 10, resetsIn = 4 * 3600000, ...extra } = {}) => ({ provider, eligible: true, billingSource: 'subscription', models: catalogs[provider], ...extra, usage: { available: true, ...(plan ? { plan } : {}), checkedAt: new Date(now).toISOString(), windows: [{ label: '5-hour', usedPercent: used, resetsAt: new Date(now + resetsIn).toISOString() }] } });
+  const deep = { text: 'Redesign the lock manager', assessment: { tier: 'deep', effort: 'high', reason: 'a complex redesign' }, mode: 'ultra', now };
+  const light = { text: 'Fix the typo', assessment: { tier: 'light', effort: 'low', reason: 'a small edit' }, mode: 'ultra', now };
+  const pick = (options, candidates) => { const choice = route({ ...options, candidates }); return [choice.provider, choice.model, choice.effort]; };
+
+  // Claude Pro: Fable at max would take most of a 5-hour limit in one run, so Opus at high, and the reason says so.
+  const pro = route({ ...deep, candidates: [agent('claude', 'Pro')] });
+  assert.deepEqual([pro.model, pro.effort], ['opus', 'high']);
+  assert.match(pro.reason, /Fable 5\.2 would use about 29% of Claude’s 5-hour limit \(estimated for the Pro plan\), so Opus 5\.5/);
+  assert.match(pro.reason, /Max effort on Opus 5\.5 would use about 36% of Claude’s 5-hour limit \(estimated for the Pro plan\), so high effort/);
+  assert.match(pro.escalation.held, /^Max effort on Opus 5\.5 would use about 36% of Claude’s 5-hour limit$/, 'A retry past the ceiling is offered, not taken.');
+  // Larger plans, and accounts with no estimate, keep full strength.
+  assert.deepEqual(pick(deep, [agent('claude', 'Max 5x')]), ['claude', 'claude-fable-5-2', 'max']);
+  assert.deepEqual(pick(deep, [agent('claude', 'Max 20x')]), ['claude', 'claude-fable-5-2', 'max']);
+  assert.deepEqual(pick(deep, [agent('claude', null)]), ['claude', 'claude-fable-5-2', 'max'], 'Unknown plan with nothing measured keeps the full ladder.');
+  assert.doesNotMatch(route({ ...deep, candidates: [agent('claude', 'Max 20x')] }).reason, /5-hour limit/);
+  // Codex Plus keeps Astra but not its top level; ChatGPT Pro keeps both.
+  assert.deepEqual(pick(deep, [agent('codex', 'plus')]), ['codex', 'gpt-6-astra', 'xhigh']);
+  assert.deepEqual(pick(deep, [agent('codex', 'pro')]), ['codex', 'gpt-6-astra', 'ultra']);
+  // Smaller work: Opus at high fits a fresh Pro window, medium once most of it is used, never below medium.
+  assert.deepEqual(pick(light, [agent('claude', 'Pro')]), ['claude', 'opus', 'high']);
+  assert.deepEqual(pick(light, [agent('claude', 'Pro', { used: 70 })]), ['claude', 'opus', 'medium']);
+  // On the free plan even Opus at medium is too much for small work, so Sonnet; deep work keeps a deep model at high.
+  const free = route({ ...light, candidates: [agent('claude', 'Free')] });
+  assert.deepEqual([free.model, free.effort], ['sonnet', 'high']);
+  assert.match(free.reason, /Opus 5\.5 at medium effort would use about 30% of Claude’s 5-hour limit \(estimated for the Free plan\), so Sonnet 5\.5/);
+  assert.deepEqual(pick(deep, [agent('claude', 'Free')]), ['claude', 'opus', 'high'], 'Never below what Smart would use for deep work.');
+  // Measured costs on this account decide, whatever the plan is called.
+  assert.deepEqual(pick(deep, [agent('claude', 'Pro', { usualSpend: { byModel: { 'claude-fable-5-2|high': 6, 'opus|high': 4 } } })]), ['claude', 'claude-fable-5-2', 'max']);
+  // When the 5-hour limit resets soon, what's left would expire unused, so nothing is held back.
+  assert.deepEqual(pick(deep, [agent('claude', 'Pro', { used: 60, resetsIn: 20 * 60000 })]), ['claude', 'claude-fable-5-2', 'max']);
+  // With room alike, the agent that can run at full strength is preferred; with far more room, the other still wins.
+  assert.deepEqual(pick(deep, [agent('claude', 'Pro'), agent('codex', 'plus')]), ['codex', 'gpt-6-astra', 'xhigh']);
+  assert.deepEqual(pick(deep, [agent('claude', 'Pro'), agent('codex', 'plus', { used: 70 })]), ['claude', 'opus', 'high']);
+  // Smart is unchanged on the same account.
+  assert.deepEqual(pick({ ...deep, mode: 'smart' }, [agent('claude', 'Pro')]), ['claude', 'opus', 'high']);
+});

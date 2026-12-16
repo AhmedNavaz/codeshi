@@ -55,6 +55,10 @@ select, #setup-content select, #workbench select, .git-toolbar select, .import-d
 .file-preview-banner-text { flex: 1 1 240px; min-width: 0; }
 .file-preview-banner-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .file-preview-banner-actions :is(.primary-button, .secondary-button) { height: 26px; min-height: 26px; padding: 0 10px; font-size: 11px; }
+.file-search { display: flex; align-items: center; gap: 2px; flex: none; padding: 6px 16px 6px 20px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+.file-search[hidden] { display: none; }
+::highlight(file-search) { background-color: var(--search-match); }
+::highlight(file-search-current) { background-color: var(--search-match-current); color: var(--search-match-current-text); }
 .file-preview-content { overflow: auto; flex: 1; min-height: 0; position: relative; }
 .file-preview-content:has(img) { overflow: hidden; display: grid; place-items: center; padding: 24px; background: var(--code-bg); }
 .file-preview-content img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; border-radius: 4px; }

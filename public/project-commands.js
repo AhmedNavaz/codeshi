@@ -6,7 +6,7 @@
   if (!api || !panel) return;
   const states = new Map(), selected = new Map(), found = new Map(), requests = new Map(), outputs = new Map(), restored = new Set();
   const active = session => ['starting', 'running', 'stopping'].includes(session?.status);
-  let projectId = '', pending = false, generation = 0, form = null, tick = 0;
+  let projectId = '', folderFilter = null, pending = false, generation = 0, form = null, tick = 0;
   const project = (scope = projectId) => api.getState().projects.find(item => item.id === scope);
   const state = (scope = projectId) => states.get(scope) || { commands: [], sessions: {} };
   const current = () => state().commands.find(command => command.id === selected.get(projectId)) || state().commands[0] || null;
@@ -16,6 +16,7 @@
   const folderName = (folderId, scope = projectId) => { const folder = project(scope)?.folders.find(item => item.id === folderId); return folder ? folder.displayName || folder.name : ''; };
   const place = (command, scope = projectId) => [folderName(command.folderId, scope), command.directory].filter(Boolean).join('/');
   const several = (scope = projectId) => (project(scope)?.folders || []).length > 1;
+  const activeFolderFilter = () => (several() && api.sidebarLevel?.() === 'folder') ? (api.selectedFolderId?.() || null) : null;
   // Where a command runs, in full: its folder's path and the subdirectory inside it.
   const fullPath = (command, scope = projectId) => { const folder = project(scope)?.folders.find(item => item.id === command.folderId); return folder ? [folder.path, command.directory].filter(Boolean).join('/') : ''; };
   const outputKey = (scope, id) => JSON.stringify([scope, id]);
@@ -92,12 +93,23 @@
     return heading;
   }
   function renderList() {
-    const list = $('command-list'), chosen = current(), commands = state().commands, folders = project()?.folders || [];
+    const list = $('command-list'), chosen = current(), commands = state().commands, folders = project()?.folders || [], scoped = activeFolderFilter();
+    const visible = scoped ? commands.filter(command => command.folderId === scoped) : commands;
     list.hidden = !commands.length;
     const addRow = $('command-list-add');
     if (addRow) {
       addRow.disabled = pending || commands.length >= 12;
       addRow.title = commands.length >= 12 ? 'A workspace keeps up to 12 commands' : 'Add a script or dev server you run often';
+    }
+    if (scoped) {
+      if (visible.length) { list.replaceChildren(...visible.map(command => commandRow(command, chosen))); return; }
+      const empty = node('div', 'run-folder-empty');
+      empty.append(node('p', 'command-note', `No commands saved for ${folderName(scoped) || 'this folder'}.`));
+      const showAll = node('button', 'text-link', 'Show all folders'); showAll.type = 'button';
+      showAll.addEventListener('click', () => api.selectScope?.(projectId, null));
+      empty.append(showAll);
+      list.replaceChildren(empty);
+      return;
     }
     if (!several()) { list.replaceChildren(...commands.map(command => commandRow(command, chosen))); return; }
     const groups = [...folders.map(folder => ({ folder, commands: commands.filter(command => command.folderId === folder.id) })), { folder: null, commands: commands.filter(command => !folders.some(folder => folder.id === command.folderId)) }];
@@ -295,7 +307,9 @@
   const unused = suggestions => suggestions.filter(suggestion => !state().commands.some(command => command.command === suggestion.command));
 
   function renderEmpty() {
-    const folders = project()?.folders || [], scope = projectId, version = generation, host = $('command-quick');
+    const allFolders = project()?.folders || [], scoped = activeFolderFilter();
+    const folders = scoped ? allFolders.filter(folder => folder.id === scoped) : allFolders;
+    const scope = projectId, version = generation, host = $('command-quick');
     const fresh = () => scope === projectId && version === generation;
     host.classList.toggle('grouped', folders.length > 1);
     if (folders.length < 2) {
@@ -475,10 +489,13 @@
   window.addEventListener('relay-panel', () => { if (!panel.hidden) { refresh(); render(); } });
   window.addEventListener('relay-sidebar', () => { if (!panel.hidden) { refresh(); render(); } });
   window.addEventListener('relay-state', () => {
-    const chosen = api.getState().projectId;
-    if (chosen === projectId) return;
-    projectId = chosen; generation++; form = null; error('');
-    render(); refresh();
+    const chosen = api.getState().projectId, nextFolder = activeFolderFilter();
+    if (chosen !== projectId) {
+      projectId = chosen; folderFilter = nextFolder; generation++; form = null; error('');
+      render(); refresh();
+      return;
+    }
+    if (nextFolder !== folderFilter) { folderFilter = nextFolder; render(); }
   });
   // Open outputs keep their state and unread marker current even when Chat or another workspace is in front.
   setInterval(() => {

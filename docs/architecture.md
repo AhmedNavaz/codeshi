@@ -78,6 +78,7 @@ Disposable generated assets belong in `output/`, which is excluded from Git and 
 | `local-models.js` | Explicit local-model selection, task handoff and setup guidance |
 | `files.js` | File explorer, previews and attachments |
 | `conversation-search.js` | Find in the conversation: match highlights, the match count and moving between matches |
+| `file-search.js` | Find in the file in front: the same keys and menu items, over the source, the editor and the comparison |
 | `agent-review.js` | Cross-agent review selection, explicit preview/start, findings and fix drafts |
 | `automatic-review.js` | One-prompt review consent, scope selection and build/review phase status |
 | `rewind.js` | The Undo pill on each prompt and its menu, the History dialog, and undo/redo/restore previews |

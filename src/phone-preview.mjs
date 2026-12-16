@@ -217,7 +217,7 @@ export function createPreviewRoutes({ registry, commands, body, json, simulators
   const sweep = setInterval(() => { for (const page of [...pages.values()]) if (now() - page.usedAt > 10 * 60_000) close(page.id); }, 60_000);
   sweep.unref?.();
   return {
-    route,
+    route, simulators,
     setDesktop(control) { desktop = control; },
     close() { clearInterval(sweep); shares.close(); tunnels.close(); for (const id of [...pages.keys()]) close(id); for (const id of [...streams.keys()]) desktop?.video?.stop(id).catch?.(() => {}); streams.clear(); },
   };

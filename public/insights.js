@@ -248,20 +248,26 @@
     gitMenuOpen = open; renderGit();
     if (open) (document.querySelector('.git-repo-option[aria-selected="true"]') || document.querySelector('.git-repo-option'))?.focus();
   }
-  // One row that names the folder and its branch. With several folders it opens a list of all of them, so three or
-  // more read as an aligned list instead of a row of chips.
+  const sharedBarActive = () => Boolean(window.relaySidebar?.projectBar && !$('git-panel').closest?.('#flow-detail-body'));
+  // One row that names the folder and its branch. When the shared sidebar project bar is active it owns folder
+  // selection, so this row stays a quiet branch/status readout; in Flow or standalone views it keeps its folder menu.
   function renderRepoBar(repositories, repo) {
-    const bar = $('git-summary'), menu = $('git-repo-menu'), multi = repositories.length > 1;
+    const bar = $('git-summary'), menu = $('git-repo-menu'), shared = sharedBarActive(), multi = !shared && repositories.length > 1;
     bar.replaceChildren(); menu.replaceChildren();
     if (!repo) { menu.hidden = true; gitMenuOpen = false; return; }
-    const switcher = el(multi ? 'button' : 'div', undefined, 'git-repo-switch');
+    const switcher = el(multi ? 'button' : 'div', undefined, 'git-repo-switch' + (shared ? ' static' : ''));
     if (multi) {
       switcher.type = 'button'; switcher.setAttribute('aria-haspopup', 'listbox'); switcher.setAttribute('aria-expanded', String(gitMenuOpen));
       switcher.title = 'Switch folder'; switcher.addEventListener('click', () => setGitMenu(!gitMenuOpen));
     }
-    switcher.append(glyph('folder'), el('span', repo.name, 'git-repo-name'));
-    if (repo.available) switcher.append(el('span', repo.branch, 'git-branch'));
-    if (multi) switcher.append(glyph('chevron'));
+    if (shared) {
+      if (repo.available) switcher.append(el('span', repo.branch, 'git-branch'));
+      switcher.append(repoState(repo));
+    } else {
+      switcher.append(glyph('folder'), el('span', repo.name, 'git-repo-name'));
+      if (repo.available) switcher.append(el('span', repo.branch, 'git-branch'));
+      if (multi) switcher.append(glyph('chevron'));
+    }
     bar.append(switcher);
     menu.hidden = !(multi && gitMenuOpen);
     if (!multi || !gitMenuOpen) return;
@@ -287,6 +293,7 @@
     if (repositories.some(row => row.folderId === folderId)) select.value = folderId; else if (repositories.some(row => row.folderId === selectedId)) select.value = selectedId;
     const repo = repositories.find(row => row.folderId === select.value) || repositories[0];
     renderRepoBar(repositories, repo);
+    window.relaySidebar?.syncProjectBar?.();
     $('git-content').replaceChildren();
     for (const [view, id] of [['changes', 'git-changes-tab'], ['commits', 'git-commits-tab'], ['issues', 'git-issues-tab']]) $(id).setAttribute('aria-pressed', String(gitView === view));
     $('git-commit').hidden = true;

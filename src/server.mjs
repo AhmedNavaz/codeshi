@@ -45,6 +45,7 @@ import { shareableReport, sharePost } from './smart-results.mjs';
 import { activityPatch, createActivity, noteActivity } from './activity.mjs';
 import { computerStatus } from './computer-status.mjs';
 import { createPreviewRoutes } from './phone-preview.mjs';
+import { createDeviceRoutes } from './device-routes.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets = { '/project-commands.js': ['project-commands.js', 'text/javascript; charset=utf-8'], '/project-commands.css': ['project-commands.css', 'text/css; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/desktop-controls.js': ['desktop-controls.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'], '/files.js': ['files.js', 'text/javascript; charset=utf-8'], '/files.css': ['files.css', 'text/css; charset=utf-8'], '/onboarding.css': ['onboarding.css', 'text/css; charset=utf-8'],
@@ -66,7 +67,7 @@ const assets = { '/project-commands.js': ['project-commands.js', 'text/javascrip
   '/alerts.js': ['alerts.js', 'text/javascript; charset=utf-8'], '/alerts.css': ['alerts.css', 'text/css; charset=utf-8'],
   '/activity.js': ['activity.js', 'text/javascript; charset=utf-8'], '/activity.css': ['activity.css', 'text/css; charset=utf-8'],
   '/questions.js': ['questions.js', 'text/javascript; charset=utf-8'], '/questions.css': ['questions.css', 'text/css; charset=utf-8'],
-  '/experimental.js': ['experimental.js', 'text/javascript; charset=utf-8'], '/experimental.css': ['experimental.css', 'text/css; charset=utf-8'], '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'], '/editor-theme.css': ['editor-theme.css', 'text/css; charset=utf-8'], '/insights.js': ['insights.js', 'text/javascript; charset=utf-8'], '/conversation-history.js': ['conversation-history.js', 'text/javascript; charset=utf-8'], '/conversation-search.js': ['conversation-search.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/workbench.js': ['workbench.js', 'text/javascript; charset=utf-8'], '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'], '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'], '/settings.css': ['settings.css', 'text/css; charset=utf-8'], '/workbench.css': ['workbench.css', 'text/css; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'], '/logo.svg': ['logo.svg', 'image/svg+xml'], '/mark.svg': ['mark.svg', 'image/svg+xml'],
+  '/experimental.js': ['experimental.js', 'text/javascript; charset=utf-8'], '/experimental.css': ['experimental.css', 'text/css; charset=utf-8'], '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'], '/editor-theme.css': ['editor-theme.css', 'text/css; charset=utf-8'], '/insights.js': ['insights.js', 'text/javascript; charset=utf-8'], '/conversation-history.js': ['conversation-history.js', 'text/javascript; charset=utf-8'], '/conversation-search.js': ['conversation-search.js', 'text/javascript; charset=utf-8'], '/file-search.js': ['file-search.js', 'text/javascript; charset=utf-8'], '/devices.js': ['devices.js', 'text/javascript; charset=utf-8'], '/devices.css': ['devices.css', 'text/css; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/workbench.js': ['workbench.js', 'text/javascript; charset=utf-8'], '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'], '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'], '/settings.css': ['settings.css', 'text/css; charset=utf-8'], '/workbench.css': ['workbench.css', 'text/css; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'], '/logo.svg': ['logo.svg', 'image/svg+xml'], '/mark.svg': ['mark.svg', 'image/svg+xml'],
   '/sounds/rain.m4a': ['sounds/rain.m4a', 'audio/mp4'], '/sounds/snow.m4a': ['sounds/snow.m4a', 'audio/mp4'],
   '/icon-16.png': ['icon-16.png', 'image/png'], '/icon-32.png': ['icon-32.png', 'image/png'], '/icon-180.png': ['icon-180.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon-512.png': ['icon-512.png', 'image/png'] };
 for (const [name, type] of [['phone-access.js', 'text/javascript'], ['phone-access.css', 'text/css'], ['phone.js', 'text/javascript'], ['phone-logic.js', 'text/javascript'], ['phone-theme.js', 'text/javascript'], ['phone.css', 'text/css']]) assets[`/${name}`] = [name, `${type}; charset=utf-8`];
@@ -155,6 +156,8 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const terminalRoutes = createTerminalRoutes({ registry, body, json, cli: cliCommand(cliConnection) });
   // Preview on the phone: the workspace's app live on the Wi-Fi, as pictures, from simulators and as video.
   const previewRoutes = createPreviewRoutes({ registry, commands: commandRoutes.commands, body, json });
+  // The Devices tab: simulators, emulators and connected phones, with the same pictures and taps as the phone's Preview.
+  const deviceRoutes = createDeviceRoutes({ registry, body, json, simulators: previewRoutes.simulators });
   const voiceRoutes = createVoiceRoutes({ body, json, ...(voice ? { sessions: voice } : {}) });
   // Work time and activity: counted here from what the window reports, kept for this month and last month.
   // Each workspace's share is counted too (#199): its runs, prompts, cards and merges, and its part of the working time.
@@ -416,6 +419,7 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
       if (await commandRoutes.route({ req, res, url })) return;
       if (await terminalRoutes.route({ req, res, url })) return;
       if (await previewRoutes.route({ req, res, url })) return;
+      if (await deviceRoutes.route({ req, res, url })) return;
       if (await voiceRoutes.route({ req, res, url })) return;
       if (await workspaceRoutes({ req, res, url })) return;
       if (await githubRepoRoutes({ req, res, url })) return;

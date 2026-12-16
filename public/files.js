@@ -833,6 +833,12 @@
           else {
             const file = treeRow(button('', 'tree-row tree-file', () => { for (const node of $('file-tree').querySelectorAll('.tree-file')) { node.classList.remove('selected'); node.setAttribute('aria-selected','false'); } file.classList.add('selected'); file.setAttribute('aria-selected','true'); openFile(folder,entry,id,{ focusPreview: false }); }), level + 1);
             file.dataset.folderId = folder.id; file.dataset.path = entry.path;
+            file.addEventListener('contextmenu', event => {
+              const links = window.relayTerminalLinks; if (!links?.fileMenu) return;
+              event.preventDefault();
+              const sep = folder.path.includes('\\') && !folder.path.includes('/') ? '\\' : '/';
+              links.fileMenu(event, { folderId: folder.id, relative: entry.path, absolute: folder.path.replace(/[\\/]+$/, '') + sep + entry.path.split('/').join(sep), line: null, column: null }, { projectId: () => id, say: text => { if (text) api.showNotice(text); }, open: () => file.click() });
+            });
             file.addEventListener('dblclick', () => { const tabId = pathTabId(folder.id, entry.path), open = fileTabs.get(tabId); if (open) pin(open); else pinNext = tabId; });
             const active = Boolean(selected && !selected.saved && selected.folder?.id === folder.id && selected.relative === entry.path);
             file.classList.toggle('selected', active); file.setAttribute('aria-selected', String(active));
@@ -858,7 +864,7 @@
     if (!current) { tree.append(el('p','tree-note','Add a workspace to browse its files.')); return; }
     // Only the folder selected in the sidebar is shown, so multi-folder workspaces stay readable.
     const folderId = api.sidebarLevel?.() === 'workspace' ? null : api.selectedFolderId?.();
-    $('files-location').textContent = current.name;
+    $('files-location').textContent = window.relaySidebar?.projectBar ? '' : current.name;
     for (const folder of (current.folders || []).filter(folder => !folderId || folder.id === folderId)) directory(folder,'',folder.displayName || folder.name,tree,state.projectId,version,true);
   }
   function ensureTree() {

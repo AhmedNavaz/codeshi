@@ -209,7 +209,8 @@ export class RunChecks {
     // Someone started another run while the tests ran: theirs comes first, and this result stays on the timeline.
     if (this.broker.running) return;
     const automatic = AUTOMATIC.has(globalThis.relayRouting.normalizeMode(run.routing.mode));
-    const blocked = automatic ? await this.limited(c, run, step) : null;
+    // In Ultra, a step past what the account's plan can sustain is offered rather than taken on its own.
+    const blocked = automatic ? await this.limited(c, run, step) || (typeof step.held === 'string' && step.held ? step.held : null) : null;
     if (!this.broker.execution.allows(c, run.execution, { action: 'manual' }) || this.closed || this.broker.running) return;
     if (automatic && !blocked && this.broker.execution.allows(c, run.execution, { action: 'retry' })) {
       try { this.retry(c, run, step, command, result); return; }

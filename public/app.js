@@ -315,6 +315,27 @@
     try { localStorage.setItem('ai-relay:folder:' + projectId, folderId); } catch { /* Folder choice is a convenience. */ }
     renderWorkspaceList(); window.dispatchEvent(new CustomEvent("relay-state"));
   }
+  // Switches workspace and folder in one step for the shared sidebar project bar, keeping the active sidebar panel.
+  async function selectScope(projectId, folderId = null) {
+    const project = state.projects.find(item => item.id === projectId);
+    if (!project || projectBusy()) return false;
+    const folders = foldersFor(project);
+    if (folderId && folders.some(folder => folder.id === folderId)) {
+      setSidebarLevel(project.id, "folder");
+      state.selectedFolders = { ...state.selectedFolders, [project.id]: folderId };
+      try { localStorage.setItem("ai-relay:folder:" + project.id, folderId); } catch { /* Folder choice is a convenience. */ }
+    } else {
+      setSidebarLevel(project.id, "workspace");
+    }
+    if (window.relayFlow?.isDeck?.()) {
+      if (project.id !== state.projectId) await window.relayDeck?.expand?.(project.id);
+      renderWorkspaceList(); window.dispatchEvent(new CustomEvent("relay-state"));
+      return true;
+    }
+    if (project.id !== state.projectId) await selectProject(project.id);
+    else { renderWorkspaceList(); window.dispatchEvent(new CustomEvent("relay-state")); }
+    return true;
+  }
   // A workspace in a window of its own (#203), in the desktop app. Answers whether it was asked.
   function openInWindow(id) {
     if (!window.relayDesktop?.openWorkspaceWindow) return false;
@@ -3200,6 +3221,7 @@
     { label: "Smart results", experimental: "smartResults", run: () => window.relaySmartResults?.open?.() },
     { label: "New task beside this one", experimental: "tasks", noPlan: true, noDeck: true, run: () => window.relayTaskThreads?.open() },
     { label: "History: saved points, restores and commits", run: () => window.relayHistory?.open() },
+    { label: "Switch project or folder…", run: () => window.relaySidebar?.openProjectSwitcher?.() },
     { label: "Files: browse workspace files", workbench: true, run: () => window.relayFiles?.open?.({ focus: true }) },
     { label: "Git activity", run: () => { if (window.relayGit?.open) window.relayGit.open(); else if ($("git-panel").hidden) $("open-git").click(); } },
     { label: "Terminal", workbench: true, run: () => window.relayTerminal?.open() },
@@ -3386,6 +3408,7 @@
   const press = id => () => { const control = $(id); if (covered() || !control || control.disabled || control.hidden) return false; control.click(); return true; };
   const commands = {
     "filter-workspaces": () => { $("workspace-search").focus(); $("workspace-search").select(); return true; },
+    "switch-project": () => Boolean(!covered() && state.projects.length && window.relaySidebar?.openProjectSwitcher?.()),
     "focus-message": () => { if (!ui.input.disabled) ui.input.focus(); return true; },
     git: () => { $("open-git").click(); return true; },
     stop: () => { if (!isRunning()) return false; stop(); return true; },
@@ -3433,6 +3456,7 @@
     if (!mac && event.target?.closest?.("#terminal-panel, .terminal-workspace-tab, .cli-view")) return;
     const key = event.key.toLowerCase(), run = (name, value) => { if (commands[name](value)) event.preventDefault(); };
     if (key === "k" && !event.shiftKey) run("filter-workspaces");
+    else if (key === "p" && !event.shiftKey) run("switch-project");
     else if (key === "l" && !event.shiftKey) run("focus-message");
     else if (key === "g" && event.shiftKey) run("git");
     else if (key === "d" && event.shiftKey) run("deck");
@@ -3596,7 +3620,7 @@
   window.addEventListener("beforeunload", saveDraft);
   window.relayUI = {
     jumpToRun, jumpToMessage, loadEarlierMessages, loadToRun, loadToMessage,
-    getState: () => state, describeActivity: parseActivity, api, post, refresh, sendTo, renderSidebar: () => renderWorkspaceList(), renderControls, showNotice, selectProject, refreshAccounts, refreshProjects, announce, selectedFolderId: () => selectedFolderId(), selectFolder, highlightLines,
+    getState: () => state, describeActivity: parseActivity, api, post, refresh, sendTo, renderSidebar: () => renderWorkspaceList(), renderControls, showNotice, selectProject, selectScope, openInWindow, refreshAccounts, refreshProjects, announce, selectedFolderId: () => selectedFolderId(), selectFolder, highlightLines,
     commands, isRunning, filteredProjects, openWorkspaceMenu, wireWorkspaceButton, setRouting, routeFor, planAgain: again => run(false, again), stopRun: () => stop(), showSidePanel, setTask, openTaskDraft, sidebarLevel: () => sidebarLevelFor(), showFolderLevel: () => { setSidebarLevel(state.projectId, 'folder'); renderWorkspaceList(); window.dispatchEvent(new CustomEvent('relay-state')); },
     ensureConversation: ensureCanonicalConversation, openFolderFile,
     // Sends text in the open conversation as if typed, such as an answer to a Plan card's questions (#162). A draft already

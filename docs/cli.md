@@ -70,7 +70,7 @@ Flow is a workspace setting, shared with the window and the phone. With Flow on,
 
 - **Smart** matches the model and effort to each message. A small, read-only agent run rates the message first.
 - **Saver** uses local rules only, with no agent call, and keeps to light and standard models at low effort.
-- **Ultra** starts with the strongest models and deepest effort.
+- **Ultra** uses the strongest models and effort each agent’s plan can sustain, so a smaller plan isn’t used up in a few runs.
 
 `/flow` in the session, or `--flow` on `codeshi` and `codeshi run`, turns Flow on in a mode, or off. Flow can't be changed while an agent is working. Flow's other settings, such as **Include API-billed agents** and **Check with tests**, are kept as the window set them.
 

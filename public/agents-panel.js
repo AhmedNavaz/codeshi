@@ -12,7 +12,7 @@
     { mode: null, name: 'Off', hint: 'You choose the agent, model and effort in the message box.' },
     { mode: 'saver', name: 'Saver', hint: 'Uses lighter models and local rules to conserve allowance.' },
     { mode: 'smart', name: 'Smart', hint: 'Matches the model and effort to each message.' },
-    { mode: 'ultra', name: 'Ultra', hint: 'Starts with the strongest available models and deepest effort.' },
+    { mode: 'ultra', name: 'Ultra', hint: 'The strongest models and effort each plan can sustain, so a smaller plan isn’t used up in a few runs.' },
   ];
   const node = (tag, cls, text) => { const value = document.createElement(tag); if (cls) value.className = cls; if (text !== undefined) value.textContent = text; return value; };
   const routing = () => api.getState().conversation?.routing || null;

@@ -312,7 +312,7 @@ function Session({ engine, start, onClear, onLeave }) {
         const choices = [
           { label: 'Smart', value: 'smart', description: 'Matches the model and effort to each message' },
           { label: 'Saver', value: 'saver', description: 'Local rules only: light and standard models at low effort' },
-          { label: 'Ultra', value: 'ultra', description: 'Strongest models and deepest effort first' },
+          { label: 'Ultra', value: 'ultra', description: 'Strongest models and effort your plans can sustain' },
           { label: 'Off', value: 'off', description: `You choose the agent: ${agentName(current.provider)}` },
         ];
         const named = argument.toLowerCase();

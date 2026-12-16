@@ -164,18 +164,18 @@
     // An OSC 8 link's text needn't be its address, so pointing at one shows where it goes. Other schemes reach the menu
     // too, so a file link opens as a file of the workspace, or says why it stays closed rather than not being a link.
     let links = null;
-    const linkHandler = { activate: (event, uri) => links?.handler(event, uri), hover: (event, uri) => { host.title = uri; }, leave: () => { host.title = ''; }, allowNonHttpProtocols: true };
+    const linkHandler = { activate: (event, uri) => links?.handler(event, uri), hover: (event, uri) => { host.title = uri; links?.hover(event, uri); }, leave: () => { host.title = ''; links?.leave(); }, allowNonHttpProtocols: true };
     const term = new Terminal({ cursorBlink: true, fontFamily: (typeof getComputedStyle === 'function' && getComputedStyle(document.documentElement).getPropertyValue('--mono').trim()) || 'Menlo, monospace', fontSize: 13, lineHeight: 1.25, scrollback: 5000, allowProposedApi: false, macOptionIsMeta: false, linkHandler, theme: theme() });
     const fit = new FitAddon();
     links = window.relayTerminalLinks?.attach({ term, session: () => session.id, projectId: () => session.projectId, say: text => message(text), hover: text => { host.title = text; }, files: true }) || null;
-    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri))); term.open(host);
+    term.loadAddon(fit); if (WebLinksAddon) term.loadAddon(new WebLinksAddon((event, uri) => links?.handler(event, uri), { hover: (event, uri) => links?.hover(event, uri), leave: () => links?.leave() })); term.open(host);
     view = { id: session.id, projectId: session.projectId, term, fit, host, stream: null, queue: '', sending: false, resizeTimer: null };
     // The pane last clicked or typed in is the one End and New session act on.
     const use = () => { const current = sessions(view.projectId).find(item => item.id === view.id); if (current && layout(view.projectId).focus.get(current.tabId) !== view.id) { layout(view.projectId).focus.set(current.tabId, view.id); if (view.projectId === projectId()) render(); } };
     host.addEventListener('mousedown', use); host.addEventListener('focusin', use);
     // The Add to message button says whether it takes the selection or the screen; a right-click offers it too.
     term.onSelectionChange?.(() => { if (view.projectId === projectId()) renderCapture(); });
-    host.addEventListener('contextmenu', event => { event.preventDefault(); use(); openContext(view, event); });
+    host.addEventListener('contextmenu', event => { event.preventDefault(); use(); if (links?.contextMenu(event)) return; openContext(view, event); });
     // Input is sent in order, batched while a request is in flight.
     const send = async () => {
       if (view.sending || !view.queue || !live(sessions(view.projectId).find(item => item.id === view.id))) return;
@@ -447,9 +447,10 @@
   }
 
   // A new shell in a tab of its own, beside the open pane (split), or in place of a pane whose shell ended (replace).
-  async function start(folderId, { split = null, replace = null } = {}) {
+  // command: typed into the new shell once it starts, as the Devices tab's Run app does, so it runs as the person's own.
+  async function start(folderId, { split = null, replace = null, command = '' } = {}) {
     const id = projectId();
-    if (busy || !id || !folderId) return;
+    if (busy || !id || !folderId) return false;
     // A shell starts at once, so nothing is said unless it fails.
     busy = true; message(''); render();
     try {
@@ -461,7 +462,9 @@
       viewFor(session);
       if (window.relayTabs) { renderUnified(id); if (id === projectId()) window.relayTabs.select(tabKey(session.tabId)); }
       if (id === projectId()) message('');
-    } catch (error) { if (id === projectId()) message(error.message); }
+      if (command) await api.post('/api/terminal/input', { id: session.id, data: `${command}\r` }, id);
+      return true;
+    } catch (error) { if (id === projectId()) message(error.message); return false; }
     finally { busy = false; render(); if (id === projectId()) focusPane(); }
   }
 
@@ -569,6 +572,6 @@
     lastProject = projectId(); closeMenu(); closeContext(); notice = '';
     if (window.relayTabs || shown()) load(); else render();
   });
-  window.relayTerminal = { theme, toggle, new: () => window.relayTabs ? newUnified() : openMenu(), open: () => window.relayTabs ? openUnified() : window.relayPanel?.show('terminal'), close: () => { if (window.relayTabs) window.relayTabs.showChat(); else if (window.relayPanel?.isOpen('terminal')) window.relayPanel.hide(); }, isOpen: () => shown() };
+  window.relayTerminal = { theme, toggle, run: (folderId, command) => start(folderId, { command: String(command || '') }), new: () => window.relayTabs ? newUnified() : openMenu(), open: () => window.relayTabs ? openUnified() : window.relayPanel?.show('terminal'), close: () => { if (window.relayTabs) window.relayTabs.showChat(); else if (window.relayPanel?.isOpen('terminal')) window.relayPanel.hide(); }, isOpen: () => shown() };
   window.addEventListener('relay-tabs', () => { requestAnimationFrame(fitVisible); });
 })();

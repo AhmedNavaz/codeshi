@@ -2,6 +2,17 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-16
+
+### Added
+- **Devices.** A Devices tab lists your iOS simulators, Android emulators and phones connected with USB debugging. Start or shut them down, see the running device's screen in Codeshi, tap, swipe and type on it, open a link, switch light and dark, and attach a picture of it to your message. **Run app** detects Flutter, Expo, React Native, Capacitor, Xcode and Gradle projects, including one in a subfolder, and runs the matching command for that device in a terminal tab; you can edit the command for each device.
+- **Shared sidebar project bar and `⌘P` switcher.** Files, Run and Git now share one project and folder bar at the top of the sidebar (removing Git's separate folder dropdown) and keep folder filtering synced across them. Click the workspace name or press `⌘P` (`Ctrl+P` on Windows and Linux) to search and switch workspaces or folders from anywhere, with running and approval badges and `⌘`/`Ctrl`-click to open another workspace in its own window.
+- **Find in file (`⌘F`).** Pressing `⌘F` (`Ctrl+F`) or choosing **Find** or **Find Next** while a file preview, editor or unsaved comparison is open searches inside that file with match counts and navigation while skipping line numbers; closing the preview returns `⌘F` to searching the conversation.
+- **Right-click menus on terminal links and files.** Right-clicking a link or workspace file path in a terminal, or right-clicking a file in the **Files** panel, opens the link or file menu directly.
+
+### Changed
+- **Ultra fits each plan.** Ultra now runs each agent at the strongest model and effort its plan can sustain, so a smaller plan such as Claude Pro or ChatGPT Plus isn't used up in a few runs; larger plans keep full strength. The routing reason says what was held back and why, and a test-failure retry past that point asks first.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added
