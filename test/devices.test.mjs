@@ -102,9 +102,9 @@ test('an app one folder down runs from its folder, and odd names are quoted for 
   assert.equal(runCommand(root, ios, { platform: 'darwin' }).command, `cd 'mobile app' && npx expo run:ios --device ${UDID}`);
   const nested = project({ 'apps/phone/pubspec.yaml': 'flutter:\n' });
   assert.equal(runCommand(nested, ios, { platform: 'darwin' }).command, `cd apps/phone && flutter run -d ${UDID}`);
-  assert.equal(quote("it's"), `'it'\\''s'`);
+  assert.equal(quote("it's", 'darwin'), `'it'\\''s'`);
   assert.equal(quote("it's", 'win32'), `'it''s'`);
-  assert.equal(quote('$(reboot)'), `'$(reboot)'`);
+  assert.equal(quote('$(reboot)', 'darwin'), `'$(reboot)'`);
 });
 
 test('a paired phone can’t reach the desktop’s Devices tab', () => {
