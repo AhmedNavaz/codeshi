@@ -51,7 +51,7 @@ Testing that doesn't end with one release: it needs repeated runs, many setups a
 | Area | What's being checked | Issue |
 | --- | --- | --- |
 | **Battery and resource use** | Measuring idle, streaming, Lounge and preview workloads on different Macs and PCs, fixing what the measurements show, and keeping energy budgets as features are added. **Help › Record Performance Trace** (since 0.42.0) measures the installed app, and a trace recorded while Codeshi drains your battery is the most useful report | [#152](https://github.com/AhmedNavaz/codeshi/issues/152) |
-| **Evidence that Smart routing helps** | Budgeted live comparisons of Smart against a manually chosen agent, repeated across agents, models and task sizes, and Smart results reports people choose to share (**Share…**, since 0.45.1). No savings are claimed until the evidence passes its gates | [#84](https://github.com/AhmedNavaz/codeshi/issues/84), [#139](https://github.com/AhmedNavaz/codeshi/issues/139) |
+| **Evidence that Smart routing helps** | Budgeted live comparisons of Smart against a manually chosen agent, repeated across agents, models and task sizes, and Smart results reports people choose to share (**Share…**, since 0.45.1). Also comparing a specialist team with one agent on larger real work. No savings are claimed until the evidence passes its gates | [#84](https://github.com/AhmedNavaz/codeshi/issues/84), [#139](https://github.com/AhmedNavaz/codeshi/issues/139) |
 | **Accessibility with real screen readers** | VoiceOver and NVDA users trying the whole app, including each new view. Keyboard and screen reader passes shipped in 0.42.0, 0.44.0 and 0.47.0. Help wanted | [#26](https://github.com/AhmedNavaz/codeshi/issues/26) |
 
 ## Recently shipped
