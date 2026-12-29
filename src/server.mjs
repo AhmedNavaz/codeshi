@@ -46,6 +46,7 @@ import { activityPatch, createActivity, noteActivity } from './activity.mjs';
 import { computerStatus } from './computer-status.mjs';
 import { createPreviewRoutes } from './phone-preview.mjs';
 import { createDeviceRoutes } from './device-routes.mjs';
+import { createAgentUpdates } from './agent-updates.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets = { '/project-commands.js': ['project-commands.js', 'text/javascript; charset=utf-8'], '/project-commands.css': ['project-commands.css', 'text/css; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/desktop-controls.js': ['desktop-controls.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'], '/files.js': ['files.js', 'text/javascript; charset=utf-8'], '/files.css': ['files.css', 'text/css; charset=utf-8'], '/onboarding.css': ['onboarding.css', 'text/css; charset=utf-8'],
@@ -55,7 +56,7 @@ const assets = { '/project-commands.js': ['project-commands.js', 'text/javascrip
   '/parallel-tasks.js': ['parallel-tasks.js', 'text/javascript; charset=utf-8'], '/parallel-tasks.css': ['parallel-tasks.css', 'text/css; charset=utf-8'], '/recap.js': ['recap.js', 'text/javascript; charset=utf-8'], '/recap.css': ['recap.css', 'text/css; charset=utf-8'], '/companion-lanes.js': ['companion-lanes.js', 'text/javascript; charset=utf-8'], '/companion-lanes.css': ['companion-lanes.css', 'text/css; charset=utf-8'], '/workspace-deck.js': ['workspace-deck.js', 'text/javascript; charset=utf-8'], '/workspace-deck.css': ['workspace-deck.css', 'text/css; charset=utf-8'],
   // The terminal renderer, served from the installed package so packaged builds work offline.
   '/vendor/xterm.js': ['../node_modules/@xterm/xterm/lib/xterm.js', 'text/javascript; charset=utf-8'], '/vendor/xterm.css': ['../node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8'], '/vendor/addon-fit.js': ['../node_modules/@xterm/addon-fit/lib/addon-fit.js', 'text/javascript; charset=utf-8'], '/vendor/addon-web-links.js': ['../node_modules/@xterm/addon-web-links/lib/addon-web-links.js', 'text/javascript; charset=utf-8'],
-  '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'], '/updater.js': ['updater.js', 'text/javascript; charset=utf-8'], '/updates.css': ['updates.css', 'text/css; charset=utf-8'],
+  '/agent-updates.js': ['agent-updates.js', 'text/javascript; charset=utf-8'], '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'], '/updater.js': ['updater.js', 'text/javascript; charset=utf-8'], '/updates.css': ['updates.css', 'text/css; charset=utf-8'],
   '/local-models.js': ['local-models.js', 'text/javascript; charset=utf-8'], '/local-models.css': ['local-models.css', 'text/css; charset=utf-8'],
   '/agent-review.js': ['agent-review.js', 'text/javascript; charset=utf-8'], '/agent-review.css': ['agent-review.css', 'text/css; charset=utf-8'],
   '/github-context.js': ['github-context.js', 'text/javascript; charset=utf-8'], '/composer-more.js': ['composer-more.js', 'text/javascript; charset=utf-8'], '/pull-request.js': ['pull-request.js', 'text/javascript; charset=utf-8'], '/github-repos.js': ['github-repos.js', 'text/javascript; charset=utf-8'], '/backup.js': ['backup.js', 'text/javascript; charset=utf-8'], '/automatic-review.js': ['automatic-review.js', 'text/javascript; charset=utf-8'], '/automatic-review.css': ['automatic-review.css', 'text/css; charset=utf-8'],
@@ -96,7 +97,7 @@ async function body(req, limit = 3 * 1024 * 1024) {
   } catch { throw Object.assign(new Error('Invalid JSON request.'), { status: 400 }); }
 }
 
-export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDir, bins, lock = true, sharingURL = process.env.AI_RELAY_SHARING_URL, accessToken, importer, onAppearance = () => {}, onNotify = () => {}, onHandoff = () => {}, onNotifications = () => {}, onLanguage = () => {}, onOpenWindow = null, cliConnection = null, systemLanguages = null, localesDir = defaultLocales, voice, phoneOptions, githubVault = null } = {}) {
+export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDir, bins, lock = true, sharingURL = process.env.AI_RELAY_SHARING_URL, accessToken, importer, onAppearance = () => {}, onNotify = () => {}, onHandoff = () => {}, onNotifications = () => {}, onLanguage = () => {}, onOpenWindow = null, cliConnection = null, systemLanguages = null, localesDir = defaultLocales, voice, phoneOptions, githubVault = null, agentUpdates } = {}) {
   // Keep awake, handed over by the desktop app (setKeepAwakeControl), for a phone to read and turn on or off (#207).
   let keepAwakeControl = null;
   const startedAt = new Date().toISOString();
@@ -165,6 +166,10 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
   const activity = createActivity({ file: path.join(registry.dataRoot, 'activity.json'), preferences: () => config.activity,
     working: () => busyWorkspaces().length > 0, busyWorkspaces, workspaces: () => registry.list().map(project => project.id) });
   registry.usageHabits = () => activity.habits();
+  // Newer Claude Code and Codex versions, and the update the person asks for. Checking can be turned off in Settings.
+  const agentVersions = agentUpdates || createAgentUpdates({ file: path.join(registry.dataRoot, 'agent-updates.json'), bins: registry.bins, enabled: () => config.agentUpdates !== false });
+  // Whether an agent is working anywhere, so its program isn't replaced under a run.
+  const agentRunning = provider => [...registry.brokers.values()].some(({ broker }) => [broker, ...(broker.tasks?.openLanes() || [])].some(lane => lane.running?.c.activeRun?.provider === provider));
   const listeners = new Set();
   let closing = false;
   registry.on('update', update => {
@@ -331,6 +336,22 @@ export function createRelayServer({ workspace, workspaces = [], dataRoot, dataDi
         if (typeof input.enabled !== 'boolean') return json(res, 400, { error: 'Turn Keep awake on or off.' });
         if (!keepAwakeControl) return json(res, 409, { error: 'Keep awake works when Codeshi runs as the desktop app.' });
         return json(res, 200, { supported: true, ...keepAwakeControl.setEnabled(input.enabled) });
+      }
+      const agentUpdate = url.pathname.match(/^\/api\/agent-updates(?:\/(codex|claude))?$/);
+      if (agentUpdate) {
+        if (req.method === 'GET') return json(res, 200, await agentVersions.view());
+        if (req.method !== 'POST') return json(res, 405, { error: 'Use GET or POST for agent updates.' });
+        // Installing is done at the computer, not from a phone.
+        if (req.phoneClient) return json(res, 403, { error: 'Update agents on the computer.' });
+        const input = await body(req, 1024), provider = agentUpdate[1];
+        if (!provider) {
+          if (typeof input.enabled !== 'boolean') return json(res, 400, { error: 'Turn the version check on or off.' });
+          saveSettings({ agentUpdates: input.enabled });
+        } else {
+          if (agentRunning(provider)) return json(res, 409, { error: 'This agent is working now. Update it when the run ends.' });
+          await agentVersions.update(provider);
+        }
+        return json(res, 200, await agentVersions.view());
       }
       if (url.pathname === '/api/notifications') {
         if (req.method === 'POST') return json(res, 200, setNotificationPreferences(await body(req, 4096)));

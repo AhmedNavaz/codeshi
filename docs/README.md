@@ -4,7 +4,7 @@ Documentation for using Codeshi, understanding how it works locally, and plannin
 
 ## Using Codeshi
 
-- [User guide](guide.md) — workspaces, modes (**Normal**, **Flow**, and **Plan**), agent handoffs, permissions, approvals, remote phone access, Activity, checkpoints, Git, and troubleshooting.
+- [User guide](guide.md) — workspaces, **Normal** and **Plan**, **Auto** routing, agent handoffs, permissions, approvals, remote phone access, Activity, checkpoints, Git, and troubleshooting.
 - [CLI reference](cli.md) — interactive `codeshi` terminal sessions, scripting commands (`run`, `status`, `wait`, `stop`, `continue`, `tasks`), and JSON output.
 - [Shipped features](shipped.md) — index of every shipped capability linked to its release tag and issue.
 

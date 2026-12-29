@@ -288,10 +288,10 @@
   const accountsModule = () => window.relayAccounts;
   function accountState() {
     const state = api().getState(), A = accountsModule();
-    return JSON.stringify([state.accounts, state.accountChecks, state.accountsChecking, state.usage, A ? ['codex', 'claude', 'gemini'].map(provider => A.entries(provider).map(entry => [entry, A.status(provider, entry.id), A.usage(provider, entry.id), A.checking(provider, entry.id), A.lastCheck(provider, entry.id)])) : null]);
+    return JSON.stringify([window.relayAgentUpdates?.snapshot(), state.accounts, state.accountChecks, state.accountsChecking, state.usage, A ? ['codex', 'claude', 'gemini'].map(provider => A.entries(provider).map(entry => [entry, A.status(provider, entry.id), A.usage(provider, entry.id), A.checking(provider, entry.id), A.lastCheck(provider, entry.id)])) : null]);
   }
   // Checks run in the background; the row shows progress at once and redraws when the answer arrives.
-  function recheck() { api().refreshAccounts({ force: true }).catch(() => {}); accountsModule()?.refresh({ force: true }).catch(() => {}); render('accounts'); }
+  function recheck() { window.relayAgentUpdates?.load(); api().refreshAccounts({ force: true }).catch(() => {}); accountsModule()?.refresh({ force: true }).catch(() => {}); render('accounts'); }
   // What is using an account, as the server says it.
   const useName = what => ({ 'a run': t('a run'), 'a sign-in': t('a sign-in'), 'a routing check': t('a routing check') })[what] || what;
   // An added account works only through a connection that keeps its sign-in apart: Claude Code, Codex, and Google's own
@@ -329,6 +329,8 @@
         if (several) controls.push(...defaultControls(provider, existing, account.authenticated === true));
         if (A && canAdd(provider, account)) controls.push(kit.button(t('Add account'), () => askToAdd(provider, row)));
       }
+      const update = account?.installed ? agentUpdate(provider) : null;
+      if (update?.button) controls.unshift(update.button);
       // With several accounts, the one on this computer is named too, so it can be told apart.
       const label = several ? `${providerName(provider)} · ${existing?.label || t('This computer’s sign-in')}` : providerName(provider);
       const row = kit.row(rows, { label, keywords: `${provider} account accounts add another sign in connect usage plan billing`, control: [...controls, refresh] });
@@ -336,10 +338,12 @@
       const text = row.querySelector('.settings-row-text'), line = node('span', undefined, 'settings-row-description');
       const dot = node('span', status, `settings-status ${tone}`); line.append(dot); if (summary) line.append(document.createTextNode(` · ${summary}`)); text.append(line);
       if (account && check.failure) text.append(node('span', check.failure === 'timeout' ? t('The last check timed out at {failed}, so this shows the result from {checked}.', { failed: date(check.failedAt), checked: date(check.checkedAt) }) : t('The last check failed at {failed}, so this shows the result from {checked}.', { failed: date(check.failedAt), checked: date(check.checkedAt) }), 'settings-row-description warning'));
+      if (update?.line) text.append(node('span', update.line, `settings-row-description settings-agent-update${update.warning ? ' warning' : ''}`));
       if (existing?.duplicate) text.append(node('span', t('{agent} reports the same person signed in as another account here, so the two share their limits.', { agent: providerName(provider) }), 'settings-row-description warning'));
       // The details: what Codeshi knows about the account, and the actions you need less often.
       const details = kit.details(row, t('Details')), facts = node('dl', undefined, 'settings-facts'), fact = (label, value) => { const item = node('div'); item.append(node('dt', label), node('dd', value)); facts.append(item); };
       if (account?.installed) {
+        if (account.version) fact(t('Version'), account.version);
         fact(t('Billing'), billingLabel(account)); if (account.planType || account.subscriptionType) fact(t('Plan'), String(account.planType || account.subscriptionType).replace(/[_-]/g, ' ')); fact(t('Usage'), usageLabel(account.usage, state.usage?.[provider]));
         fact(t('Selected model'), state.conversation?.models?.[provider] || (state.provider === provider ? state.model : '') || t('Provider default'));
         if (state.conversation?.lastRun?.provider === provider && state.conversation.lastRun.effectiveModel) fact(t('Last used'), state.conversation.lastRun.effectiveModel);
@@ -347,6 +351,7 @@
       fact(t('Last checked'), date(check.checkedAt) || t('Not yet')); details.append(facts);
       if (several) details.append(nameForm(provider, existing));
       if (account && !account.installed && guide.command) details.append(node('pre', guide.command, 'settings-code'));
+      if (update?.command) details.append(node('p', t('To update it yourself, run this in a terminal:'), 'settings-note'), node('pre', update.command, 'settings-code'));
       if (provider === 'gemini' && account?.installed) details.append(node('p', account.message || t('Gemini connects through Google Antigravity. Models and usage limits come from your Google account.'), 'settings-note'));
       const more = node('div', undefined, 'settings-actions');
       if (provider === 'gemini') more.append(kit.button(t('Antigravity setup guide ↗'), () => openExternal(guide.url)), kit.button(t('Google terms ↗'), () => openExternal('https://antigravity.google/terms')));
@@ -358,9 +363,27 @@
     }
     const billing = kit.group(host, t('Billing'));
     kit.toggle(billing, { label: t('Allow API and unconfirmed billing'), description: t('For this session, let runs use an account billed by API usage, or one whose billing can’t be confirmed. Subscription accounts don’t need this.'), keywords: 'api charges cost billing accept', checked: window.relayBillingConfirmed === true, onChange: value => { window.relayBillingConfirmed = value; window.dispatchEvent(new CustomEvent('relay-billing')); } });
+    const U = window.relayAgentUpdates;
+    if (U) {
+      const versions = kit.group(host, t('Agent updates'));
+      kit.toggle(versions, { label: t('Check for newer Claude Code and Codex'), description: t('Once a day, read the latest version numbers from the npm registry. Nothing about you or your work is sent. Codeshi updates an agent only when you ask.'), keywords: 'update version upgrade models newer npm', checked: U.enabled(), onChange: value => perform(then(() => U.setEnabled(value))) });
+    }
     const about = kit.details(host, t('About account connections'));
     kit.note(about, t('Sign-in uses each provider’s own flow, and credentials stay with the provider; Codeshi never switches you to API billing by itself. Codex read-only uses its own sandbox, and Claude and the Gemini CLI connection restrict their tools. Antigravity coding uses its own approvals and workspace trust, so choose Codex or Claude for read-only work. Managed runs turn off project hooks where supported; administrator policy may still apply.'));
     kit.note(about, t('Each added account keeps its sign-in in a folder of its own inside Codeshi’s data folder, and signs in through the agent’s own sign-in. Codeshi checks that a new account starts signed out before you sign in, and won’t use one the agent doesn’t keep apart from your other sign-ins. Added Claude accounts sign in to a Claude subscription. A task moves to another account only where it could already hand off: Normal asks first, and Flow moves it by itself only to a subscription with confirmed room.'));
+  }
+  // What Settings says about a newer version of an agent, and the button that installs it.
+  function agentUpdate(provider) {
+    const U = window.relayAgentUpdates, info = U?.get(provider);
+    if (!info) return null;
+    const agent = U.name(provider), job = info.job, command = info.available || job?.status === 'failed' ? info.command : null;
+    if (job?.status === 'running') return { line: t('Updating {agent}… A slow download can take a while.', { agent }), command };
+    const button = label => info.canUpdate ? kit.button(label, then(() => U.update(provider)), 'primary') : null;
+    if (job?.status === 'failed') return { line: [t('{agent} is still on {version}. The update didn’t finish.', { agent, version: job.version }), job.message].filter(Boolean).join(' '), warning: true, button: button(t('Try the update again')), command };
+    if (!info.available) return job?.status === 'done' ? { line: t('Updated to {version}.', { version: job.version }) } : null;
+    const newer = t('{agent} {latest} is available, and you have {installed}. Newer versions bring newer models.', { agent, latest: info.latest, installed: info.installed });
+    const how = info.managedBy === 'app' ? t('It updates with the ChatGPT or Codex app.') : info.managedBy === 'extension' ? t('It updates with the editor extension it came with.') : info.canUpdate ? '' : t('Update it where you installed it.');
+    return { line: [newer, how].filter(Boolean).join(' '), warning: true, button: button(t('Update {agent}', { agent })), command };
   }
   // An account action, then the page as it is afterwards: a redraw asked for while the action ran was skipped.
   const then = work => async () => { await work(); render('accounts'); };
@@ -512,5 +535,6 @@
   // Keep awake can change from the status bar, the menus or the menu bar status while Settings is open.
   window.relayDesktop?.onKeepAwakeChanged?.(state => { keepAwake = state; const box = $('settings-keep-awake'); if (box) box.checked = state.enabled === true; });
   window.addEventListener('relay-state', () => { if (modal.open && !busy && sections.accounts && accountSignature !== accountState() && !sections.accounts.querySelector('.settings-row-feedback .settings-input, .settings-input:focus')) render('accounts'); });
+  window.addEventListener('relay-agent-updates', () => { if (modal.open && !busy && sections.accounts && accountSignature !== accountState() && !sections.accounts.querySelector('.settings-row-feedback .settings-input, .settings-input:focus')) render('accounts'); });
   window.relaySettings = { open, close: () => modal.close(), isOpen: () => modal.open, kit };
 })();

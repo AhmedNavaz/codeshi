@@ -6,6 +6,7 @@ import path from 'node:path';
 import { allSimulators, avdNames, createSimulators } from '../src/simulators.mjs';
 import { findApp, projectKind, quote, runCommand } from '../src/device-run.mjs';
 import { phoneRemoteRoute } from '../src/phone-remote.mjs';
+import { createDeviceRoutes } from '../src/device-routes.mjs';
 
 const UDID = '74C0681F-B626-46AB-9F1C-ABCDEF012345';
 const simctl = { devices: {
@@ -98,14 +99,27 @@ test('Run app works out the command from the project’s own files', () => {
 test('an app one folder down runs from its folder, and odd names are quoted for the shell', () => {
   const root = project({ 'package.json': JSON.stringify({ name: 'server' }), 'node_modules/x/package.json': JSON.stringify({ dependencies: { expo: '1' } }), 'mobile app/package.json': JSON.stringify({ dependencies: { expo: '1' } }) });
   assert.equal(findApp(root).sub, 'mobile app');
-  assert.equal(runCommand(root, ios).command, `cd 'mobile app' && npx expo run:ios --device ${UDID}`);
+  assert.equal(runCommand(root, ios, { platform: 'darwin' }).command, `cd 'mobile app' && npx expo run:ios --device ${UDID}`);
   const nested = project({ 'apps/phone/pubspec.yaml': 'flutter:\n' });
-  assert.equal(runCommand(nested, ios).command, `cd apps/phone && flutter run -d ${UDID}`);
+  assert.equal(runCommand(nested, ios, { platform: 'darwin' }).command, `cd apps/phone && flutter run -d ${UDID}`);
   assert.equal(quote("it's"), `'it'\\''s'`);
   assert.equal(quote("it's", 'win32'), `'it''s'`);
   assert.equal(quote('$(reboot)'), `'$(reboot)'`);
 });
 
 test('a paired phone can’t reach the desktop’s Devices tab', () => {
-  for (const [method, route] of [['GET', '/api/devices'], ['GET', '/api/devices/run?projectId=a'], ['POST', '/api/devices/boot'], ['POST', '/api/devices/shutdown'], ['POST', '/api/devices/input']]) assert.equal(phoneRemoteRoute(method, route, {}), null, `${method} ${route}`);
+  for (const [method, route] of [['GET', '/api/devices'], ['GET', '/api/devices/run?projectId=a'], ['GET', '/api/devices/app?projectId=a'], ['POST', '/api/devices/boot'], ['POST', '/api/devices/shutdown'], ['POST', '/api/devices/input']]) assert.equal(phoneRemoteRoute(method, route, {}), null, `${method} ${route}`);
+});
+
+test('Run finds the folder with the phone app before any device is chosen: the folder Run shows first, then the others', async () => {
+  const web = project({ 'package.json': JSON.stringify({ dependencies: { next: '1' } }) });
+  const phone = project({ 'mobile/pubspec.yaml': 'flutter:\n' });
+  const ios = project({ 'App.xcodeproj/project.pbxproj': '' });
+  const folders = [{ id: 'web', name: 'web', path: web }, { id: 'phone', name: 'phone', displayName: 'Phone app', path: phone }, { id: 'ios', name: 'ios', path: ios }];
+  const routes = createDeviceRoutes({ registry: { get: id => (id === 'p' ? { folders } : id === 'w' ? { folders: [folders[0]] } : null) }, body: async () => ({}), json: (res, status, value) => { res.status = status; res.value = value; }, simulators: {} });
+  const ask = async query => { const res = {}; await routes.route({ req: { method: 'GET' }, res, url: new URL(`http://localhost/api/devices/app?${query}`) }); return res.value; };
+  assert.deepEqual((await ask('projectId=p')).app, { folderId: 'phone', folder: 'Phone app', sub: 'mobile', kind: 'flutter', label: 'Flutter' });
+  assert.equal((await ask('projectId=p&folderId=ios')).app.kind, 'xcode', 'the folder Run shows comes first');
+  assert.equal((await ask('projectId=w')).app, null, 'a website has no app to run on a device');
+  await assert.rejects(ask('projectId=missing'), /Select a workspace/);
 });

@@ -1,5 +1,5 @@
-/* The Devices tab (devices.js): the simulators and emulators on the left, the chosen one's screen, Run app and its
-   buttons on the right. */
+/* The Devices tab (devices.js): the simulators and emulators on the left, the chosen one's screen and its buttons on the
+   right. The app is run from Run in the sidebar (below). */
 .devices-view { display: flex; height: 100%; min-height: 0; background: var(--panel-bg, var(--bg)); }
 .devices-view[hidden] { display: none; }
 .devices-side { display: flex; flex-direction: column; flex: none; width: 240px; min-height: 0; border-right: 1px solid var(--border); }
@@ -29,14 +29,8 @@
 .devices-name { overflow: hidden; color: var(--text-strong, var(--text)); font-size: var(--font-ui-lg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .devices-meta { color: var(--muted); font-size: var(--font-ui-sm); white-space: nowrap; }
 .devices-actions { display: flex; gap: 6px; }
-.devices-run { display: flex; align-items: center; gap: 6px; padding: 8px 12px 0; }
-.devices-run[hidden] { display: none; }
-.devices-folder { flex: none; width: auto; max-width: 160px; }
-.devices-folder[hidden] { display: none; }
-.devices-command { flex: 1; min-width: 0; font-family: var(--mono, monospace); }
-.devices-reset[hidden] { display: none; }
-.devices-note { margin: 4px 12px 0; color: var(--muted); font-size: var(--font-ui-xs); }
-.devices-note[hidden], .devices-message[hidden] { display: none; }
+.devices-actions .devices-to-run { white-space: nowrap; }
+.devices-message[hidden] { display: none; }
 .devices-message { margin: 8px 12px 0; padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); font-size: var(--font-ui-sm); }
 .devices-message[data-kind="error"], .devices-message[data-kind="screen"] { border-color: var(--danger-border); background: var(--danger-bg); }
 .devices-stage { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; padding: 12px; overflow: hidden; }
@@ -55,3 +49,26 @@
 @container main-panel (max-width: 640px) { .devices-side { width: 180px; } }
 /* The tab's icon: a phone. */
 .work-tab[data-kind="devices"] .main-tab-state::before { mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2.5' width='10' height='19' rx='2.5'/%3E%3Cpath d='M11 18.5h2'/%3E%3C/svg%3E"); -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2.5' width='10' height='19' rx='2.5'/%3E%3Cpath d='M11 18.5h2'/%3E%3C/svg%3E"); }
+
+/* Run on device, in the sidebar's Run under Your app: Run beside the target device, as in an editor's Run view, and the
+   command it types into a terminal, shown as it will run and editable in place. */
+.flow-panel[data-card="device"] { --panel-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2.5' width='10' height='19' rx='2.5'/%3E%3Cpath d='M11 18.5h2'/%3E%3C/svg%3E"); }
+.sidebar .run-app:not([hidden]) ~ .run-device:not([hidden]) { border-top: 1px solid var(--border); }
+.run-device .project-review-launch [hidden] { display: none; }
+.run-device-command { display: flex; align-items: center; gap: 2px; min-width: 0; height: 26px; padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface-raised) 55%, transparent); }
+.run-device-command[hidden] { display: none; }
+.run-device-command:focus-within { border-color: var(--focus, var(--accent)); }
+.run-device-code { flex: 1; min-width: 0; padding: 0; overflow: hidden; background: none; color: var(--text); font: 11.5px var(--mono, monospace); text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.run-device-code.run-device-code-empty { color: var(--faint); font-family: inherit; }
+.run-device-input { flex: 1; min-width: 0; height: 22px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-strong); font: 11.5px var(--mono, monospace); }
+:is(.run-device-code, .run-device-input, .run-device-reset, .run-device-icon)[hidden] { display: none; }
+.run-device .run-device-icon { width: 22px; height: 22px; border-radius: 5px; }
+.run-device .run-device-icon::before { content: ""; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--icon-pencil) center / contain no-repeat; mask: var(--icon-pencil) center / contain no-repeat; }
+.run-device-reset { flex: none; padding: 0 4px; font-size: 11px; }
+.sidebar .run-device .run-device-note { margin: 0; padding: 0; overflow-wrap: anywhere; }
+.run-device-note[hidden] { display: none; }
+.run-device-message { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.run-device-message[hidden] { display: none; }
+.run-device-message[data-kind="error"] { color: var(--danger); }
+/* The status bar names the target device. */
+.status-devices-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

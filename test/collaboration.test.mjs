@@ -312,4 +312,9 @@ test('a Test command in another folder is flagged as not covering the patch',asy
   const folders=env.registry.get(env.first.id).folders;assert.equal(folders.length,2);
   commands.save(env.first.id,{name:'Test',folderId:folders[1].id,command:'true',test:true});
   const plan=env.service.testPlan(env.first.id,solution.id);assert.equal(plan.covers,false);assert.equal(plan.elsewhere.length,1);
+  // Once the patched folder has a command too, that one is offered and run, though the other was marked first (#89).
+  const own=commands.save(env.first.id,{name:'Own',folderId:folders[0].id,command:'grep -q b app.js',test:true});
+  const next=env.service.testPlan(env.first.id,solution.id);assert.equal(next.covers,true);assert.deepEqual(next.elsewhere,[]);assert.equal(next.command.id,own.id);
+  await env.service.runTests(env.first.id,solution.id,{reviewed:true,command:next.command});await env.service.testing.get(solution.id).finished;
+  assert.equal(env.service.testPlan(env.first.id,solution.id).results.at(-1).command,own.command);assert.equal(commands.state(env.first.id).sessions[own.id].status,'exited');
 });

@@ -121,6 +121,20 @@ export class HandoffMonitor {
   // Whether an account check lets a task go there: installed, signed in, and kept apart from the agent's other accounts.
   signedIn(status, { positive = false } = {}) { return Boolean(status?.installed) && (positive ? status.authenticated === true : status.authenticated !== false) && status.isolation !== 'failed' && status.isolation !== 'unsupported'; }
 
+  // The original user request for a task and the capabilities (images, context size, skills) any continuation must fit (#12).
+  taskNeedsFor(c, run) {
+    const routing = globalThis.relayRouting;
+    const request = c.messages.find(message => message.role === 'user' && message.text !== continuationRequest &&
+      (message.runId === run.taskId || c.taskOfRun?.[message.runId] === run.taskId)) || c.messages.find(message => message.role === 'user' && message.runId === run.id);
+    const neededSkills = this.broker.skills?.neededForTask?.(c, { text: request?.text || '', relation: 'continuation' }) || [];
+    const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
+    const needs = routing.taskNeeds(request?.attachments, {
+      ...(contextTokens >= 4000 ? { contextTokens } : {}),
+      ...(neededSkills.length ? { skills: neededSkills } : {}),
+    });
+    return { request, needs };
+  }
+
   async verifiedLocalFallback({ needs = null } = {}) {
     const query = this.localCatalog || this.broker.localCatalog;
     if (typeof query !== 'function') return null;
@@ -252,7 +266,7 @@ export class HandoffMonitor {
     });
     if (!picks.length) return null;
     const base = size ? sizes.indexOf(size) : null;
-    const rank = pick => [base === null ? 0 : Math.abs(tierOf(pick.row) - base), base !== null && tierOf(pick.row) > base ? 1 : 0, routing.modelRating(pick.row)?.ultra ? 1 : 0, pick.row.isDefault ? 0 : 1, -(routing.bindingWindow(pick.quota)?.spendability ?? 0)];
+    const rank = pick => [base === null ? 0 : Math.abs(tierOf(pick.row) - base), base !== null && tierOf(pick.row) > base ? 1 : 0, routing.modelRating(pick.row)?.ultra ? 1 : 0, routing.firstChoice(pick.row, rows) ? 0 : 1, -(routing.bindingWindow(pick.quota)?.spendability ?? 0)];
     const order = (a, b) => { const at = a.findIndex((value, index) => value !== b[index]); return at < 0 ? 0 : a[at] - b[at]; };
     const best = picks.map(pick => [rank(pick), pick]).sort(([a], [b]) => order(a, b))[0][1];
     let account = null;
@@ -284,11 +298,8 @@ export class HandoffMonitor {
       }
     }
     // Continue the original task, rather than classifying the synthetic "continue" prompt as a new request.
-    const request = c.messages.find(message => message.role === 'user' && message.text !== continuationRequest &&
-      (message.runId === run.taskId || c.taskOfRun?.[message.runId] === run.taskId)) || c.messages.find(message => message.role === 'user' && message.runId === run.id);
+    const { request, needs } = this.taskNeedsFor(c, run);
     const outcomes = routing.measuredOutcomes?.(c?.runs) || null;
-    const neededSkills = this.broker.skills?.neededForTask?.(c, { text: request?.text || '', relation: 'continuation' }) || [];
-    const contextTokens = c.lastRun?.contextUsage?.used || c.lastRun?.contextUsage?.lastRequestInput || 0;
     // One row for each agent, bound to one account (#186): the task's own for its agent, whose other models it can move
     // to, and for any other agent the account new tasks use while it has confirmed room, else the one with the most room.
     const read = async (provider, account) => {
@@ -315,27 +326,27 @@ export class HandoffMonitor {
       const nativeSkills = this.broker.nativeSkillsFor?.(c, provider) ?? false;
       const unsupportedSkills = this.broker.skills?.unsupportedFor?.(c, provider, { native: nativeSkills }) || [];
       const quota = routing.assessQuota(usage, null, { threshold });
-      return { provider, account, models, billingSource: status.billingSource, usage, eligible: true, images: this.broker.imageConnection?.(c, provider, status), ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}), room: quota.state === 'ok' ? routing.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100)) : -1 };
+      return { provider, account, ...(status.planType ? { plan: status.planType } : {}), models, billingSource: status.billingSource, usage, eligible: true, images: this.broker.imageConnection?.(c, provider, status), ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), ...(unsupportedSkills.length ? { unsupportedSkills } : {}), room: quota.state === 'ok' ? routing.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100)) : -1 };
     };
     for (const provider of this.broker.availableProviders().filter(value => !exclude.includes(value) && (value !== run.provider || !run.local))) {
       if (provider === run.provider) { const row = await read(provider, this.descriptorFor(provider, run.account)); if (row) candidates.push(row); continue; }
-      let pick = null;
+      const rows = [];
       for (const entry of this.accountOrder(provider)) {
         const row = await read(provider, this.accounts.descriptor(provider, entry.id));
-        if (!row) continue;
-        if (row.room >= 0 && entry.id === this.accounts.defaultId(provider)) { pick = row; break; }
-        if (!pick || row.room > pick.room) pick = row;
+        if (row) rows.push(row);
       }
-      if (pick) candidates.push(pick);
+      const defaultId = this.accounts.defaultId(provider);
+      const pick = rows.find(row => row.room >= 0 && row.account.accountId === defaultId)
+        || rows.reduce((best, row) => !best || row.room > best.room ? row : best, null);
+      if (pick) {
+        const accounts = rows.length > 1 ? rows.map(item => ({ accountId: item.account.accountId, usage: item.usage, billingSource: item.billingSource, eligible: true })) : null;
+        candidates.push(accounts ? { ...pick, accounts } : pick);
+      }
     }
     const savedAssessment = run.routing?.assessment?.tier ? run.routing.assessment : null;
     const tier = savedAssessment?.tier || run.routing?.tier;
     const baseReason = savedAssessment?.reason || String(run.routing?.reason || '').split(' · ').find(part => part && !/^(Moved at a handoff|Moved to another account|Lower model Tier|Best available|Low remaining|Room under|Fits before)/.test(part)) || '';
     const assessment = savedAssessment || (['light', 'standard', 'deep'].includes(tier) ? { tier, ...(run.effort ? { effort: run.effort } : {}), ...(baseReason ? { reason: baseReason } : {}) } : null);
-    const needs = routing.taskNeeds(request?.attachments, {
-      ...(contextTokens >= 4000 ? { contextTokens } : {}),
-      ...(neededSkills.length ? { skills: neededSkills } : {}),
-    });
     const choice = routing.route({ text: request?.text || '', attachments: request?.attachments?.length || 0, needs, assessment, mode, candidates: candidates.map(({ account, room, ...row }) => row), quotaThreshold: threshold, habits: this.broker.usageHabits?.() || null });
     if (choice.error || choice.quota.state !== 'ok' || !atLimit && !choice.handoffLine?.fits) return null;
     const { quota, bindingWindow, handoffLine, alternatives, assessment: _choiceAssessment, ...chosen } = choice;
@@ -635,7 +646,8 @@ export class HandoffMonitor {
         this.broker.emit('notify', { conversationId: c.id, kind: 'started', title: `${sameAgent ? 'Moved' : 'Handed off'} to ${going}`, body: `${from} reached its usage limit, so the task continues with ${going}.` });
         return done(true);
       }
-      const [accounts, localFallback] = await Promise.all([this.subscriptionAccounts(), this.verifiedLocalFallback()]);
+      const { needs } = this.taskNeedsFor(c, run);
+      const [accounts, localFallback] = await Promise.all([this.subscriptionAccounts(), this.verifiedLocalFallback({ needs })]);
       const providers = [...new Set(accounts.map(row => row.provider))];
       if (this.closed || this.broker.running || c.lastRun?.id !== run.id || !this.broker.execution.allows(c, run.execution, { action: 'handoff' })) return done(true);
       if (localFallback) c.localFallback = { ...localFallback, runId: run.id };

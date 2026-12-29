@@ -63,6 +63,63 @@ const catalogs = {
 const fresh = () => ({ available: true, checkedAt: new Date().toISOString(), windows: [{ label: '5-hour', usedPercent: 10 }] });
 const one = (provider, models = catalogs[provider]) => ({ provider, eligible: true, billingSource: 'subscription', models, usage: fresh() });
 
+test('Sol stays first over Terra in every mode when Codex makes Terra its default (Codex 0.165.0, Dec 27, 2026)', () => {
+  // The catalog Codex 0.165.0 reported, in its order: Terra first and the default, Sol "previous generation".
+  const codex = [
+    { id: 'gpt-6.1-terra', displayName: 'GPT-6.1 Terra', description: 'Efficient model that excels at visual understanding and computer use.', isDefault: true, supportedReasoningEfforts: levels(...efforts, 'ultra') },
+    { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Previous generation model for coding and everyday work.', supportedReasoningEfforts: levels(...efforts, 'ultra') },
+    { id: 'gpt-6-astra', displayName: 'GPT-6-Astra', description: 'Previous generation model for complex coding and professional work.', supportedReasoningEfforts: levels(...efforts, 'ultra') },
+    { id: 'gpt-6-sol', displayName: 'GPT-6-Sol', description: 'Legacy model for coding and everyday work.', supportedReasoningEfforts: levels(...efforts, 'ultra') },
+    { id: 'gpt-6-luna', displayName: 'GPT-6-Luna', description: 'Fast and affordable model for easier tasks.', supportedReasoningEfforts: levels(...efforts) },
+  ];
+  const pick = (mode, tier) => route({ text: 'x', assessment: { tier, effort: 'medium', reason: 'rated' }, mode, current: 'codex', candidates: [one('codex', codex)] }).model;
+  for (const mode of ['saver', 'smart', 'ultra']) assert.equal(pick(mode, 'standard'), 'gpt-6.1-sol', `${mode} standard work`);
+  assert.equal(pick('ultra', 'light'), 'gpt-6.1-sol', 'Ultra sends small work to Sol, not Terra.');
+  assert.equal(pick('ultra', 'deep'), 'gpt-6-astra', 'Deep work in Ultra still goes to Astra.');
+  const { firstChoice, listOrder } = globalThis.relayRouting;
+  assert.equal(firstChoice(codex[0], codex), false, 'Codex marking Terra default doesn\'t make it the first choice next to Sol.');
+  assert.equal(firstChoice(codex[0], codex.filter(row => !/sol/.test(row.id))), true, 'Without Sol, Codex\'s default is the first choice again.');
+  assert.deepEqual(listOrder(codex).map(row => row.id), ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'], 'The model list shows Sol above Terra.');
+  // Terra is still the fallback when Sol is near its own limit.
+  const tight = { ...one('codex', codex), usage: { available: true, checkedAt: new Date().toISOString(), windows: [{ label: '5-hour', usedPercent: 10 }, { label: 'GPT-6.1-Sol weekly', model: 'gpt-6.1-sol', usedPercent: 99 }] } };
+  const fallback = route({ text: 'x', assessment: { tier: 'standard', effort: 'medium', reason: 'rated' }, mode: 'smart', current: 'codex', candidates: [tight] });
+  assert.notEqual(fallback.model, 'gpt-6.1-sol');
+});
+
+test('Codex 0.180.0: the newest Astra and Sol come first, the older ones after them (Dec 27, 2026)', () => {
+  const row = (id, description, extra = {}) => ({ id, displayName: id, description, supportedReasoningEfforts: levels(...efforts, 'ultra'), ...extra });
+  // The catalog Codex 0.180.0 reported, in its order.
+  const codex = [
+    row('gpt-6.3-astra', 'Our most capable and intuitive model.', { isDefault: true }),
+    row('gpt-6.2-astra', 'Previous generation model for complex coding and professional work.'),
+    row('gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.'),
+    row('gpt-6.1-terra', 'Efficient model that excels at visual understanding and computer use.'),
+    row('gpt-6.1-sol', 'Previous generation model for coding and everyday work.'),
+    row('gpt-6-astra', 'Previous generation model for complex coding and professional work.'),
+    row('gpt-6-sol', 'Legacy model for coding and everyday work.'),
+    row('gpt-6-luna', 'Fast and affordable model for easier tasks.'),
+  ];
+  const pick = (mode, tier, models = codex) => route({ text: 'x', assessment: { tier, effort: 'medium', reason: 'rated' }, mode, current: 'codex', candidates: [one('codex', models)] }).model;
+  for (const mode of ['saver', 'smart', 'ultra']) assert.equal(pick(mode, 'standard'), 'gpt-6.2-sol', `${mode} standard work`);
+  assert.equal(pick('ultra', 'light'), 'gpt-6.2-sol');
+  assert.equal(pick('ultra', 'deep'), 'gpt-6.3-astra');
+  assert.equal(pick('smart', 'deep'), 'gpt-6.2-sol', 'Smart keeps Astra for when weekly room is plentiful.');
+  // Not following Codex's default: with 6.2 Astra marked default, 6.3 Astra is still first.
+  assert.equal(pick('ultra', 'deep', codex.map(item => ({ ...item, isDefault: item.id === 'gpt-6.2-astra' }))), 'gpt-6.3-astra');
+  assert.equal(pick('ultra', 'deep', codex.filter(item => item.id !== 'gpt-6.3-astra')), 'gpt-6.2-astra', 'Without 6.3, 6.2 Astra is next.');
+  assert.equal(pick('smart', 'standard', codex.filter(item => item.id !== 'gpt-6.2-sol')), 'gpt-6.1-sol', 'Without 6.2, 6.1 Sol is next, still ahead of Terra.');
+  assert.deepEqual(globalThis.relayRouting.listOrder(codex).map(item => item.id), codex.map(item => item.id), 'Codex already lists the newest Astra and Sol first in their tiers.');
+  assert.equal(modelTier({ id: 'gemini-4-neon-xhigh' }), 'deep', 'Every Gemini thinking level shares its model\'s rating, XHigh too.');
+
+  // Claude Code 2.1.358, in its order: the short names are Opus 5.6, Sonnet 5.6 and Fable 5.2, ahead of the pinned earlier versions.
+  const claude = ['opus', 'claude-opus-5-5', 'sonnet', 'claude-sonnet-5-5', 'fable', 'haiku', 'claude-fable-5-1'].map(id => ({ id, displayName: id, supportedEffortLevels: efforts }));
+  const claudePick = (mode, tier) => route({ text: 'x', assessment: { tier, effort: 'medium', reason: 'rated' }, mode, current: 'claude', candidates: [one('claude', claude)] }).model;
+  assert.equal(claudePick('smart', 'standard'), 'sonnet');
+  assert.equal(claudePick('smart', 'deep'), 'opus');
+  assert.equal(claudePick('ultra', 'standard'), 'opus');
+  assert.equal(claudePick('ultra', 'deep'), 'fable');
+});
+
 test('Gemini 4 Carbon and Neon, and the older Flash models, are rated from Google\'s model page (#12)', () => {
   const rated = id => globalThis.relayRouting.modelRating({ id });
   assert.deepEqual(['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-medium'].map(id => modelTier({ id })), ['deep', 'deep', 'deep', 'standard', 'light', 'light', 'light']);

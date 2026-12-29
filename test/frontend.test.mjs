@@ -70,7 +70,7 @@ function documentFixture(){
   for(const match of html.matchAll(/<aside id="(\w+-panel)"[^>]*>(?:(?!<\/aside>)[\s\S])*?<div class="panel-tabs"[^>]*>([\s\S]*?)<\/div>/g)){const list=document.createElement('div');list.className='panel-tabs';list.setAttribute('role','tablist');for(const tab of match[2].matchAll(/<button class="panel-tab"[^>]*data-panel="(\w+)" aria-selected="(\w+)"/g)){const button=document.createElement('button');button.className='panel-tab';button.setAttribute('role','tab');button.setAttribute('data-panel',tab[1]);button.dataset.panel=tab[1];button.setAttribute('aria-selected',tab[2]);list.append(button);}document.getElementById(match[1]).append(list);}
   for(const id of ['send-button','stop-button','conversation-state'])document.getElementById(id).append(document.createElement('span'),document.createElement('span'));
   for(const id of ['save-project','save-folder'])document.getElementById(id).append(document.createTextNode('Save '),document.createElement('span'));
-  for(const id of ['sidebar-tab-workspaces','sidebar-tab-run','sidebar-tab-git'])document.getElementById('sidebar-switch').append(document.getElementById(id));
+  for(const id of ['sidebar-tab-workspaces','sidebar-tab-files','sidebar-tab-run','sidebar-tab-git'])document.getElementById('sidebar-switch').append(document.getElementById(id));
   for(const id of ['main-tab-chat','main-tool-tabs','main-tab-new'])document.getElementById('main-tabs').append(document.getElementById(id));
   for(const id of ['tab-divider','tab-beside-title','tab-unsplit','tab-secondary'])document.getElementById('tab-beside').append(document.getElementById(id));
   for(const id of ['tab-primary','tab-beside'])document.getElementById('main-work-area').append(document.getElementById(id));
@@ -129,7 +129,7 @@ async function browser({existing=true,available=true,providers={},authenticated=
           const existing=saved.commands.find(command=>command.id===body.id),id=existing?.id||body.name.toLowerCase().replace(/[^a-z0-9]+/g,'-');
           const command={id,name:body.name,folderId:body.folderId,directory:body.directory||'',command:body.command,...(body.test?{test:true}:{})};
           saved.commands=existing?saved.commands.map(item=>item===existing?command:item):[...saved.commands,command];
-          if(body.test)saved.commands=saved.commands.map(item=>item.id===id?item:(({test,...rest})=>rest)(item));
+          if(body.test)saved.commands=saved.commands.map(item=>item.id===id||item.folderId!==command.folderId?item:(({test,...rest})=>rest)(item));
           return response(clone(command));
         }
         const command=saved.commands.find(item=>item.id===body.id);assert(command,'A command action names a saved command.');
@@ -4151,6 +4151,9 @@ test('routing is chosen as Auto in the model picker or the Agents panel’s Rout
   assert.equal(ui.$('routing-check').disabled,true,'Checking needs a Test command.');assert.match(ui.$('routing-check-hint').textContent,/Needs a test command\. Choose one in Run\./);
   assert.equal(ui.$('routing-check-set').hidden,false);
   ui.window.dispatchEvent(new UIEvent('relay-commands',{detail:{projectId:'project-one',commands:[{id:'dev',command:'npm run dev'},{id:'test',command:'npm test',test:true}]}}));
+  ui.window.dispatchEvent(new UIEvent('relay-commands',{detail:{projectId:'project-one',commands:[{id:'web',command:'npm test',folderId:'web',test:true},{id:'api',command:'make test',folderId:'api',test:true}]}}));
+  assert.match(ui.$('routing-check-hint').textContent,/runs the test command of each folder it changed\. If the tests fail/);
+  ui.window.dispatchEvent(new UIEvent('relay-commands',{detail:{projectId:'project-one',commands:[{id:'test',command:'npm test',test:true}]}}));
   assert.equal(ui.$('routing-check').disabled,false,'A Test command saved in Run shows at once.');assert.match(ui.$('routing-check-hint').textContent,/runs npm test\. If the tests fail, routing retries once/);
   assert.equal(ui.$('routing-check-set').hidden,true);
   ui.$('routing-check').checked=true;ui.fire('routing-check','change');await flush();await flush();
@@ -8255,6 +8258,71 @@ test('a Plan card built on a contract or schema that changed says so, names the 
   assert.equal(note(), ''); assert.equal(action('Check again'), undefined);
 });
 
+test('the Plan offers a folder’s own test command before its cards run, and on a card that wasn’t tested (#89)', async () => {
+  const ui = await browser({ boardUI: true, commandsUI: true, wide: true }), posted = [];
+  const id = n => `e0000000-0000-4000-8000-00000000000${n}`;
+  const card = (n, title, column, extra = {}) => ({ id: id(n), title, column, notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: n, attempts: [], ...extra });
+  const untested = { result: { status: 'complete', summary: 'Built it.', files: 2, tests: 'unverified' } };
+  const board = { revision: 1, access: { mode: 'edit', approvalPolicy: 'ask' }, folders: [{ id: 'frontend', name: 'Frontend' }, { id: 'backend', name: 'Backend' }], limits: {}, cards: [
+    card(1, 'Build the page', 'ready'), card(2, 'Serve the API', 'ready', { folderId: 'backend', check: 'make test' }), card(3, 'Read it all', 'ready', { folderId: 'backend', role: 'reviewer' }),
+    card(4, 'Add the footer', 'done', { ...untested, taskState: { id: 't4', status: 'complete', tests: 'unverified', provider: 'codex' } }),
+    card(5, 'Add the route', 'done', { folderId: 'backend', ...untested, taskState: { id: 't5', status: 'complete', tests: 'unverified', provider: 'codex' } }),
+  ] };
+  ui.setIntercept((request, next) => {
+    if (request.path === '/api/board') return response(board);
+    if (request.path.startsWith('/api/board/')) { posted.push(request.path); return response({ board, card: board.cards[0] }); }
+    return next();
+  });
+  await ui.window.relayUI.refresh(); await ui.window.relayCommands.refresh(); await flush();
+  ui.$('open-plan').click(); await flush();
+  const face = n => ui.$('board-columns').querySelectorAll('.board-card').find(item => item.dataset.card === id(n));
+  const drawer = () => ui.$('board-drawer-body'), offers = () => drawer().querySelectorAll('.board-tests');
+  const action = text => [...(ui.$('board-drawer-actions')?.querySelectorAll('button') || []), ...drawer().querySelectorAll('button')].find(item => item.textContent === text);
+  const saves = () => ui.requests.filter(request => request.path === '/api/commands/save');
+  // An accepted card that wasn't tested: nothing to check it with yet, so it offers the command, not Check again.
+  face(5).click(); await flush(); await flush();
+  assert.equal(offers().length, 1); assert.match(offers()[0].textContent, /No test command for Backend/); assert.match(offers()[0].textContent, /That’s why this card wasn’t tested/);
+  assert.equal(action('Check again'), undefined);
+  // Before a run: one offer for the folder, none for a card with its own test command or for a review.
+  ui.$('board-run-ready').click(); await flush(); await flush();
+  assert.equal(offers().length, 1); assert.match(offers()[0].textContent, /No test command for Frontend/);
+  assert.equal(saves().length, 0, 'Nothing is saved until you choose it.');
+  action('Use npm run test').click(); await flush(); await flush();
+  assert.deepEqual(saves().at(-1).body, { name: 'test', command: 'npm run test', folderId: 'frontend', directory: '', test: true });
+  assert.equal(offers().length, 0); assert.match(drawer().textContent, /Finished cards are tested with npm run test in Frontend\./);
+  assert.equal(ui.requests.filter(request => request.path === '/api/commands/start').length, 0, 'Choosing it runs nothing.');
+  assert.equal(posted.some(item => /\/(run|recheck)$/.test(item)), false);
+  // The untested card in that folder can now be checked again; the other folder's still needs a command of its own.
+  face(4).click(); await flush();
+  assert.equal(offers().length, 0); action('Check again').click(); await flush();
+  assert.equal(posted.at(-1), `/api/board/cards/${id(4)}/recheck`);
+  face(5).click(); await flush();
+  action('Another…').click(); await flush();
+  const field = drawer().querySelector('.board-tests-input'); field.value = 'make check'; field.dispatchEvent(new UIEvent('input')); field.dispatchEvent(new UIEvent('keydown', { key: 'Enter' })); await flush(); await flush();
+  assert.deepEqual(saves().at(-1).body, { name: 'test Backend', command: 'make check', folderId: 'backend', directory: '', test: true }, 'A name already taken says which folder it is for.');
+  assert.ok(action('Check again'));
+});
+
+test('a Plan across two folders takes both test commands in one click (#89)', async () => {
+  const ui = await browser({ boardUI: true, commandsUI: true, wide: true });
+  const card = (n, title, folderId) => ({ id: `e1000000-0000-4000-8000-00000000000${n}`, title, column: 'ready', notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId, dependsOn: [], checks: [], revision: 1, order: n, attempts: [] });
+  const board = { revision: 1, access: { mode: 'edit', approvalPolicy: 'ask' }, folders: [{ id: 'frontend', name: 'Frontend' }, { id: 'backend', name: 'Backend' }], limits: {}, cards: [card(1, 'Build the page', 'frontend'), card(2, 'Serve the API', 'backend')] };
+  ui.setIntercept((request, next) => request.path === '/api/board' ? response(board) : request.path.startsWith('/api/board/') ? response({ board }) : next());
+  await ui.window.relayUI.refresh(); await ui.window.relayCommands.refresh(); await flush();
+  ui.$('open-plan').click(); await flush();
+  ui.$('board-run-ready').click(); await flush(); await flush();
+  const drawer = () => ui.$('board-drawer-body'), offers = () => drawer().querySelectorAll('.board-tests');
+  assert.equal(offers().length, 1, 'One box, whatever the number of folders.'); assert.match(offers()[0].textContent, /No test command for Frontend and Backend/);
+  // Another command is typed in the box itself, without leaving the Plan; Escape puts the suggestion back.
+  const press = text => drawer().querySelectorAll('button').find(item => item.textContent === text).click(), field = () => drawer().querySelector('.board-tests-input');
+  press('Another…'); await flush(); assert.equal(field().getAttribute('aria-label'), 'Test command for Frontend');
+  field().dispatchEvent(new UIEvent('keydown', { key: 'Escape' })); await flush(); assert.equal(field(), null); assert.equal(ui.$('board-drawer').hidden, false, 'The panel stays open.');
+  press('Use both'); for (let n = 0; n < 6; n++) await flush();
+  assert.deepEqual(ui.requests.filter(request => request.path === '/api/commands/save').map(request => [request.body.name, request.body.folderId, request.body.test]), [['test', 'frontend', true], ['test Backend', 'backend', true]]);
+  assert.equal(offers().length, 0); assert.match(drawer().textContent, /tested with npm run test in Frontend and npm run test in Backend/);
+  assert.equal(ui.requests.some(request => request.path === '/api/commands/start'), false);
+});
+
 test('the board shows a workspace’s cards in five columns, runs exactly the cards chosen and leaves accepting to you (#132)', async () => {
   const ui = await browser({ boardUI: true, wide: true }), posted = [];
   const card = (id, title, column, extra = {}) => ({ id, title, column, notes: '', priority: 'normal', agent: { provider: 'codex', model: null, effort: null }, folderId: 'frontend', dependsOn: [], checks: [], revision: 1, order: 1, attempts: [], ...extra });
@@ -11169,7 +11237,7 @@ test('Plan Review and merge, Merge, and Accept show immediate progress feedback 
 });
 
 test('shared sidebar project bar switches workspace and folder across Files, Run and Git, replaces Git repo dropdown, and opens with ⌘P', async () => {
-  const ui = await browser({ moreProjects: true, tabsUI: true, filesUI: true, commandsUI: true, insights: true });
+  const ui = await browser({ moreProjects: true, desktop: true, windows: {}, tabsUI: true, filesUI: true, commandsUI: true, insights: true });
   // Mark project-two as running with a pending approval so badges show in the quick switcher.
   ui.projects[1].runningConversationId = 'conv-two';
   ui.projects[1].pendingApprovals = 2;
@@ -11187,10 +11255,12 @@ test('shared sidebar project bar switches workspace and folder across Files, Run
   await ui.window.relayUI.post('/api/commands/save', { name: 'site', command: 'npm run dev', folderId: 'frontend', directory: '' }, 'project-one');
   await ui.window.relayUI.post('/api/commands/save', { name: 'api', command: 'npm run api', folderId: 'backend', directory: '' }, 'project-one');
 
-  // Hidden on Workspaces, visible on Files with All folders selected for a multi-folder workspace.
-  assert.equal(ui.$('sidebar-project-bar').hidden, true);
-  ui.$('sidebar-tab-files').click(); await flush();
+  // The shared switcher stays visible on Workspaces and each tool, including background approvals.
+  assert.equal(ui.window.relaySidebar.active(), 'workspaces');
   assert.equal(ui.$('sidebar-project-bar').hidden, false);
+  assert.equal(ui.$('sidebar-other-status').hidden, false);
+  assert.equal(ui.$('sidebar-other-status').textContent, '2');
+  ui.$('sidebar-tab-files').click(); await flush();
   assert.equal(ui.$('sidebar-project-name').textContent, 'Example workspace');
   assert.equal(ui.$('sidebar-folder-trigger').hidden, false);
   assert.equal(ui.$('sidebar-folder-name').textContent, 'All folders');
@@ -11234,12 +11304,19 @@ test('shared sidebar project bar switches workspace and folder across Files, Run
   assert.equal(ui.$('sidebar-folder-name').textContent, 'Frontend');
   assert.match(ui.$('git-content').textContent, /app\.js/);
 
-  // ⌘P opens the quick switcher with workspaces, indented folders and approval badges; filtering + Enter switches workspace while staying on Git.
+  // ⌘P opens the quick switcher with workspaces and approval badges; filtering + Enter switches workspace while staying on Git.
   ui.document.dispatchEvent(new UIEvent('keydown', { key: 'p', ctrlKey: true })); await flush();
   assert.equal(ui.$('sidebar-project-popover').matches(':popover-open'), true);
   const allRows = ui.$('sidebar-project-list').querySelectorAll('[role="option"]');
-  assert.deepEqual(allRows.map(node => [node.dataset.kind, node.querySelector('.sidebar-switcher-name').textContent]), [['workspace', 'Example workspace'], ['folder', 'Frontend'], ['folder', 'Backend'], ['workspace', 'Other workspace']]);
-  assert.equal(allRows[3].querySelector('.workspace-approval-badge')?.textContent, '2', 'Pending approval badge appears in the quick switcher.');
+  assert.deepEqual(allRows.map(node => [node.dataset.kind, node.querySelector('.sidebar-switcher-name').textContent]), [['workspace', 'Example workspace'], ['workspace', 'Other workspace']]);
+  assert.equal(allRows[1].querySelector('.workspace-approval-badge')?.textContent, '2', 'Pending approval badge appears in the quick switcher.');
+  const winButtons = ui.$('sidebar-project-list').querySelectorAll('[data-action="open-window"]');
+  assert.deepEqual(winButtons.map(node => node.dataset.projectId), ['project-two'], 'Other workspaces expose a direct Open in new window button.');
+  winButtons[0].click(); await flush();
+  assert.deepEqual(ui.windowOpens, ['project-two']);
+  assert.equal(ui.state().projectId, 'project-one', 'Popping out another workspace leaves this window on its current workspace.');
+  assert.equal(ui.$('sidebar-project-popover').matches(':popover-open'), false);
+  ui.document.dispatchEvent(new UIEvent('keydown', { key: 'p', ctrlKey: true })); await flush();
   ui.$('sidebar-project-filter').value = 'oth';
   ui.fire('sidebar-project-filter', 'input');
   assert.deepEqual(ui.$('sidebar-project-list').querySelectorAll('[role="option"]').map(node => node.querySelector('.sidebar-switcher-name').textContent), ['Other workspace']);
@@ -11250,19 +11327,11 @@ test('shared sidebar project bar switches workspace and folder across Files, Run
   assert.equal(ui.$('sidebar-project-name').textContent, 'Other workspace');
   assert.equal(ui.$('sidebar-folder-trigger').hidden, true, 'Single-folder workspace hides the folder part of the bar.');
 
-  // From Other workspace on Git, jumping directly to Backend inside Example workspace switches both in one step.
+  // Folder names do not appear in or match the workspace switcher.
   ui.$('sidebar-project-trigger').click(); await flush();
   ui.$('sidebar-project-filter').value = 'back';
   ui.fire('sidebar-project-filter', 'input');
-  const backRows = ui.$('sidebar-project-list').querySelectorAll('[role="option"]');
-  assert.deepEqual(backRows.map(node => [node.dataset.kind, node.querySelector('.sidebar-switcher-name').textContent]), [['workspace', 'Example workspace'], ['folder', 'Backend']]);
-  ui.$('sidebar-project-filter').dispatchEvent(new UIEvent('keydown', { key: 'ArrowDown' }));
-  ui.$('sidebar-project-filter').dispatchEvent(new UIEvent('keydown', { key: 'Enter' })); await flush(); await flush();
-  assert.equal(ui.state().projectId, 'project-one');
-  assert.equal(ui.window.relayUI.sidebarLevel(), 'folder');
-  assert.equal(ui.window.relayUI.selectedFolderId(), 'backend');
-  assert.equal(ui.window.relaySidebar.active(), 'git');
-  assert.equal(ui.$('sidebar-folder-name').textContent, 'Backend');
+  assert.equal(ui.$('sidebar-project-list').querySelectorAll('[role="option"]').length, 0);
 });
 
 test('right-clicking a link or file path in a terminal, or a file in the Files panel, opens the link or file menu', async () => {

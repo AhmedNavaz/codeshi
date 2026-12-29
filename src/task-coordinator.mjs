@@ -836,7 +836,7 @@ export class TaskCoordinator {
     // A Plan card's own test command (the one on its card) is what tests it; without one, the command marked in Run is.
     const own = task.board ? ownCheck(this.stepOf(c, task).step?.check, task.folderPath) : '';
     if (own) command = { command: own, directory: '' };
-    else try { command = this.tests?.saved?.(); } catch { /* No Run panel, no command. */ }
+    else try { command = this.tests?.saved?.(task.folderId); } catch { /* No Run panel, no command. */ }
     if (!command?.command) return { reason: task.board ? 'The card has no test command and none is marked in the Run panel, so Codeshi didn’t check it.' : 'No test command is marked in the Run panel, so Codeshi didn’t check this step.' };
     if (!this.main.execution.allows(c, task.execution, { action: 'check', sequence: true })) return { reason: 'This task’s execution policy doesn’t allow automatic checks.' };
     if (!task.repoRoot || !fs.existsSync(task.repoRoot)) return { reason: `${task.folderName} isn’t a Git repository, so its tests can’t run on a separate copy.` };
@@ -1146,7 +1146,7 @@ export class TaskCoordinator {
   review(c, id) {
     const task = this.reviewable(c, id), { result, plan } = this.planFor(c, task);
     if (result !== task.result) this.update(c, task, { result });
-    const command = this.tests?.saved?.(), check = task.check?.digest === plan.digest ? task.check : null;
+    const command = this.tests?.saved?.(task.folderId), check = task.check?.digest === plan.digest ? task.check : null;
     return { files: plan.files, digest: plan.digest, conflicts: plan.conflicts, check, canCheck: Boolean(command?.command), testCommand: command?.command || null, testing: this.checking.has(task.id), folder: task.folderName, resolve: this.resolvable(task, plan), task: this.public(task) };
   }
   // Whether the task's own agent can settle its conflicts in its copy, or why not, and how far resolving has got:
@@ -1203,8 +1203,8 @@ export class TaskCoordinator {
     return { started: true, files: marked.length, task: this.public(task) };
   }
   async check(c, id, { digest } = {}) {
-    const task = this.reviewable(c, id), command = this.tests?.saved?.();
-    if (!command?.command) throw fail('Mark a test command in the Run panel first.');
+    const task = this.reviewable(c, id), command = this.tests?.saved?.(task.folderId);
+    if (!command?.command) throw fail(`Mark a test command for ${task.folderName} in the Run panel first.`);
     if (this.checking.has(task.id)) throw fail('These tests are already running.');
     const { plan } = this.planFor(c, task);
     if (plan.digest !== digest) throw fail('The changes moved since you reviewed them. Review them again.');

@@ -11,9 +11,10 @@
   function report() {
     scheduled = false;
     const state = api.getState(), offered = !$('continuation').hidden && !$('continue-button').disabled;
+    const collapsed = Boolean($('app-shell')?.classList.contains('sidebar-collapsed'));
     const menu = {
       workspace: Boolean(state.projectId), running: api.isRunning(), agent: state.provider, codex: usable('select-codex'), claude: usable('select-claude'), gemini: usable('select-gemini'),
-      continue: offered ? state.continuationProvider || state.provider : null, files: !$('explorer').hidden && !$('file-tree').hidden, git: !$('git-panel').hidden, terminal: Boolean(window.relayTerminal?.isOpen?.() || ($('terminal-panel') && !$('terminal-panel').hidden)),
+      continue: offered ? state.continuationProvider || state.provider : null, files: !collapsed && !$('explorer').hidden && !$('file-tree').hidden, git: !collapsed && !$('git-panel').hidden, terminal: Boolean(window.relayTerminal?.isOpen?.() || ($('terminal-panel') && !$('terminal-panel').hidden)),
       imports: usable('open-import'), export: usable('open-export'),
       // The menu takes names of up to 120 characters, the longest a workspace can be renamed to.
       workspaces: api.filteredProjects().slice(0, 9).map(project => ({ name: project.name.slice(0, 120) || 'Workspace', current: project.id === state.projectId })),
@@ -25,10 +26,11 @@
   const schedule = () => { if (!scheduled) { scheduled = true; Promise.resolve().then(report); } };
   window.addEventListener('relay-state', schedule);
   // These change what the menu shows without a relay-state event.
-  for (const [id, type] of [['open-git', 'click'], ['toggle-side-panel', 'click'], ['workspace-search', 'input'], ['workspace-search', 'keydown']]) $(id)?.addEventListener(type, schedule);
+  for (const [id, type] of [['open-git', 'click'], ['toggle-sidebar', 'click'], ['toggle-side-panel', 'click'], ['workspace-search', 'input'], ['workspace-search', 'keydown']]) $(id)?.addEventListener(type, schedule);
   // Tabs and sidebar tools say when they show, hide or switch, however that happened.
   window.addEventListener('relay-panel', schedule);
   window.addEventListener('relay-sidebar', schedule);
+  window.addEventListener('relay-layout', schedule);
   window.addEventListener('relay-tabs', schedule);
   window.addEventListener('relay-files', schedule);
   window.addEventListener('relay-flow', schedule);

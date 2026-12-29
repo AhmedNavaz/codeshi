@@ -379,6 +379,11 @@
     const state = api.getState(), level = api.sidebarLevel?.() || 'single', chosen = api.selectedFolderId?.();
     if (finishedProject !== state.projectId) { finishedProject = state.projectId; showAllFinished = false; }
     section.hidden = !state.projectId || window.relayExperimental?.enabled('tasks') === false;
+    const unavailable = $('tasks-unavailable');
+    if (unavailable) {
+      unavailable.hidden = !section.hidden;
+      unavailable.textContent = !state.projectId ? 'Choose a workspace to see its tasks.' : 'Enable Tasks in experimental settings to use this panel.';
+    }
     // A folder shows its own tasks. The main conversation spans every folder, so it shows with the workspace.
     const shown = level === 'folder' ? listed().filter(task => task.folderId === chosen) : listed();
     const shownRaces = racesIn(level === 'folder' ? tasks().filter(task => task.folderId === chosen) : tasks());
@@ -714,7 +719,7 @@
     const failed = Boolean(check && check.status !== 'passed');
     $('task-merge-check').textContent = conflicts ? (can ? (unresolved ? `If ${agent} asked you something, answer it in this ${kind}’s chat. Or resolve again from where it began.` : `${agent} can combine both versions in this ${kind}’s copy, and asks you where they really disagree. ${folder} isn’t touched, and you still merge.`) : resolve?.why || '')
       : testing ? 'Running the tests on the combined result…'
-      : !canCheck ? 'No test command is marked in the Run panel, so the combined result can’t be checked.' : check ? (check.status === 'passed' ? `Tests passed on the combined result: ${check.command}` : `Tests ${check.status === 'timed-out' ? 'didn’t finish' : 'failed'} on the combined result: ${check.command}`) : `Run ${testCommand} on the combined result, in a temporary copy.`;
+      : !canCheck ? `No test command is marked for ${folder} in Run, so the combined result can’t be checked.` : check ? (check.status === 'passed' ? `Tests passed on the combined result: ${check.command}` : `Tests ${check.status === 'timed-out' ? 'didn’t finish' : 'failed'} on the combined result: ${check.command}`) : `Run ${testCommand} on the combined result, in a temporary copy.`;
     $('task-merge-check').dataset.status = conflicts || testing ? '' : check?.status || '';
     $('task-merge-output').hidden = !failed || !check.output; $('task-merge-output').textContent = failed ? check.output : '';
     $('task-merge-test').hidden = !canCheck || Boolean(conflicts) || testing;

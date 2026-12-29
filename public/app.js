@@ -3621,7 +3621,7 @@
   window.relayUI = {
     jumpToRun, jumpToMessage, loadEarlierMessages, loadToRun, loadToMessage,
     getState: () => state, describeActivity: parseActivity, api, post, refresh, sendTo, renderSidebar: () => renderWorkspaceList(), renderControls, showNotice, selectProject, selectScope, openInWindow, refreshAccounts, refreshProjects, announce, selectedFolderId: () => selectedFolderId(), selectFolder, highlightLines,
-    commands, isRunning, filteredProjects, openWorkspaceMenu, wireWorkspaceButton, setRouting, routeFor, planAgain: again => run(false, again), stopRun: () => stop(), showSidePanel, setTask, openTaskDraft, sidebarLevel: () => sidebarLevelFor(), showFolderLevel: () => { setSidebarLevel(state.projectId, 'folder'); renderWorkspaceList(); window.dispatchEvent(new CustomEvent('relay-state')); },
+    commands, isRunning, filteredProjects, openWorkspaceMenu, openWorkspaceOptions, workspaceContextMenu, wireWorkspaceButton, setRouting, routeFor, planAgain: again => run(false, again), stopRun: () => stop(), showSidePanel, setTask, openTaskDraft, sidebarLevel: () => sidebarLevelFor(), showFolderLevel: () => { setSidebarLevel(state.projectId, 'folder'); renderWorkspaceList(); window.dispatchEvent(new CustomEvent('relay-state')); },
     ensureConversation: ensureCanonicalConversation, openFolderFile,
     // Sends text in the open conversation as if typed, such as an answer to a Plan card's questions (#162). A draft already
     // in the box isn't replaced: the text goes after it, unsent, and 'drafted' says so. true once the message is accepted.

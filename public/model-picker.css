@@ -431,3 +431,5 @@
   color: var(--on-accent);
   font-size: 12px;
 }
+/* A newer version of this agent is out. */
+.picker-update .picker-row-name { color: var(--accent); }

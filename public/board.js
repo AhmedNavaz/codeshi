@@ -237,6 +237,11 @@
     const task = card.taskState;
     return card.needsRecheck === true && ['review', 'done'].includes(card.column) && task?.tests !== 'running' && (task?.status === 'integrated' || (task?.status === 'complete' && !task.hasWorktree));
   };
+  // An accepted card that was never tested can be tested now that there is a command for it (#89).
+  const canTest = card => {
+    const task = card.taskState;
+    return card.column === 'done' && !card.needsRecheck && task?.tests === 'unverified' && (task.status === 'integrated' || (task.status === 'complete' && !task.hasWorktree)) && Boolean(card.check?.trim() || window.relayCommands?.testFor?.(card.folderId));
+  };
   function recheckOf(card) {
     if (!card.needsRecheck || card.draft || !['review', 'done'].includes(card.column)) return null;
     const by = card.invalidatedBy || {}, kind = by.kind === 'schema' ? 'schema' : 'contract', source = by.cardId ? cardBy(by.cardId) : null;
@@ -604,7 +609,7 @@
     shared = { maxWorkingMinutes: typed(policy.maxWorkingMinutes), maxTokens: typed(policy.maxTokens), maxSpendUSD: typed(policy.maxSpendUSD) };
     render(); focusDrawer();
   }
-  function closeDrawer() { if (dirty() && !window.confirm('Leave this card without saving your changes?')) return; const was = selected, back = opener; opener = null; selected = null; draft = null; failure = ''; suggestConfirm = null; render(); if (!was) return; const face = [...(shownCards()?.querySelectorAll(view === 'outline' ? '.board-outline-card' : '.board-card') || [])].find(item => item.dataset.card === was); if (face) face.focus(); else if (back?.isConnected && !back.hidden && !back.disabled && (!back.checkVisibility || back.checkVisibility())) back.focus(); }
+  function closeDrawer() { if (dirty() && !window.confirm('Leave this card without saving your changes?')) return; typedTest = null; const was = selected, back = opener; opener = null; selected = null; draft = null; failure = ''; suggestConfirm = null; render(); if (!was) return; const face = [...(shownCards()?.querySelectorAll(view === 'outline' ? '.board-outline-card' : '.board-card') || [])].find(item => item.dataset.card === was); if (face) face.focus(); else if (back?.isConnected && !back.hidden && !back.disabled && (!back.checkVisibility || back.checkVisibility())) back.focus(); }
   // Where the cards are drawn in the view now showing, so focus goes back to the card whose drawer closed in any view.
   const shownCards = () => view === 'canvas' ? $('board-space') : view === 'outline' ? $('board-outline') : $('board-columns');
 
@@ -860,7 +865,7 @@
     producesPick = choose('What it produces', PRODUCES, draft.artifact || '', value => { draft.artifact = value || null; drawRoleWarn(); });
     drawRoleWarn();
     parts.push(roleRow, roleWarn);
-    parts.push(slot(labelled('Test command', check, 'Runs when the agent finishes. If it passes, the cards after this one can start; if it fails, they wait for you. Empty uses the command marked in Run.'), 'side'), slot(labelled('Produces', producesPick, 'Its report is passed to the cards after it as this.'), 'side'), slot(labelled('Group', groupRow, 'A phase. The List runs and stops a group together.'), 'side'));
+    parts.push(slot(labelled('Test command', check, 'Runs when the agent finishes. If it passes, the cards after this one can start; if it fails, they wait for you. Empty uses the one marked for its folder in Run.'), 'side'), slot(labelled('Produces', producesPick, 'Its report is passed to the cards after it as this.'), 'side'), slot(labelled('Group', groupRow, 'A phase. The List runs and stops a group together.'), 'side'));
     // Labels are only for you to sort by: the agent isn't told them.
     labelsField.dataset.slot = 'side'; labelsField.append(node('span', 'board-field-note', 'Only for you to sort by. The agent isn’t told them.'));
     parts.push(labelsField, privacyField);
@@ -1193,7 +1198,7 @@
     if (card.column === 'done' && card.taskState) quiet.append(link(button('Show the conversation', () => openTask(card))));
     if (card.column === 'done') {
       // An accepted card built on a contract or schema that changed (#89) is checked again where it is, without reopening it.
-      if (canRecheck(card)) row.append(checkAgain(card));
+      if (canRecheck(card) || canTest(card)) row.append(checkAgain(card));
       if (card.taskState?.holds && card.taskState.tests !== 'running') row.append(continueAnyway(card));
       row.append(move('Reopen', 'ready', undefined, 'Reopening…'), ...(card.agent || inFlow() ? [scheduleButton(card)] : []));
     }
@@ -1585,7 +1590,7 @@
     const chipItems = [fileFact && { text: fileFact }, testFact && { text: testFact, title: testCmd ? `Command: ${testCmd}` : '' }, stateFact && { text: stateFact }].filter(Boolean);
     const chips = node('ul', 'board-result-facts'); chips.setAttribute('aria-label', 'What it changed and how it was tested');
     chips.append(...chipItems.map(({ text, title }) => { const li = node('li', '', text); if (title) li.title = title; return li; }));
-    box.append(head, chips);
+    box.append(head, chips, ...(tests === 'unverified' && ok ? testOffer([card], { finished: true }) : []));
     const usage = usageWords(card.taskState?.usage);
     if (usage.length) box.append(node('p', 'board-result-usage', `Used: ${usage.join(' · ')}`));
     box.append(...changedFilesBox(card, currentReply, files, integration), ...evidenceBox(card, currentReply));
@@ -1820,6 +1825,79 @@
   }
 
   // Run Ready: the Ready cards with a box each. A card that waits for one that isn't done must run with it.
+  // ---- A test command for the cards (#89)
+  // A card without its own test command uses the one marked for its folder in Run. With neither, it finishes as Not tested
+  // and the cards after it start anyway, so the Plan offers the folder's own test script, once for every card there.
+  // Nothing is saved until you choose it, and nothing runs then either.
+  const suggestedTests = new Map(); let testsSeen = 0, testsMarked = '', typedTest = null;
+  const testsItself = card => Boolean(card.folderId) && !card.check?.trim() && !['reviewer', 'design'].includes(card.role);
+  function untestedFolders(list) {
+    const run = window.relayCommands;
+    if (!run?.loaded?.() || board?.access?.mode === 'read') return [];
+    return [...new Set(list.filter(testsItself).map(card => card.folderId))].filter(id => folderName(id) && !run.testFor(id));
+  }
+  function suggestedTest(folderId) {
+    const key = `${project}:${folderId}`, from = era;
+    if (!suggestedTests.has(key)) {
+      suggestedTests.set(key, undefined);
+      window.relayCommands.suggestTest(folderId).catch(() => null).then(found => { suggestedTests.set(key, found); if (from === era) { testsSeen++; if (showing) render(); } });
+    }
+    return suggestedTests.get(key);
+  }
+  // chosen: [folderId, suggestion] for each folder to save one for.
+  async function useTests(chosen, said$, pending) {
+    if (busy) return;
+    const from = era; busy = true; busyAction = pending; failure = ''; render();
+    try { for (const [folderId, suggestion] of chosen) { if (from !== era) return; await window.relayCommands.useTest(folderId, suggestion); } if (from === era) { typedTest = null; testsSeen++; api.announce(said$); } }
+    catch (error) { if (from === era) failure = error.message; }
+    finally { busy = false; busyAction = null; render(); }
+  }
+  // One box for every folder without a command, so a Plan across several is settled in one go.
+  function testOffer(list, { finished = false } = {}) {
+    const folders = untestedFolders(list).map(id => ({ id, name: folderName(id), suggestion: suggestedTest(id) }));
+    if (!folders.length) return [];
+    const several = folders.length > 1, names = listed(folders.map(item => item.name)), box = node('section', 'board-tests'), found = folders.filter(item => item.suggestion);
+    box.setAttribute('aria-label', `Tests for ${names}`);
+    box.append(node('p', 'board-tests-title', `No test command for ${names}`), node('p', 'board-tests-note', finished
+      ? 'That’s why this card wasn’t tested. Choose one, then check the card again.'
+      : 'Cards there will finish as Not tested. With a command, each finished card is tested on a temporary copy, and if it fails, the cards after it wait for you.'));
+    for (const { id, name, suggestion } of folders) {
+      const row = node('div', 'board-tests-row');
+      if (several) { const label = node('span', 'board-tests-folder', name); label.title = name; row.append(label); }
+      if (suggestion) {
+        const use = busyButton(button(`Use ${suggestion.command}`, () => useTests([[id, suggestion]], finished ? 'Test command saved. Choose Check again to test this card.' : `Cards in ${name} will be tested with ${suggestion.command}.`, `tests:${id}`), 'secondary-button'), `tests:${id}`, 'Saving…');
+        use.title = `Found in ${name}. Saved in Run and used for every card there. Nothing runs now.`; use.disabled = busy;
+        if (several) use.setAttribute('aria-label', `Use ${suggestion.command} for ${name}`);
+        row.append(use);
+      }
+      if (typedTest?.folderId === id) {
+        const field = node('input', 'board-input board-tests-input'), save = () => { const command = typedTest?.command.trim(); if (!command) { field.focus(); return; } useTests([[id, { name: 'test', command }]], `Cards in ${name} will be tested with ${command}.`, `tests:${id}`); };
+        field.value = typedTest.command; field.maxLength = 300; field.placeholder = 'For example, make test'; field.setAttribute('aria-label', `Test command for ${name}`); field.disabled = busy;
+        field.addEventListener('input', () => { typedTest.command = field.value; });
+        field.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); typedTest = null; testsSeen++; render(); } });
+        const keep = busyButton(button('Save', save, 'secondary-button'), `tests:${id}`, 'Saving…'); keep.disabled = busy;
+        row.replaceChildren(...(several ? [row.firstChild] : []), field, keep);
+      } else {
+        const other = button(suggestion ? 'Another…' : 'Enter a command…', () => { typedTest = { folderId: id, command: '' }; testsSeen++; render(); $('board-drawer-body').querySelector('.board-tests-input')?.focus(); }, suggestion ? 'text-link' : 'secondary-button');
+        other.setAttribute('aria-label', `${suggestion ? 'Enter another test command' : 'Enter a test command'} for ${name}`);
+        other.disabled = busy; row.append(other);
+      }
+      box.append(row);
+    }
+    if (found.length > 1 && !typedTest) {
+      const all = busyButton(button(found.length === 2 ? 'Use both' : `Use all ${found.length}`, () => useTests(found.map(item => [item.id, item.suggestion]), `Cards in ${listed(found.map(item => item.name))} will be tested.`, 'tests:all'), 'secondary-button'), 'tests:all', 'Saving…');
+      all.title = 'Saves each folder’s test command in Run. Nothing runs now.'; all.disabled = busy;
+      const row = node('div', 'board-tests-row board-tests-all'); row.append(all); box.append(row);
+    }
+    return [box];
+  }
+  window.addEventListener('relay-commands', event => {
+    if (event.detail?.projectId !== project) return;
+    const marked = JSON.stringify([project, (event.detail.commands || []).filter(command => command.test).map(command => [command.folderId, command.command])]);
+    if (marked === testsMarked) return;
+    testsMarked = marked; testsSeen++; if (showing && board) render();
+  });
+
   function runPanel() {
     const ready = cards().filter(card => card.column === 'ready'), parts = [];
     if (!ready.length) { parts.push(node('p', 'board-note', 'Nothing is in Ready. Move cards there, with Auto or an agent each, to run them.')); return parts; }
@@ -1850,6 +1928,9 @@
     const access = board.access, how = access.mode === 'read' ? 'read only' : access.approvalPolicy === 'auto' ? 'can edit files, and approves its own requests' : 'can edit files, and asks before anything that needs approval';
     const chosen = ready.filter(card => picked.has(card.id)), at = board.taskLimits?.maxConcurrent || 2;
     if (flow) parts.push(sharedPanel(() => paintRun()));
+    parts.push(...testOffer(chosen));
+    const tested = [...new Set(chosen.filter(testsItself).map(card => card.folderId))].map(id => ({ name: folderName(id), command: window.relayCommands?.testFor?.(id)?.command })).filter(item => item.command);
+    if (tested.length) parts.push(node('p', 'board-note', `Finished cards are tested with ${listed(tested.map(item => `${item.command} in ${item.name}`))}.`));
     parts.push(node('p', 'board-note', flow
       ? `Only the ticked cards run, in Ready order, each after the cards it waits for pass their tests. Auto picks an agent for a card without one as it starts. Up to ${at} at once; each ${access.mode === 'read' ? 'only reads files' : how}. Nothing is pushed or published.`
       : `Each card runs as its own task with its agent, using this workspace’s access: ${how}. A card that waits for another starts after it, once that one’s tests pass, and is told what it did. Tasks at once in the task limits decides how many run together. Nothing is pushed or published.`));
@@ -2343,7 +2424,7 @@
     // A schedule being written is drawn again only when its kind of time changes, so typing keeps its place.
     if (card) readComments(card.id);
     if (busy) aside.setAttribute('aria-busy', 'true'); else aside.removeAttribute('aria-busy');
-    const key = JSON.stringify([selected, card && [card.column, card.revision, card.reason, card.taskState, card.result, card.updates, card.acceptedAt, card.attempts?.length, card.labels, card.checks, card.commentCount, card.agentComments, card.draft, card.auto, card.routingMode, card.group, card.split, card.subtasks, card.splitting, card.subtasksPaused, card.closed, cards().filter(other => other.dependsOn?.includes(card.id)).map(other => [other.id, other.title, other.column, other.role]), subEdit?.cardId === card.id ? [subEdit.id, subEdit.tier, subEdit.agent] : null, threads.get(card.id)?.length ?? null, schedulesOf(card)], suggestConfirm, board?.suggest, board?.closed, cards().length >= (board?.limits?.cards || 300), selected === 'run' ? [...picked] : null, selected === 'run' ? cards().map(item => [item.id, item.column, item.agent?.provider, item.dependsOn]) : null, selected === 'schedules' ? schedules() : null, selected === 'schedule' ? [sdraft?.id, sdraft?.when.repeat, sdraft?.target] : null, busy, busyAction]);
+    const key = JSON.stringify([selected, testsSeen, card && [card.column, card.revision, card.reason, card.taskState, card.result, card.updates, card.acceptedAt, card.attempts?.length, card.labels, card.checks, card.commentCount, card.agentComments, card.draft, card.auto, card.routingMode, card.group, card.split, card.subtasks, card.splitting, card.subtasksPaused, card.closed, cards().filter(other => other.dependsOn?.includes(card.id)).map(other => [other.id, other.title, other.column, other.role]), subEdit?.cardId === card.id ? [subEdit.id, subEdit.tier, subEdit.agent] : null, threads.get(card.id)?.length ?? null, schedulesOf(card)], suggestConfirm, board?.suggest, board?.closed, cards().length >= (board?.limits?.cards || 300), selected === 'run' ? [...picked] : null, selected === 'run' ? cards().map(item => [item.id, item.column, item.agent?.provider, item.dependsOn]) : null, selected === 'schedules' ? schedules() : null, selected === 'schedule' ? [sdraft?.id, sdraft?.when.repeat, sdraft?.target] : null, busy, busyAction]);
     if (key === drawn) { refreshSave(); return; }
     drawn = key;
     if (selected === 'run') { $('board-drawer-title').textContent = 'Run Ready cards'; body.replaceChildren(...runPanel()); return; }
@@ -2381,7 +2462,7 @@
       const [title, notes, ...others] = head, asked = node('details', 'board-asked');
       asked.append(node('summary', '', 'What it was asked'), ...(notes ? [notes] : []));
       main.append(...part('lead'), ...(title ? [title] : []), ...status(card), asked, ...others);
-    } else main.append(...(card ? status(card) : []), ...part('lead'), ...head);
+    } else main.append(...(card ? status(card) : []), ...(card?.column === 'ready' && !card.draft ? testOffer([card]) : []), ...part('lead'), ...head);
     main.append(...(card ? subtasksPanel(card) : []), ...part('main').slice(locked$(card) ? 3 : 2), ...(card ? afterPanel(card, followUps) : []), ...(card ? [...commentsPanel(card), ...history(card)] : []));
     side.append(...part('side'), ...(card ? cardSchedules(card) : []));
     const columns = node('div', 'board-card-columns'); columns.append(main, side);

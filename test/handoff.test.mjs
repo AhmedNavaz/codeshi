@@ -7,6 +7,7 @@ import test from 'node:test';
 import { scriptCLIs } from './platform.mjs';
 import { Broker } from '../src/broker.mjs';
 import { continuationRequest } from '../src/context.mjs';
+import { AccountRegistry } from "../src/account-registry.mjs";
 import { HandoffMonitor, highest, taskLine } from '../src/handoff.mjs';
 import { limitState } from '../src/resume.mjs';
 
@@ -78,7 +79,8 @@ test('an exhausted window for another model neither blocks an agent nor raises a
 
 test('handoff checks Antigravity additional-folder support in Normal and Flow and preserves the CLI folder limit', async () => {
   const account = { installed: true, authenticated: true, billingSource: 'subscription', source: 'antigravity-acp', capabilities: { additionalDirectories: true } };
-  const broker = { execution: { allows: () => true, current: () => null }, workspace: '/first', workspaces: ['/first', '/second'], availableProviders: () => ['codex', 'gemini'], usageOptions: () => ({}), observeQuota() {}, budget: { refusal: () => null } };
+  const broker = { execution: { allows: () => true, current: () => null }, workspace: '/first', workspaces: ['/first', '/second'], availableProviders: () => ['codex', 'gemini'], usageOptions: () => ({}), imageConnection: () => true,
+      observeQuota() {}, budget: { refusal: () => null } };
   const handoff = new HandoffMonitor(broker, {
     account: async () => account,
     models: async () => ({ models: [{ id: 'gemini-3.8-flash-medium', displayName: 'Gemini Flash', isDefault: true }] }),
@@ -1009,4 +1011,85 @@ test('a Flow wait for a reset goes on with another model of the agent once the l
   await until(() => env.c.lastRun?.model === 'gpt-6.1-terra' && !env.broker.running, 'Terra to continue');
   assert.equal(env.c.lastRun.provider, 'codex'); assert.equal(env.c.resume, null);
   assert(notes(env.c).includes('Codex GPT-6.1 Terra has room, so Codeshi is continuing the task on it while Codex GPT-6.1 Sol waits for its limit to reset.'));
+});
+
+
+test("routed handoffs size destination effort to status.planType, pool secondary accounts, and filter local fallback by task needs (#12)", async () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "throughline-handoff-parity-"));
+  try {
+    const accounts = new AccountRegistry({ dataRoot });
+    const secondary = accounts.add("claude", { label: "Team" });
+    const now = new Date().toISOString(), resetSoon = new Date(Date.now() + 2 * 86400000).toISOString();
+    let claudePlan = "Pro";
+    const broker = {
+      accounts,
+      execution: { allows: () => true, current: () => null, assert() {} },
+      workspace: "/w", workspaces: ["/w"],
+      availableProviders: () => ["codex", "claude"],
+      usageOptions: (_provider, account) => ({ account }),
+      imageConnection: () => true,
+      observeQuota() {},
+      budget: { refusal: () => null },
+      resume: { schedule() {} },
+      message(c, role, text) { c.messages.push({ role, text }); },
+      emit() {},
+    };
+    const handoff = new HandoffMonitor(broker, {
+      account: async (provider, opts) => provider === "claude"
+        ? { installed: true, authenticated: true, billingSource: "subscription", planType: opts.account?.accountId === secondary.id ? "Team" : claudePlan }
+        : { installed: false, authenticated: false },
+      models: async provider => ({
+        models: provider === "claude"
+          ? [
+              { id: "fable", displayName: "Fable", supportedEffortLevels: ["low", "medium", "high", "max"] },
+              { id: "opus", displayName: "Opus", isDefault: true, supportedEffortLevels: ["low", "medium", "high", "max"] },
+              { id: "sonnet", displayName: "Sonnet", supportedEffortLevels: ["low", "medium", "high"] },
+            ]
+          : [],
+      }),
+      usage: async (provider, opts) => provider === "claude"
+        ? {
+            available: true,
+            checkedAt: now,
+            windows: [
+              { id: "5h", label: "5-hour", usedPercent: opts.account?.accountId === secondary.id ? 5 : 20, resetsAt: new Date(Date.now() + 3 * 3600000).toISOString() },
+              { id: "wk", label: "Weekly", usedPercent: opts.account?.accountId === secondary.id ? 5 : 10, resetsAt: resetSoon },
+            ],
+          }
+        : { available: false },
+      localCatalog: async () => ({
+        installed: true,
+        available: true,
+        endpoint: "http://127.0.0.1:11434",
+        models: [
+          { id: "small-text:latest", vision: false, contextWindow: 8192 },
+          { id: "small-vision:latest", vision: true, contextWindow: 16384 },
+          { id: "wide-vision:latest", vision: true, contextWindow: 65536 },
+        ],
+      }),
+    });
+    const c = {
+      models: {}, efforts: {}, runs: [],
+      lastRun: { id: "run-1", contextUsage: { used: 32000 } },
+      messages: [{ role: "user", runId: "run-1", text: "Architect the payment ledger", attachments: [{ kind: "image" }] }],
+    };
+    const ultraRun = { id: "run-1", taskId: "run-1", provider: "codex", model: "gpt-6.1-sol", mode: "edit", approvalPolicy: "ask", routing: { mode: "ultra", tier: "deep", reason: "Architecture" } };
+    const proDest = await handoff.destination(c, ultraRun, ["codex"], { atLimit: true });
+    assert.deepEqual([proDest.provider, proDest.model, proDest.effort], ["claude", "opus", "high"], "Pro plan holds Ultra back from Fable and max effort even when usage.plan is absent.");
+
+    claudePlan = "Max 20x";
+    const maxDest = await handoff.destination(c, ultraRun, ["codex"], { atLimit: true });
+    assert.deepEqual([maxDest.provider, maxDest.model, maxDest.effort], ["claude", "fable", "max"], "Max 20x plan sustains Fable at max effort.");
+
+    const smartRun = { ...ultraRun, routing: { mode: "smart", tier: "standard", reason: "A focused change" } };
+    const smartDest = await handoff.destination(c, smartRun, ["codex"], { atLimit: true });
+    assert.equal(smartDest.routing.pacing.accounts, 2, "Smart weekly pacing pools all enabled subscription accounts at handoff.");
+
+    // When no cloud agent can take over at a limit, Continue locally filters downloaded models by the task’s image and context needs.
+    broker.availableProviders = () => ["codex"];
+    await handoff.continueAfterLimit(c, smartRun);
+    assert.deepEqual(c.localFallback?.models.map(m => m.id), ["wide-vision:latest"]);
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
 });

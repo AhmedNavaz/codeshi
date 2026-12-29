@@ -3,9 +3,10 @@
   const $ = id => document.getElementById(id), api = window.relayUI, shell = $('app-shell');
   if (!$('sidebar-switch') || !api) return;
   const views = ['workspaces', 'files', 'run', 'git'], panels = { workspaces: $('sidebar-workspaces'), files: $('explorer'), run: $('sidebar-run'), git: $('git-panel') };
-  const bar = $('sidebar-project-bar'), projectTrigger = $('sidebar-project-trigger'), projectName = $('sidebar-project-name'), projectStatus = $('sidebar-project-status'), projectChevron = $('sidebar-project-chevron');
-  const sep = $('sidebar-project-sep'), folderTrigger = $('sidebar-folder-trigger'), folderName = $('sidebar-folder-name');
+  const bar = $('sidebar-project-bar'), projectTrigger = $('sidebar-project-trigger'), projectName = $('sidebar-project-name'), projectStatus = $('sidebar-project-status'), otherStatus = $('sidebar-other-status'), projectChevron = $('sidebar-project-chevron');
+  const folderTrigger = $('sidebar-folder-trigger'), folderKicker = $('sidebar-folder-kicker'), folderName = $('sidebar-folder-name');
   const switcher = $('sidebar-project-popover'), switcherFilter = $('sidebar-project-filter'), switcherList = $('sidebar-project-list');
+  const switcherNew = $('sidebar-switcher-new'), switcherSettings = $('sidebar-switcher-settings');
   const folderMenu = $('sidebar-folder-popover'), folderList = $('sidebar-folder-list');
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || ''), switchHint = mac ? '⌘P' : 'Ctrl+P';
   let active = 'workspaces', switcherIndex = 0, switcherOpener = null, folderOpener = null;
@@ -42,14 +43,15 @@
 
   function positionPopover(popover, centered = false) {
     if (!popover || !isOpen(popover)) return;
-    const width = centered ? Math.min(360, Math.max(260, (window.innerWidth || 1000) - 24)) : Math.max(248, Math.min(340, Math.round((bar?.getBoundingClientRect?.().width || 260))));
+    const viewportWidth = window.innerWidth || 1000;
+    const width = Math.min(viewportWidth - 24, popover === switcher ? Math.max(240, Math.round(bar?.getBoundingClientRect?.().width || 240)) : Math.max(280, Math.round(bar?.getBoundingClientRect?.().width || 280)));
     popover.style.width = `${width}px`;
     if (centered || !bar || bar.hidden || shell?.classList.contains('sidebar-collapsed')) {
       popover.style.top = '56px';
       popover.style.left = `${Math.max(12, Math.round(((window.innerWidth || 1000) - width) / 2))}px`;
       return;
     }
-    const box = bar.getBoundingClientRect?.();
+    const box = (popover === folderMenu ? folderTrigger : projectTrigger)?.getBoundingClientRect?.();
     if (!box) return;
     popover.style.top = `${Math.round(box.bottom + 4)}px`;
     popover.style.left = `${Math.max(8, Math.min(Math.round(box.left), (window.innerWidth || 1000) - width - 8))}px`;
@@ -57,21 +59,40 @@
 
   function syncProjectBar() {
     if (!bar) return;
-    const project = currentProject(), on = normal(), showBar = Boolean(on && project && active !== 'workspaces');
-    bar.hidden = !showBar;
-    if (!showBar) {
-      if (isOpen(folderMenu)) folderMenu.hidePopover?.();
+    const state = api.getState(), project = currentProject(), on = normal(), busy = projectBusy();
+    bar.hidden = !on;
+    if (!on) {
+      closePopovers();
       return;
     }
-    const state = api.getState(), folders = project.folders || [], multi = folders.length > 1;
+    if (switcherNew) switcherNew.disabled = busy;
+    if (switcherSettings) {
+      switcherSettings.hidden = !project;
+      switcherSettings.disabled = !project || busy;
+    }
+    if (!project) {
+      if (projectName) projectName.textContent = state.projects?.length ? 'Choose workspace' : 'No workspaces';
+      if (projectTrigger) {
+        projectTrigger.title = state.projects?.length ? `Switch workspace (${switchHint})` : 'No workspaces yet';
+        projectTrigger.setAttribute('aria-label', projectTrigger.title);
+        projectTrigger.disabled = busy || !state.projects?.length;
+      }
+      if (projectStatus) projectStatus.hidden = true;
+      if (otherStatus) otherStatus.hidden = true;
+      if (projectChevron) projectChevron.hidden = !state.projects?.length;
+      if (folderTrigger) folderTrigger.hidden = true;
+      return;
+    }
+    const folders = project.folders || [], multi = folders.length > 1;
     const level = api.sidebarLevel?.(), activeFolderId = api.selectedFolderId?.();
     const activeFolder = folders.find(folder => folder.id === activeFolderId) || folders[0] || null;
     if (projectName) projectName.textContent = project.name;
     if (projectTrigger) {
-      projectTrigger.title = `Switch project (${switchHint})`;
-      projectTrigger.setAttribute('aria-label', `Project: ${project.name}. Switch project (${switchHint})`);
-      projectTrigger.disabled = projectBusy();
+      projectTrigger.title = `Switch workspace (${switchHint})`;
+      projectTrigger.setAttribute('aria-label', `Workspace: ${project.name}. Switch workspace (${switchHint})`);
+      projectTrigger.disabled = busy;
     }
+    if (projectChevron) projectChevron.hidden = false;
     if (projectStatus) {
       const waiting = state.conversation?.pendingApprovals?.length || 0;
       const running = Boolean(project.runningConversationId);
@@ -80,19 +101,32 @@
       projectStatus.title = waiting ? `${waiting} approval${waiting === 1 ? '' : 's'} waiting` : running ? 'Running' : '';
       projectStatus.hidden = !waiting && !running;
     }
-    if (projectChevron) projectChevron.hidden = multi;
-    if (sep) sep.hidden = !multi;
+    if (otherStatus) {
+      const others = (state.projects || []).filter(entry => entry.id !== state.projectId);
+      const otherWaiting = others.reduce((sum, entry) => sum + (entry.pendingApprovals || 0), 0);
+      const otherRunning = others.filter(entry => entry.runningConversationId).length;
+      otherStatus.className = 'sidebar-other-status' + (otherWaiting ? ' waiting' : otherRunning ? ' running' : '');
+      otherStatus.textContent = otherWaiting ? String(otherWaiting) : '';
+      otherStatus.title = otherWaiting
+        ? `${otherWaiting} approval${otherWaiting === 1 ? '' : 's'} waiting in other workspaces`
+        : otherRunning
+          ? `${otherRunning} other workspace${otherRunning === 1 ? '' : 's'} running`
+          : '';
+      otherStatus.hidden = !otherWaiting && !otherRunning;
+    }
     if (folderTrigger) {
       folderTrigger.hidden = !multi;
-      folderTrigger.disabled = projectBusy();
+      folderTrigger.disabled = busy;
       if (multi) {
         // Git inspects one repository at a time, so show the active repo folder there without narrowing Files or Run.
-        const label = active === 'git'
+        const onGit = active === 'git';
+        const label = onGit
           ? (activeFolder ? folderLabel(project, activeFolder) : 'Folder')
           : (level === 'folder' && activeFolder ? folderLabel(project, activeFolder) : 'All folders');
+        if (folderKicker) folderKicker.textContent = onGit ? 'Repository' : 'Folder';
         if (folderName) folderName.textContent = label;
-        folderTrigger.title = active === 'git' ? `Repository folder: ${label}. Click to switch` : `Folder: ${label}. Choose All folders or one folder`;
-        folderTrigger.setAttribute('aria-label', `Folder: ${label}. Switch folder`);
+        folderTrigger.title = onGit ? `Repository folder: ${label}. Click to switch` : `Folder: ${label}. Choose All folders or one folder`;
+        folderTrigger.setAttribute('aria-label', `${onGit ? 'Repository' : 'Folder'}: ${label}. Switch folder`);
       }
     }
     if (isOpen(switcher)) renderSwitcher(false);
@@ -103,13 +137,20 @@
 
   function highlightSwitcher(index, scroll = true) {
     const options = switcherOptions();
+    switcherList?.querySelectorAll('.highlighted').forEach(node => node.classList.remove('highlighted'));
     if (!options.length) {
       switcherIndex = -1;
       switcherFilter?.removeAttribute('aria-activedescendant');
       return;
     }
     switcherIndex = ((index % options.length) + options.length) % options.length;
-    options.forEach((option, idx) => option.classList.toggle('highlighted', idx === switcherIndex));
+    options.forEach((option, idx) => {
+      const on = idx === switcherIndex;
+      if (on) {
+        option.classList.add('highlighted');
+        option.closest?.('.sidebar-switcher-row')?.classList.add('highlighted');
+      }
+    });
     const current = options[switcherIndex];
     if (current?.id) switcherFilter?.setAttribute('aria-activedescendant', current.id);
     if (scroll) current?.scrollIntoView?.({ block: 'nearest' });
@@ -118,30 +159,30 @@
   function renderSwitcher(resetHighlight = false) {
     if (!switcherList) return;
     const state = api.getState(), query = (switcherFilter?.value || '').trim().toLowerCase();
-    const busy = projectBusy(), level = api.sidebarLevel?.(), activeFolderId = api.selectedFolderId?.();
+    const busy = projectBusy();
+    const canOpenWindow = Boolean(window.relayDesktop?.openWorkspaceWindow);
     switcherList.replaceChildren();
     let count = 0;
     for (const project of state.projects || []) {
-      const folders = project.folders || [], multi = folders.length > 1, isCurrent = project.id === state.projectId;
-      const projectMatch = !query || project.name.toLowerCase().includes(query);
-      const matchingFolders = multi
-        ? folders.filter(folder => !query || projectMatch || folderLabel(project, folder).toLowerCase().includes(query) || String(folder.path || '').toLowerCase().includes(query))
-        : [];
-      if (!projectMatch && !matchingFolders.length) continue;
+      const isCurrent = project.id === state.projectId;
+      const projectMatch = !query || project.name.toLowerCase().includes(query) || String(project.path || '').toLowerCase().includes(query);
+      if (!projectMatch) continue;
 
       const waiting = isCurrent ? state.conversation?.pendingApprovals?.length || 0 : project.pendingApprovals || 0;
       const running = Boolean(project.runningConversationId);
       const elsewhere = !isCurrent && Boolean(state.windowsElsewhere?.includes(project.id));
-      const workspaceSelected = isCurrent && (!multi || (active !== 'git' && level !== 'folder'));
+      const workspaceSelected = isCurrent;
 
+      const group = el('div', 'sidebar-switcher-row' + (workspaceSelected ? ' selected' : ''));
       const row = el('button', 'sidebar-switcher-option workspace' + (isCurrent ? ' current' : '') + (project.available === false ? ' unavailable' : ''));
       row.type = 'button'; row.id = `sidebar-switcher-opt-${count++}`; row.tabIndex = -1; row.disabled = busy;
       row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(workspaceSelected));
       row.dataset.kind = 'workspace'; row.dataset.projectId = project.id;
-      row.title = project.name + (elsewhere ? ' · open in another window' : !isCurrent && window.relayDesktop?.openWorkspaceWindow ? ` · ${mac ? '⌘' : 'Ctrl'}-click to open in a new window` : '');
+      row.title = project.name + (elsewhere ? ' · open in another window' : !isCurrent && canOpenWindow ? ` · ${mac ? '⌘' : 'Ctrl'}-click to open in a new window` : '');
 
-      const icon = el('span', 'sidebar-switcher-icon workspace'); icon.setAttribute('aria-hidden', 'true');
       const title = el('span', 'sidebar-switcher-name', project.name);
+      const details = el('span', 'sidebar-switcher-details');
+      details.append(title);
       const meta = el('span', 'sidebar-switcher-meta');
       if (waiting) {
         const badge = el('span', 'workspace-approval-badge', String(waiting));
@@ -151,48 +192,51 @@
         meta.append(el('span', 'sidebar-switcher-running', 'Running'));
       }
       if (project.available === false) meta.append(el('span', 'sidebar-switcher-note', 'Folder not found'));
-      else if (elsewhere) { const win = el('span', 'workspace-window-mark'); win.title = 'Open in another window'; win.setAttribute('aria-hidden', 'true'); meta.append(win); }
+      else if (elsewhere && !canOpenWindow) { const win = el('span', 'workspace-window-mark'); win.title = 'Open in another window'; win.setAttribute('aria-hidden', 'true'); meta.append(win); }
       const check = el('span', 'sidebar-switcher-check'); check.setAttribute('aria-hidden', 'true');
-      row.append(icon, title, meta, check);
+      row.append(details, meta, check);
       row.addEventListener('click', event => {
         if ((mac ? event.metaKey : event.ctrlKey) && !isCurrent && api.openInWindow?.(project.id)) { switcher.hidePopover?.(); return; }
         switcher.hidePopover?.();
         if (api.selectScope) api.selectScope(project.id, null); else api.selectProject?.(project.id);
       });
-      row.addEventListener('pointerenter', () => { const idx = switcherOptions().indexOf(row); if (idx >= 0) highlightSwitcher(idx, false); });
-      switcherList.append(row);
-
-      for (const folder of matchingFolders) {
-        const label = folderLabel(project, folder);
-        const folderSelected = isCurrent && (active === 'git' ? folder.id === activeFolderId : level === 'folder' && folder.id === activeFolderId);
-        const item = el('button', 'sidebar-switcher-option folder' + (folder.available === false ? ' unavailable' : ''));
-        item.type = 'button'; item.id = `sidebar-switcher-opt-${count++}`; item.tabIndex = -1; item.disabled = busy;
-        item.setAttribute('role', 'option'); item.setAttribute('aria-selected', String(folderSelected));
-        item.dataset.kind = 'folder'; item.dataset.projectId = project.id; item.dataset.folderId = folder.id;
-        item.title = folder.path + (folder.available === false ? ' · folder not found' : '');
-
-        const fIcon = el('span', 'sidebar-switcher-icon folder'); fIcon.setAttribute('aria-hidden', 'true');
-        const fName = el('span', 'sidebar-switcher-name', label);
-        const fMeta = el('span', 'sidebar-switcher-meta');
-        if (folder.available === false) {
-          fMeta.append(el('span', 'sidebar-switcher-note', 'Not found'));
-        } else if (isCurrent) {
-          const repo = gitRepoFor(folder.id);
-          if (repo?.available && repo.branch) fMeta.append(el('span', 'sidebar-switcher-branch', repo.branch));
-        }
-        const fCheck = el('span', 'sidebar-switcher-check'); fCheck.setAttribute('aria-hidden', 'true');
-        item.append(fIcon, fName, fMeta, fCheck);
-        item.addEventListener('click', () => {
+      row.addEventListener('auxclick', event => {
+        if (event.button === 1 && !isCurrent && api.openInWindow?.(project.id)) {
+          event.preventDefault();
           switcher.hidePopover?.();
-          if (api.selectScope) api.selectScope(project.id, folder.id);
-          else { api.selectFolder?.(folder.id, project.id); if (!isCurrent) api.selectProject?.(project.id); }
+        }
+      });
+      row.addEventListener('contextmenu', event => {
+        if (window.relayDesktop?.workspaceMenu && api.workspaceContextMenu) {
+          event.preventDefault();
+          switcher.hidePopover?.();
+          api.workspaceContextMenu(project.id);
+        }
+      });
+      row.addEventListener('pointerenter', () => { const idx = switcherOptions().indexOf(row); if (idx >= 0) highlightSwitcher(idx, false); });
+      group.append(row);
+
+      if (!isCurrent && project.available !== false && canOpenWindow) {
+        const winBtn = el('button', 'sidebar-switcher-action window' + (elsewhere ? ' elsewhere' : ''));
+        winBtn.type = 'button'; winBtn.disabled = busy;
+        const winLabel = elsewhere ? `Show ${project.name} window` : `Open ${project.name} in a new window`;
+        winBtn.title = winLabel;
+        winBtn.setAttribute('aria-label', winLabel);
+        winBtn.setAttribute('data-action', 'open-window');
+        winBtn.dataset.projectId = project.id;
+        winBtn.addEventListener('click', event => {
+          event.stopPropagation();
+          switcher.hidePopover?.();
+          api.openInWindow?.(project.id);
         });
-        item.addEventListener('pointerenter', () => { const idx = switcherOptions().indexOf(item); if (idx >= 0) highlightSwitcher(idx, false); });
-        switcherList.append(item);
+        group.append(winBtn);
       }
+
+      switcherList.append(group);
+
     }
     if (!count) {
-      switcherList.append(el('p', 'sidebar-switcher-empty', query ? 'No matching workspaces or folders.' : 'No workspaces yet.'));
+      switcherList.append(el('p', 'sidebar-switcher-empty', query ? 'No matching workspaces.' : 'No workspaces yet.'));
       highlightSwitcher(-1, false);
       return;
     }
@@ -229,11 +273,10 @@
       all.type = 'button'; all.tabIndex = -1; all.disabled = busy;
       all.setAttribute('role', 'option'); all.setAttribute('aria-selected', String(level !== 'folder'));
       all.dataset.folderId = '';
-      const icon = el('span', 'sidebar-switcher-icon workspace'); icon.setAttribute('aria-hidden', 'true');
       const name = el('span', 'sidebar-switcher-name', 'All folders');
       const meta = el('span', 'sidebar-switcher-meta'); meta.append(el('span', 'sidebar-switcher-note', `${folders.length} folders`));
       const check = el('span', 'sidebar-switcher-check'); check.setAttribute('aria-hidden', 'true');
-      all.append(icon, name, meta, check);
+      all.append(name, meta, check);
       all.addEventListener('click', () => {
         folderMenu.hidePopover?.();
         if (api.selectScope) api.selectScope(project.id, null);
@@ -303,6 +346,17 @@
       openFolderMenu();
     });
   }
+  switcherNew?.addEventListener('click', () => {
+    switcherOpener = null;
+    closePopovers();
+    $('create-workspace')?.click();
+  });
+  switcherSettings?.addEventListener('click', () => {
+    const id = api.getState().projectId;
+    switcherOpener = null;
+    closePopovers();
+    if (id) api.openWorkspaceOptions?.(id);
+  });
   switcher?.addEventListener('toggle', event => {
     const open = (event.newState || (isOpen(switcher) ? 'open' : 'closed')) === 'open';
     projectTrigger?.setAttribute('aria-expanded', String(open));
@@ -322,6 +376,8 @@
   switcherFilter?.addEventListener('input', () => renderSwitcher(true));
   function handleSwitcherKey(event) {
     if (event.isComposing || !isOpen(switcher)) return;
+    // Let focused actions (new window, new workspace, settings) handle Enter themselves.
+    if (event.target?.closest?.('.sidebar-switcher-action, .sidebar-switcher-footer-btn') && event.key !== 'Escape') return;
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       const options = switcherOptions();
       if (!options.length) return;
@@ -330,7 +386,14 @@
       highlightSwitcher(next, true);
     } else if (event.key === 'Enter') {
       const option = switcherOptions()[switcherIndex];
-      if (option) { event.preventDefault(); option.click(); }
+      if (option) {
+        event.preventDefault();
+        if ((mac ? event.metaKey : event.ctrlKey) && option.dataset.kind === 'workspace' && option.dataset.projectId && option.dataset.projectId !== api.getState().projectId && api.openInWindow?.(option.dataset.projectId)) {
+          switcher.hidePopover?.();
+          return;
+        }
+        option.click();
+      }
     } else if (event.key === 'Escape') {
       event.preventDefault(); switcher.hidePopover?.();
     }
@@ -354,51 +417,62 @@
   });
 
   function sync() {
-    const projectId = api.getState().projectId, on = normal();
+    const projectId = api.getState().projectId, on = normal(), hasProject = Boolean(projectId);
+    const collapsed = Boolean(shell?.classList.contains('sidebar-collapsed'));
     for (const view of views) {
       if (!panels[view].closest?.('#flow-detail-body')) panels[view].hidden = !on || active !== view;
       const button = $(`sidebar-tab-${view}`);
-      button.setAttribute('aria-selected', String(active === view)); button.tabIndex = active === view ? 0 : -1;
-      button.disabled = view !== 'workspaces' && !projectId;
+      const selected = active === view;
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      button.disabled = view !== 'workspaces' && !hasProject;
     }
-    $('project-commands').hidden = !on || active !== 'run';
-    $('status-run')?.setAttribute('aria-pressed', String(active === 'run' && on));
+    $('project-commands').hidden = !on || !hasProject || active !== 'run';
+    $('status-run')?.setAttribute('aria-pressed', String(hasProject && active === 'run' && on && !collapsed));
     $('status-terminal')?.setAttribute('aria-pressed', String(on && Boolean(window.relayTerminal?.isOpen?.())));
-    if (!panels.git.closest?.('#flow-detail-body')) $('open-git')?.setAttribute('aria-expanded', String(active === 'git' && on));
-    for (const id of ['status-terminal', 'status-run']) if ($(id)) $(id).disabled = !projectId;
+    if (!panels.git.closest?.('#flow-detail-body')) $('open-git')?.setAttribute('aria-expanded', String(hasProject && active === 'git' && on && !collapsed));
+    for (const id of ['status-terminal', 'status-run']) if ($(id)) $(id).disabled = !hasProject;
     syncProjectBar();
   }
   function show(view = 'workspaces') {
     if (!views.includes(view) || !normal() || view !== 'workspaces' && !api.getState().projectId) return;
+    const wasCollapsed = Boolean(shell?.classList.contains('sidebar-collapsed'));
+    const reselect = active === view && !wasCollapsed;
     active = view;
     closePopovers();
-    if (shell?.classList.contains('sidebar-collapsed')) window.relayLayout?.toggleSidebar();
+    if (wasCollapsed) window.relayLayout?.toggleSidebar();
     try { localStorage.setItem('throughline:sidebar-tool', active); } catch { /* Optional layout. */ }
     sync();
-    window.dispatchEvent(new CustomEvent('relay-sidebar', { detail: { view: active, tool: active } }));
+    window.dispatchEvent(new CustomEvent('relay-sidebar', { detail: { view: active, tool: active, reselect } }));
     if (active === 'run') window.dispatchEvent(new CustomEvent('relay-panel', { detail: { open: true, tool: 'run' } }));
+  }
+  function hide() {
+    show('workspaces');
   }
   for (const view of views) $(`sidebar-tab-${view}`).addEventListener('click', () => show(view));
   $('sidebar-switch').addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    const enabled = views.filter(view => !$(`sidebar-tab-${view}`).disabled), index = enabled.indexOf(active);
+    const enabled = views.filter(view => !$(`sidebar-tab-${view}`).disabled);
+    if (!enabled.length) return;
+    const index = enabled.indexOf(active);
     const next = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) : enabled[(index + (event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : enabled.length - 1)) % enabled.length];
     event.preventDefault(); show(next); $(`sidebar-tab-${next}`)?.focus();
   });
-  $('status-run')?.addEventListener('click', () => show(active === 'run' ? 'workspaces' : 'run'));
+  $('status-run')?.addEventListener('click', () => show(active === 'run' && !shell?.classList.contains('sidebar-collapsed') ? 'workspaces' : 'run'));
   $('status-terminal')?.addEventListener('click', () => window.relayTerminal?.toggle ? window.relayTerminal.toggle() : window.relayTerminal?.open());
   // Compatibility for command-palette and Flow callers. There is no bottom panel.
   const showTool = tool => tool === 'terminal' ? window.relayTerminal?.open() : show('run');
   window.relayPanel = {
     show: showTool,
     hide: () => { if (active === 'run') show('workspaces'); window.relayTabs?.showChat(); },
-    toggle: tool => tool === 'run' ? show(active === 'run' ? 'workspaces' : 'run') : window.relayTerminal?.toggle ? window.relayTerminal.toggle() : showTool('terminal'),
-    isOpen: tool => normal() && (tool === 'run' ? active === 'run' : tool === 'terminal' ? Boolean(window.relayTerminal?.isOpen()) : active === 'run' || Boolean(window.relayTerminal?.isOpen())),
+    toggle: tool => tool === 'run' ? show(active === 'run' && !shell?.classList.contains('sidebar-collapsed') ? 'workspaces' : 'run') : window.relayTerminal?.toggle ? window.relayTerminal.toggle() : showTool('terminal'),
+    isOpen: tool => normal() && (tool === 'run' ? active === 'run' && !shell?.classList.contains('sidebar-collapsed') : tool === 'terminal' ? Boolean(window.relayTerminal?.isOpen()) : (active === 'run' && !shell?.classList.contains('sidebar-collapsed')) || Boolean(window.relayTerminal?.isOpen())),
     active: () => window.relayTerminal?.isOpen() ? 'terminal' : active === 'run' ? 'run' : null,
   };
-  window.relaySidebar = { show, hide: () => show('workspaces'), active: () => active, sync, syncProjectBar, openProjectSwitcher, openFolderMenu, projectBar: Boolean(bar) };
+  window.relaySidebar = { show, hide, active: () => active, sync, syncProjectBar, openProjectSwitcher, openFolderMenu, projectBar: Boolean(bar) };
   window.addEventListener('relay-state', () => { if (!api.getState().projectId) active = 'workspaces'; sync(); });
   window.addEventListener('relay-flow', sync);
   window.addEventListener('relay-tabs', sync);
+  window.addEventListener('relay-layout', sync);
   sync();
 })();

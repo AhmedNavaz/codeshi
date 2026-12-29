@@ -98,15 +98,17 @@ const tidyName = value => typeof value === 'string' ? value.replace(/\s+/g, ' ')
 
 // A workspace's commands: its dev servers, tests, builds and scripts, each saved with a name, the folder and
 // subdirectory it runs in, and its command line. Each runs as a session under the person's own shell, independently
-// of agent access settings, and keeps its latest output while the panel is hidden. One command can be marked for
-// Check with tests (#12); the others are only run when the person starts them.
+// of agent access settings, and keeps its latest output while the panel is hidden. One command in each folder can be
+// marked for Check with tests (#12); the others are only run when the person starts them.
 export class ProjectCommands {
   constructor({ registry, spawnImpl = spawn, stopGrace = 1500 } = {}) {
     this.registry = registry; this.spawn = spawnImpl; this.stopGrace = stopGrace; this.sessions = new Map(); this.closing = false;
     registry.hasRunningCommands = id => this.active(id);
-    // Checks after routed runs (#12) use the command marked for them, as configured.
-    registry.testCommand = id => this.list(id).find(command => command.test) || null;
-    registry.runTest = id => this.runTest(id);
+    // Checks after routed runs (#12) use the command marked for them, as configured. Named a folder, only that folder's
+    // counts: a card or task there is never tested with another folder's command (#89).
+    registry.testCommand = (id, folderId = null) => this.list(id).find(command => command.test && (!folderId || command.folderId === folderId)) || null;
+    registry.testCommands = id => this.list(id).filter(command => command.test);
+    registry.runTest = (id, commandId = null) => this.runTest(id, commandId);
   }
   active(id) { return [...this.sessions.values()].some(session => session.projectId === id && commandActive(session)); }
   key(id, commandId) { return `${id}:${commandId}`; }
@@ -143,7 +145,7 @@ export class ProjectCommands {
     return { commands, sessions: Object.fromEntries(commands.map(command => [command.id, this.view(this.sessions.get(this.key(id, command.id)), { output: output === undefined || output === command.id })]).filter(([, view]) => view)) };
   }
   detect(id, input) { return suggestions(this.registry.get(id), input); }
-  // Adds a command, or changes one. Marking one for checks unmarks the others.
+  // Adds a command, or changes one. Marking one for checks unmarks the others in its folder.
   save(id, input = {}) {
     if (this.closing) fail('Codeshi is stopping.', 503);
     const config = commandConfiguration(this.registry.get(id), input), name = tidyName(input.name), commands = this.list(id);
@@ -157,7 +159,7 @@ export class ProjectCommands {
     const test = typeof input.test === 'boolean' ? input.test : existing?.test === true;
     const saved = { id: commandId, name, ...config, ...(test ? { test: true } : {}) };
     const next = existing ? commands.map(command => command === existing ? saved : command) : [...commands, saved];
-    this.write(id, next.map(command => command !== saved && test && command.test ? (({ test: _, ...rest }) => rest)(command) : command));
+    this.write(id, next.map(command => command !== saved && test && command.test && command.folderId === saved.folderId ? (({ test: _, ...rest }) => rest)(command) : command));
     return saved;
   }
   remove(id, commandId) {
@@ -221,9 +223,9 @@ export class ProjectCommands {
     if (commandActive(session)) await this.stop(id, commandId, session.id);
     return this.start(id, commandId);
   }
-  // Starts the command marked for Check with tests. The session shows in the panel as usual and Stop works.
-  runTest(id) {
-    const command = this.list(id).find(item => item.test);
+  // Starts a command marked for Check with tests: the one named, or the first. The session shows in the panel as usual and Stop works.
+  runTest(id, commandId = null) {
+    const command = this.list(id).find(item => item.test && (!commandId || item.id === commandId));
     if (!command) fail('Mark a command for Check with tests in the Run panel first.', 404);
     if (commandActive(this.sessions.get(this.key(id, command.id)))) fail(`${command.name} was already running.`, 409);
     this.start(id, command.id);

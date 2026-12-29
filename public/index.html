@@ -32,6 +32,7 @@
     <script src="/questions.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/accounts.js" defer></script>
+    <script src="/agent-updates.js" defer></script>
     <script src="/settings.js" defer></script>
     <script src="/phone-access.js" defer></script>
     <link rel="stylesheet" href="/phone-access.css" />
@@ -133,20 +134,20 @@
           <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-list">Workspaces <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
         <div id="sidebar-switch" class="sidebar-switch" role="tablist" aria-label="Workspace tools">
-          <button id="sidebar-tab-workspaces" type="button" role="tab" aria-selected="true" aria-controls="sidebar-workspaces" title="Workspaces"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>Workspaces</span></button>
+          <button id="sidebar-tab-workspaces" type="button" role="tab" aria-selected="true" aria-controls="sidebar-workspaces" title="Tasks"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 2 2 3-3M12 8h8M4 16l2 2 3-3M12 17h8"/></svg><span>Tasks</span></button>
           <button id="sidebar-tab-files" type="button" role="tab" aria-selected="false" aria-controls="explorer" tabindex="-1" title="Files"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Files</span></button>
           <button id="sidebar-tab-run" type="button" role="tab" aria-selected="false" aria-controls="sidebar-run" tabindex="-1" title="Run"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg><span>Run</span><span id="run-tab-count" class="count-badge" hidden></span></button>
           <button id="sidebar-tab-git" type="button" role="tab" aria-selected="false" aria-controls="git-panel" tabindex="-1" title="Git"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9v2a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 4"/></svg><span>Git</span></button>
         </div>
-        <div id="sidebar-project-bar" class="sidebar-project-bar" hidden>
-          <button id="sidebar-project-trigger" class="sidebar-project-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidebar-project-popover"><span class="sidebar-project-icon" aria-hidden="true"></span><span id="sidebar-project-name" class="sidebar-project-name"></span><span id="sidebar-project-status" class="sidebar-project-status" aria-hidden="true" hidden></span><span id="sidebar-project-chevron" class="sidebar-project-chevron" aria-hidden="true"></span></button>
-          <span id="sidebar-project-sep" class="sidebar-project-sep" aria-hidden="true" hidden>›</span>
-          <button id="sidebar-folder-trigger" class="sidebar-folder-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidebar-folder-popover" hidden><span id="sidebar-folder-name" class="sidebar-folder-name"></span><span class="sidebar-project-chevron" aria-hidden="true"></span></button>
+        <div id="sidebar-project-bar" class="sidebar-project-bar">
+          <button id="sidebar-project-trigger" class="sidebar-project-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidebar-project-popover"><span class="sidebar-project-label"><span id="sidebar-project-name" class="sidebar-project-name"></span></span><span id="sidebar-project-status" class="sidebar-project-status" aria-hidden="true" hidden></span><span id="sidebar-other-status" class="sidebar-other-status" aria-hidden="true" hidden></span><span id="sidebar-project-chevron" class="sidebar-project-chevron" aria-hidden="true"></span></button>
+          <button id="sidebar-folder-trigger" class="sidebar-folder-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidebar-folder-popover" hidden><span id="sidebar-folder-kicker" class="sidebar-folder-kicker" aria-hidden="true">Folder</span><span id="sidebar-folder-name" class="sidebar-folder-name"></span><span class="sidebar-project-chevron" aria-hidden="true"></span></button>
         </div>
         <div id="sidebar-workspaces" class="sidebar-workspaces" role="tabpanel" aria-labelledby="sidebar-tab-workspaces">
         <div class="sidebar-heading"><span>Workspaces</span><span id="workspace-count" class="count-badge">0</span><button id="sidebar-open-deck" class="icon-button sidebar-deck-button" type="button" title="Workspace Deck" aria-label="Workspace Deck" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="7.5" height="7" rx="1.5"/><rect x="13" y="4" width="7.5" height="7" rx="1.5"/><rect x="3.5" y="13" width="7.5" height="7" rx="1.5"/><rect x="13" y="13" width="7.5" height="7" rx="1.5"/></svg><span id="sidebar-deck-dot" class="sidebar-deck-dot" hidden></span></button><button id="create-workspace" class="icon-button new-workspace" type="button" title="New workspace" aria-label="New workspace"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
         <button id="open-setup" class="setup-launch" type="button" hidden><span>Getting started</span><span id="setup-progress">Setup</span></button>
         <nav id="workspace-list" class="workspace-list" aria-label="Saved workspaces and folders"></nav>
+        <p id="tasks-unavailable" class="tasks-unavailable" hidden></p>
         <section id="task-section" class="task-section" aria-label="Tasks" hidden>
           <div class="task-section-heading"><button id="toggle-tasks" type="button" aria-expanded="true" aria-controls="task-list"><span class="tree-chevron" aria-hidden="true"></span><span class="task-section-title"><span>Tasks</span><span data-experimental-mark></span></span><span id="task-count" class="count-badge" hidden></span></button><button id="new-task" class="icon-button" type="button" aria-label="New task" title="New task, running beside this one"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
           <ul id="task-list" class="task-list"></ul>
@@ -163,6 +164,7 @@
           <header class="sidebar-heading"><span>Run</span></header>
           <div id="project-commands" class="project-commands" role="tabpanel" aria-label="Saved commands" hidden>
             <div id="run-app" class="run-app" hidden></div>
+            <div id="run-device" class="run-app run-device" hidden></div>
             <div id="command-section-head" class="command-section-bar" hidden><span class="command-section-title">Commands</span><span id="command-total-count" class="command-section-count" hidden></span><span id="run-tools" class="command-section-tools" data-tool="run"><button id="command-add" class="command-add" type="button" title="Add a command: a script or dev server you run often"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add</button></span></div>
             <div id="command-list-wrap" class="command-list-wrap" hidden>
               <nav id="command-list" class="command-list" aria-label="Commands"></nav>
@@ -205,7 +207,7 @@
                     <input id="command-name" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Filled in from the command" />
                     <p class="command-hint">Shown in this list and on its output tab.</p>
                   </div>
-                  <label class="command-check"><input id="command-test" type="checkbox" /><span>Use for Check with tests<small>When Check with tests is on, this runs after each change.</small></span></label>
+                  <label class="command-check"><input id="command-test" type="checkbox" /><span>Use for Check with tests<small>One in each folder. It also tests finished Plan cards there.</small></span></label>
                   <p class="command-note command-security-note">Runs in your own shell with your permissions, whatever the agents’ access. Scripts can run other commands, so check them first.</p>
                 </div>
                 <div class="command-form-actions">
@@ -229,8 +231,6 @@
         <form id="git-commit" class="git-commit" aria-label="Commit" hidden><textarea id="git-commit-message" rows="2" placeholder="Commit message" aria-label="Commit message"></textarea><div class="git-commit-row"><button id="git-commit-button" class="primary-button" type="submit" disabled>Commit</button><button id="git-pull-request" class="secondary-button git-pr-button" type="button" title="Push this branch and open a pull request. Shows a preview first." hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5"/></svg><span>Pull request</span></button></div><span id="git-committer" class="git-committer"></span><div id="git-commit-result" class="git-commit-result" role="status" hidden></div></form>
         <div id="git-content" class="git-content"></div><p id="git-updated" class="git-updated"></p>
       </aside>
-
-
       </aside>
 
       <section id="board-view" class="plan-view board-view" aria-label="Plan" hidden>
@@ -543,7 +543,7 @@
         <div class="status-group">
           <button id="status-terminal" class="status-button status-tool" type="button" aria-pressed="false" aria-controls="main-tabs" title="Terminal (⌃`)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4"/></svg>Terminal</button>
           <button id="status-run" class="status-button status-tool" type="button" aria-pressed="false" aria-controls="sidebar-run" title="Run your dev servers, tests and scripts"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5z"/></svg>Run<span id="status-run-state" class="status-run-state" hidden></span></button>
-          <button id="status-devices" class="status-button status-tool" type="button" aria-pressed="false" title="Devices: iOS simulators, Android emulators and connected phones. Start them, run your app and use its screen here."><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3M11 18.5h2"/></svg>Devices</button>
+          <button id="status-devices" class="status-button status-tool" type="button" aria-pressed="false" title="Devices: iOS simulators, Android emulators and connected phones. Start them, run your app and use its screen here."><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3M11 18.5h2"/></svg><span id="status-devices-label" class="status-devices-label">Devices</span></button>
           <button id="status-cli" class="status-button status-tool" type="button" aria-pressed="false" aria-controls="cli-view" title="CLI: this conversation in the codeshi command, in a tab. Same agent, same runs." hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 7.5 4.5 4.5L5 16.5M12 17h7"/></svg>CLI</button>
           <button id="connect-phone" class="status-button" type="button" title="Remote access from your phone or tablet, on the same Wi-Fi or away from home"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10 5h4M11 18.5h2"/></svg><span id="connect-phone-label">Remote access</span><span id="connect-phone-count" class="phone-pending-count" hidden></span></button>
           <button id="status-watch" class="status-button status-watch" type="button" popovertarget="status-watch-menu" aria-haspopup="menu" title="Share this conversation live with a teammate, or watch theirs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M8.2 15.8a5.4 5.4 0 0 1 0-7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6M5.3 18.7a9.5 9.5 0 0 1 0-13.4M18.7 5.3a9.5 9.5 0 0 1 0 13.4"/></svg><span id="status-watch-label">Share live</span><span id="status-watch-count" class="phone-pending-count" hidden></span></button>
@@ -888,9 +888,13 @@
       </div>
       <div id="review-result" class="review-body" hidden></div>
     </dialog>
-    <div id="sidebar-project-popover" class="sidebar-project-popover" popover="auto" role="dialog" aria-label="Switch project or folder">
-      <div class="sidebar-project-search-wrap"><input id="sidebar-project-filter" class="sidebar-project-filter" type="search" placeholder="Filter workspaces and folders…" aria-label="Filter workspaces and folders" aria-controls="sidebar-project-list" autocomplete="off" spellcheck="false" /></div>
-      <div id="sidebar-project-list" class="sidebar-project-list" role="listbox" aria-label="Workspaces and folders"></div>
+    <div id="sidebar-project-popover" class="sidebar-project-popover" popover="auto" role="dialog" aria-label="Switch workspace">
+      <div class="sidebar-project-search-wrap"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="sidebar-project-filter" class="sidebar-project-filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" placeholder="Find a workspace…" aria-label="Filter workspaces" aria-controls="sidebar-project-list" autocomplete="off" spellcheck="false" /></div>
+      <div id="sidebar-project-list" class="sidebar-project-list" role="listbox" aria-label="Workspaces"></div>
+      <div id="sidebar-project-footer" class="sidebar-project-footer">
+        <button id="sidebar-switcher-new" class="sidebar-switcher-footer-btn" type="button"><span class="sidebar-switcher-footer-icon plus" aria-hidden="true"></span><span>New workspace…</span></button>
+        <button id="sidebar-switcher-settings" class="sidebar-switcher-footer-btn" type="button"><span class="sidebar-switcher-footer-icon settings" aria-hidden="true"></span><span>Workspace settings…</span></button>
+      </div>
     </div>
     <div id="sidebar-folder-popover" class="sidebar-folder-popover" popover="auto" role="dialog" aria-label="Choose folder">
       <div id="sidebar-folder-list" class="sidebar-folder-list" role="listbox" aria-label="Workspace folders"></div>

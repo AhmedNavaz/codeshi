@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { runCommand } from './device-run.mjs';
+import { findApp, KIND_NAMES, projectKind, runCommand } from './device-run.mjs';
 
 // The desktop's Devices tab (public/devices.js): iOS simulators, Android emulators and phones connected with USB
 // debugging. It lists them, starts and shuts them down, shows a running one's screen and passes taps and typing to it
@@ -16,6 +16,19 @@ export function createDeviceRoutes({ registry, body, json, simulators, platform 
       const id = String(url.searchParams.get('id') || ''), shot = await simulators.shot(id);
       const hash = createHash('sha256').update(shot.image).digest('hex').slice(0, 24);
       json(res, 200, hash === url.searchParams.get('since') ? { same: true, hash } : { hash, image: shot.image, mime: shot.mime, width: shot.width, height: shot.height });
+      return true;
+    }
+    // Run in the sidebar asks which folder holds a phone app before any device is chosen: the folder Run shows first,
+    // then the workspace's others in order. No app anywhere means the sidebar doesn't offer Run on device.
+    if (path === '/api/devices/app' && method === 'GET') {
+      const project = registry.get(String(url.searchParams.get('projectId') || ''));
+      if (!project) fail('Select a workspace first.');
+      const wanted = url.searchParams.get('folderId') || '', folders = [...project.folders].sort((a, b) => (b.id === wanted) - (a.id === wanted));
+      for (const folder of folders) {
+        const { folder: place, sub } = findApp(folder.path), kind = projectKind(place);
+        if (kind) { json(res, 200, { app: { folderId: folder.id, folder: folder.displayName || folder.name, sub, kind, label: KIND_NAMES[kind] } }); return true; }
+      }
+      json(res, 200, { app: null });
       return true;
     }
     if (path === '/api/devices/run' && method === 'GET') {

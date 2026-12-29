@@ -1683,10 +1683,11 @@ export class Board {
     return { card, step: { id: card.id, title: card.title, role: card.role || 'builder', artifact: card.artifact || null, check: card.check || null, dependsOn: card.dependsOn || [] }, dependents: this.cards(c).some(other => other.dependsOn?.includes(card.id)) };
   }
   // A finished card's tests: run them again, or let the cards after it build on it anyway. Either is yours to decide.
-  // An accepted card is checked again only when a contract or schema it was built on changed since (#89).
+  // An accepted card is checked again only when a contract or schema it was built on changed since, or it was never tested,
+  // as when no test command was set as it finished (#89).
   recheck(c, id) {
     const card = this.find(c, id), task = this.task(c, card);
-    if (!task || !(card.column === 'review' || (card.column === 'done' && card.needsRecheck))) throw fail('Only a finished card can be checked again.');
+    if (!task || !(card.column === 'review' || (card.column === 'done' && (card.needsRecheck || this.tests(task) === 'unverified')))) throw fail('Only a finished card can be checked again.');
     this.main.tasks.recheckTask(c, task);
     return this.public(c, this.find(c, id));
   }
@@ -1948,7 +1949,13 @@ export class Board {
     if ((task.board || task.splitRepair) && (c.parallelTasks || []).some(item => item.review?.status === 'repairing')) this.reviews.later(c);
     if (!task.board) return;
     const card = this.cards(c).find(item => item.id === task.board.cardId);
-    if (!card || card.task !== task.id || !['doing', 'review'].includes(card.column)) return;
+    if (!card || card.task !== task.id) return;
+    // An accepted card checked again stays accepted; only what its tests say changes.
+    if (card.column === 'done' && card.result && task.stepCheck?.status === 'done' && card.result.tests !== this.tests(task)) {
+      const { testsReason, testCommand, testsUnrunnable, testsAccepted, ...result } = card.result, check = task.stepCheck;
+      this.update(c, card, { result: { ...result, tests: this.tests(task), ...(check.reason ? { testsReason: clip(check.reason, LIMITS.reason) } : {}), ...(check.command ? { testCommand: check.command } : {}), ...(check.unrunnable ? { testsUnrunnable: true } : {}), ...(check.accepted ? { testsAccepted: true } : {}) } });
+    }
+    if (!['doing', 'review'].includes(card.column)) return;
     const next = this.placement(c, card, task), was = card.column;
     if (next) this.update(c, card, next);
     // Working again in a finished card's task: noted, so its report stays the report (answer).

@@ -76,7 +76,9 @@
   function rowsFor(provider) {
     const data = cache.get(scope + ':' + provider);
     if (provider === 'local') return (data?.models || []).map(row => ({ ...row, tag: row.parameterSize || '' }));
-    const reported = (data?.models || []).filter(row => row.value !== 'default').map(row => ({ ...row, tag: row.isDefault ? 'Default' : '' }));
+    // Each tier's first choice comes first (Sol above Terra), while the Default tag still names the agent's own default.
+    const listed = (data?.models || []).filter(row => row.value !== 'default');
+    const reported = (window.relayRouting?.listOrder?.(listed) || listed).map(row => ({ ...row, tag: row.isDefault ? 'Default' : '' }));
     // The agent's own default, named so it isn't confused with Codeshi's Auto above.
     return [{ id: '', displayName: t('Let {agent} choose', { agent: names[provider] }), description: t('{agent} uses its default model', { agent: names[provider] }), tag: '' }, ...reported];
   }
@@ -142,6 +144,7 @@
           section.push(more);
         }
         if (!rows.length && !query) note.textContent = provider === 'local' ? t('No downloaded models') : t('No models reported');
+        if (!query) section.push(...updateRows(provider));
         section.push(...accountRows(provider));
       }
       if (query && !section.length) continue;
@@ -152,6 +155,35 @@
     navRows().forEach((row, index) => { row.dataset.index = String(index); row.id = 'picker-row-' + index; row.addEventListener('mouseenter', () => highlight(index, false)); });
     highlight(Math.min(Math.max(active, 0), navRows().length - 1), false);
   }
+
+  // An old agent lists only old models, so its section says when a newer version is out and can install it.
+  function updateRows(provider) {
+    const U = window.relayAgentUpdates, info = U?.get(provider);
+    if (purpose || !info || (info.job?.status !== 'running' && !info.available)) return [];
+    const agent = U.name(provider), updating = info.job?.status === 'running', failedUpdate = info.job?.status === 'failed';
+    const row = node('button', undefined, 'picker-row picker-update');
+    row.type = 'button'; row.dataset.nav = 'true'; row.dataset.provider = provider;
+    row.setAttribute('role', 'option'); row.setAttribute('aria-selected', 'false');
+    const text = updating ? t('Updating {agent}…', { agent }) : failedUpdate ? t('{agent} update didn’t finish. See why…', { agent }) : t('Update {agent} for newer models', { agent });
+    row.append(node('span', text, 'picker-row-name'), node('span', updating ? '' : info.latest, 'picker-row-tag'));
+    row.disabled = updating;
+    row.title = t('{agent} {latest} is available, and you have {installed}. Newer versions bring newer models.', { agent, latest: info.latest, installed: info.installed });
+    row.addEventListener('click', async () => {
+      // A failed update, or a copy Codeshi can't update, is explained in Settings.
+      if (failedUpdate || !info.canUpdate) { close(); window.relaySettings?.open('accounts'); return; }
+      failure = '';
+      try { await U.update(provider); } catch (error) { failure = error.message; }
+      if (open()) render();
+    });
+    return [row];
+  }
+  window.addEventListener?.('relay-agent-updates', () => { if (open() && !saving) render(); });
+  // An updated agent has new models: the lists kept here are read again.
+  window.addEventListener?.('relay-agent-updated', event => {
+    for (const key of [...cache.keys()]) if ((event.detail || []).includes(key.split(':')[1])) cache.delete(key);
+    const projectId = api.getState().projectId;
+    preloadAll(projectId).then(() => { if (open()) render(); });
+  });
 
   // Auto (#12, #128): Codeshi chooses the agent, model and effort for each message, in Saver, Smart or Ultra. It heads
   // the menu in every view; choosing a model below turns it off. Another control's own use of the menu leaves it out.

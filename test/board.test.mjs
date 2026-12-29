@@ -1045,6 +1045,27 @@ test('a finished card is tested before the cards after it start, and each card i
   assert.deepEqual([...new Set(ledgers.map(item => item.plan?.id))].sort(), ['group:Build', 'group:Contracts']);
 });
 
+test('a card is tested with its own folder’s command, and an accepted card that was never tested can be checked again (#89)', { skip: scriptCLIs }, async t => {
+  const env = setup(t, ['a', 'b']), asked = [];
+  const commands = { a: { command: 'node -e "process.exit(3)"', directory: '' }, b: null };
+  env.broker.tasks.tests = { saved: folderId => { asked.push(folderId); return commands[folderId] ?? null; } };
+  const site = env.add({ title: 'Build the page', column: 'ready', folderId: 'b' });
+  env.board.run(env.c, { ids: [site.id] });
+  await until(() => column(env, site) === 'review' && env.task(env.card(site.id).task).stepCheck?.status === 'done', 'the card to finish');
+  assert.deepEqual([...new Set(asked)], ['b'], 'Only its own folder’s command is asked for.');
+  const taskId = env.card(site.id).task, check = env.task(taskId).stepCheck;
+  assert.equal(check.command, undefined, 'The other folder’s tests never ran on it.');
+  // As a card that changed files leaves it: finished, and not tested.
+  env.broker.tasks.update(env.c, env.task(taskId), { stepCheck: { ...check, outcome: 'unverified', reason: 'No command.' } });
+  assert.equal(env.board.accept(env.c, site.id).column, 'done');
+  assert.equal(env.card(site.id).result.tests, 'unverified');
+  commands.b = { command: 'node -e "process.exit(0)"', directory: '' };
+  env.board.recheck(env.c, site.id);
+  await until(() => env.card(site.id).result?.tests === 'passed', 'the accepted card’s result to show its tests');
+  assert.deepEqual([column(env, site), env.card(site.id).result.testCommand, env.card(site.id).result.testsReason], ['done', commands.b.command, 'Acceptance check passed.'], 'It stays accepted, with what the tests said.');
+  assert.throws(() => env.board.recheck(env.c, site.id), /Only a finished card/, 'Tested and unchanged since, it isn’t checked again.');
+});
+
 // Review and one repair round (#89): a Reviewer card's findings go back to the card they name for one repair run in its own
 // task, then the review checks once more. The cards after the review wait throughout.
 function reviewRound(t, { second }) {

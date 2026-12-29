@@ -195,7 +195,7 @@ Yes. Request a read-only review from another provider against selected file snap
 The default **Ask before changes** lets reads proceed and pauses edits, installs, commands and network access for your confirmation. See [Parallel Work, Review & Preview](#parallel-work-review--preview) and the [guide](docs/guide.md#permission-controls-and-tool-approvals).
 
 ### Does it keep my code and chats on my computer? Is anything sent to a server?
-Codeshi runs on your computer and stores journals, memory, board cards, activity and file checkpoints locally. Remote access from a phone is end-to-end encrypted away from home. See [What is Codeshi?](#what-is-codeshi) and [Saved data and migration](docs/guide.md#saved-data-and-migration) in the guide.
+Codeshi runs on your computer and stores journals, memory, board cards, activity and file checkpoints locally. Remote access from a phone is end-to-end encrypted away from home. Once a day Codeshi reads the latest Claude Code and Codex version numbers from the npm registry, sending nothing about you or your work; you can turn this off in **Settings › Agents & accounts**. See [What is Codeshi?](#what-is-codeshi) and [Saved data and migration](docs/guide.md#saved-data-and-migration) in the guide.
 
 ### How do I import my existing Claude Code or Codex chats?
 Open **Previous chats** from the search bar (⌘K) or the **File** menu, pick conversations from either agent, review them and confirm **Merge conversations**. Nothing is selected or merged automatically. See [Import Claude Code and Codex chats](docs/guide.md#import-claude-code-and-codex-chats).

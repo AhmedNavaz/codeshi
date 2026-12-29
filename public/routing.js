@@ -25,7 +25,7 @@
   //     by plan, model and effort level, and by the room left in that limit (#214).
   // 11: Ultra runs each account at the strongest model and effort its plan can sustain: one run may take about a quarter
   //     of the 5-hour limit and half of what's left, measured or estimated as in 10, unless that limit resets soon.
-  const POLICY_VERSION = 11;
+  const POLICY_VERSION = 12;
   const LEGACY_MODES = Object.freeze({ saving: 'saver', balanced: 'smart', quality: 'ultra' });
   const normalizeMode = mode => MODES.includes(mode) ? mode : LEGACY_MODES[mode] || null;
   const modeNames = { saver: 'Saver', smart: 'Smart', ultra: 'Ultra', saving: 'Saver', balanced: 'Smart', quality: 'Ultra' };
@@ -228,22 +228,36 @@
   // rating from a similar name. Each rating comes from the vendor's own catalog description on the date below, not
   // from measured quality; review the list when an agent's catalog changes. ultra: chosen on its own only for deep work
   // in Ultra, with the agent's other deep model used when its allowance is tight (Astra and Fable, Nov 16, 2026).
-  // manual: rated, but only ever chosen by you. Raise POLICY_VERSION when a change here changes what gets chosen.
-  const MODEL_LIST_DATE = '2026-11-24';
+  // manual: rated, but only ever chosen by you. prefer: Codeshi's order within a tier, higher first, ahead of the model
+  // the agent marks as its default; measured outcomes can still put another one first. Codex 0.165.0 made GPT-6.1
+  // Terra its default ("efficient model that excels at visual understanding and computer use"), so routing followed it
+  // off Sol; you chose Sol first in every mode (Dec 27, 2026). Codex 0.180.0 lists GPT-6.3 Astra ("our most capable and
+  // intuitive model", its default), GPT-6.2 Astra (now "previous generation") and GPT-6.2 Sol ("fast, go-to model for
+  // coding and everyday work"); you chose the newest Astra and Sol first, the older ones after them (Dec 27, 2026).
+  // Raise POLICY_VERSION when a change here changes what gets chosen.
+  const MODEL_LIST_DATE = '2026-12-27';
   const rate = (tier, ids, extra = {}) => ids.map(id => [id, { tier, ...extra }]);
   // A Gemini model's plain id and the older listing's ids with the thinking level on the end.
-  const gemini = ids => ids.flatMap(id => [id, `${id}-low`, `${id}-medium`, `${id}-high`]);
+  const gemini = ids => ids.flatMap(id => [id, `${id}-low`, `${id}-medium`, `${id}-high`, `${id}-xhigh`]);
   const MODEL_LIST = new Map([
     // Codex
     ...rate('light', ['gpt-6-luna', 'gpt-5.6-luna']),
-    ...rate('standard', ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-6.1-terra', 'gpt-5.6-terra']),
-    ...rate('deep', ['gpt-6-astra'], { ultra: true }),
+    ...rate('standard', ['gpt-6.2-sol'], { prefer: 3 }),
+    ...rate('standard', ['gpt-6.1-sol'], { prefer: 2 }),
+    ...rate('standard', ['gpt-6-sol', 'gpt-5.6-sol'], { prefer: 1 }),
+    ...rate('standard', ['gpt-6.1-terra', 'gpt-5.6-terra']),
+    ...rate('deep', ['gpt-6.3-astra'], { ultra: true, prefer: 3 }),
+    ...rate('deep', ['gpt-6.2-astra'], { ultra: true, prefer: 2 }),
+    ...rate('deep', ['gpt-6-astra'], { ultra: true, prefer: 1 }),
     // Claude. Its catalog doesn't say what input a model takes; images: every model here takes images, per Anthropic's
-    // model documentation.
+    // model documentation. Within a tier the first listed wins, and Claude Code lists its newest first: in 2.1.358
+    // (Dec 27, 2026) the short names are Opus 5.6, Sonnet 5.6 and Fable 5.2, ahead of the pinned earlier versions. A
+    // short name isn't always the newest (on Nov 12, fable was 5.1 and claude-fable-5-2 was listed first), so it isn't
+    // preferred by name.
     ...rate('light', ['haiku', 'claude-haiku-4-5-20251001'], { images: true }),
-    ...rate('standard', ['sonnet', 'claude-sonnet-5', 'claude-sonnet-4-6'], { images: true }),
-    ...rate('deep', ['opus', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6'], { images: true }),
-    ...rate('deep', ['fable', 'claude-fable-5', 'claude-fable-5-2'], { ultra: true, images: true }),
+    ...rate('standard', ['sonnet', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6'], { images: true }),
+    ...rate('deep', ['opus', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6'], { images: true }),
+    ...rate('deep', ['fable', 'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2'], { ultra: true, images: true }),
     // Gemini, through Antigravity: its catalog has no descriptions, so these ratings follow Google's model page
     // (ai.google.dev/gemini-api/docs/models, read Nov 24, 2026). Carbon is "our strongest reasoning model", so like
     // Fable and Astra it is chosen on its own only for deep work in Ultra. Neon is "frontier-level" and Argon is the
@@ -522,13 +536,31 @@
     return stats.passRate < 0.5 ? -1.5 : stats.passRate >= 0.75 ? 0.5 : 0;
   }
 
+  // Whether a model is the first choice in its tier among rows: the one with the highest prefer, else the agent's own
+  // default when no model of that tier is rated prefer.
+  const preferOf = row => Number(modelRating(row)?.prefer) || 0;
+  function firstChoice(row, rows = []) {
+    const tier = modelTier(row), top = Math.max(0, ...(rows || []).filter(other => other && !other.hidden && modelTier(other) === tier).map(preferOf));
+    return top > 0 ? preferOf(row) >= top : Boolean(row?.isDefault);
+  }
+  // The agent's model list with each tier's first choice moved ahead of the others of its tier, keeping its order
+  // otherwise, so a model list shows Sol above Terra even when Codex lists Terra first.
+  function listOrder(rows = []) {
+    const list = [...(rows || [])];
+    for (const row of list.filter(item => preferOf(item) && firstChoice(item, list))) {
+      const from = list.indexOf(row), to = list.findIndex(item => modelTier(item) === modelTier(row));
+      if (to >= 0 && to < from) { list.splice(from, 1); list.splice(to, 0, row); }
+    }
+    return list;
+  }
+
   // The agent's rated model closest to the wanted tier, preferring an Ultra-only model when top is set, then verified
-  // measured outcomes and its default, within a tier.
+  // measured outcomes and the tier's first choice (firstChoice), within a tier.
   function pickModel(rows, tier, { top = false, outcomes = null } = {}) {
     const usable = (rows || []).filter(row => routable(row, { top }));
     if (!usable.length) return null;
     const distance = row => Math.abs(TIERS.indexOf(modelTier(row)) - TIERS.indexOf(tier));
-    const rank = row => (top && ultraModel(row) ? 2 : 0) + (row.isDefault ? 1 : 0) + outcomeBias(row, outcomes);
+    const rank = row => (top && ultraModel(row) ? 2 : 0) + (firstChoice(row, usable) ? 1 : 0) + outcomeBias(row, outcomes);
     return usable.reduce((best, row) => {
       if (!best) return row;
       const a = distance(row), b = distance(best);
@@ -1139,5 +1171,5 @@
     return results;
   }
 
-  root.relayRouting = { MODES, POLICY_VERSION, LEGACY_MODES, normalizeMode, modeNames, handoffThresholds, handoffFit, weeklyPacing, planRoom, runCost, classify, triage, dissatisfied, dissatisfiedFloor, modelTier, modelRating, takesImages, contextWindowOf, measuredOutcomes, taskNeeds, MODEL_LIST_DATE, route, routeTo, plannedStep, planner, escalate, assessQuota, adaptiveThreshold, quotaText, remainderText, windowApplies, windowSpendability, bindingWindow, replay };
+  root.relayRouting = { MODES, POLICY_VERSION, LEGACY_MODES, normalizeMode, modeNames, handoffThresholds, handoffFit, weeklyPacing, planRoom, runCost, classify, triage, dissatisfied, dissatisfiedFloor, modelTier, modelRating, firstChoice, listOrder, takesImages, contextWindowOf, measuredOutcomes, taskNeeds, MODEL_LIST_DATE, route, routeTo, plannedStep, planner, escalate, assessQuota, adaptiveThreshold, quotaText, remainderText, windowApplies, windowSpendability, bindingWindow, replay };
 })(typeof window === 'undefined' ? globalThis : window);

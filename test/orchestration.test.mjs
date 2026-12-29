@@ -460,7 +460,7 @@ test('queued messages wait while the planner runs and go on once its cards land,
   assert.equal(api.c().queuePaused, null);
   // Planning is never checked with the tests, though a file changed while it ran.
   assert.equal(broker.checks.wanted(api.c(), ended[0], 'complete'), null);
-  assert.deepEqual(broker.checks.wanted(api.c(), { ...ended[0], orchestrate: false }, 'complete'), { command: 'npm test' }, 'A coding run at the same point would be checked.');
+  assert.deepEqual(broker.checks.wanted(api.c(), { ...ended[0], orchestrate: false }, 'complete'), [{ command: 'npm test' }], 'A coding run at the same point would be checked.');
   // A limit reached while planning doesn't set up a wait for a reset with planning's read-only access: the queue pauses
   // and says why.
   broker.queue.held.add(api.c().id);

@@ -209,14 +209,22 @@ test('checks after routed runs start the saved Test command as configured, once 
   assert.deepEqual([session.view().status, session.view().exitCode, session.view().output], ['exited', 0, '24 passing']);
 });
 
-test('commands saved before named commands become Run and Test, and only one command is marked for checks', async t => {
+test('commands saved before named commands become Run and Test, and one command in each folder is marked for checks', async t => {
   const f = fixture(t);
   fs.mkdirSync(path.dirname(f.commands.filename(f.project.id)), { recursive: true });
   fs.writeFileSync(f.commands.filename(f.project.id), JSON.stringify({ version: 1, commands: { run: f.config('npm run dev'), test: f.config('npm test', f.project.folders[1]) } }));
   assert.deepEqual(f.commands.list(f.project.id), [{ id: 'run', name: 'Run', ...f.config('npm run dev') }, { id: 'test', name: 'Test', ...f.config('npm test', f.project.folders[1]), test: true }]);
   assert.equal(f.registry.testCommand(f.project.id).command, 'npm test');
   const lint = f.commands.save(f.project.id, { name: 'Lint', ...f.config('npm run lint'), test: true });
-  assert.deepEqual(f.commands.list(f.project.id).filter(command => command.test).map(command => command.id), [lint.id], 'Marking one unmarks the other.');
+  const marked = () => f.commands.list(f.project.id).filter(command => command.test).map(command => command.id), [first, second] = f.project.folders;
+  assert.deepEqual(marked(), ['test', lint.id], 'Marking one leaves the other folder’s mark alone.');
+  assert.deepEqual([f.registry.testCommand(f.project.id, first.id).id, f.registry.testCommand(f.project.id, second.id).id, f.registry.testCommand(f.project.id).id], [lint.id, 'test', 'test']);
+  const unit = f.commands.save(f.project.id, { name: 'Unit', ...f.config('npm run unit', second), test: true });
+  assert.deepEqual(marked(), [lint.id, unit.id], 'Marking one unmarks the other in its folder.');
+  assert.deepEqual(f.registry.testCommands(f.project.id).map(command => command.id), marked());
+  assert.throws(() => f.registry.runTest(f.project.id, 'run'), { status: 404 }, 'Only a marked command runs as a check.');
+  f.commands.remove(f.project.id, unit.id);
+  assert.equal(f.registry.testCommand(f.project.id, second.id), null, 'A folder is never tested with another folder’s command.');
   assert.equal(JSON.parse(fs.readFileSync(f.commands.filename(f.project.id), 'utf8')).version, 2);
   const renamed = f.commands.save(f.project.id, { id: 'run', name: 'Dev server', ...f.config('npm run dev') });
   assert.deepEqual([renamed.id, renamed.name], ['run', 'Dev server'], 'Renaming keeps the command’s identity.');

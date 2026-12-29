@@ -106,6 +106,7 @@
     shell?.classList.toggle('sidebar-collapsed', collapsed);
     write(SIDEBAR_KEY, collapsed ? 'hidden' : 'shown');
     sync();
+    window.dispatchEvent(new CustomEvent('relay-layout'));
   }
   if (read(SIDEBAR_KEY) === 'hidden') shell?.classList.add('sidebar-collapsed');
   $('toggle-sidebar')?.addEventListener('click', () => setSidebar(!shell?.classList.contains('sidebar-collapsed')));

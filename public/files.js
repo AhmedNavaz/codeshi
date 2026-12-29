@@ -890,6 +890,7 @@
     if (!explorerOpen()) return false;
     if (window.relaySidebar) {
       window.relaySidebar.hide();
+      window.dispatchEvent(new Event('relay-files'));
     } else {
       if (explorer) explorer.hidden = true;
       if ($('sidebar-workspaces')) $('sidebar-workspaces').hidden = false;
@@ -947,8 +948,8 @@
   });
   $('refresh-files').addEventListener('click',refreshTree);
   // Files lives in the left sidebar switch, so browsing stays open while previewing multiple files.
-  window.addEventListener('relay-sidebar', () => {
-    if (explorerOpen()) ensureTree();
+  window.addEventListener('relay-sidebar', event => {
+    if (explorerOpen()) { if (event?.detail?.reselect) refreshTree(); else ensureTree(); }
     window.dispatchEvent(new Event('relay-files'));
   });
   if (!window.relaySidebar) {

@@ -266,3 +266,6 @@ Every feature Codeshi has shipped, with the release it arrived in. The [roadmap]
 | **Devices** tab to start, mirror, control and run Flutter, Expo, React Native, Capacitor, Xcode and Gradle apps on iOS simulators, Android emulators and connected phones | [1.6.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.6.0) |
 | **Ultra** plan-aware model and effort selection so smaller plans are not exhausted in a few runs ([#12](https://github.com/AhmedNavaz/codeshi/issues/12)) | [1.6.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.6.0) |
 | Shared sidebar project and folder bar with `⌘P` switcher across **Files**, **Run** and **Git**, `⌘F` search inside open files, and right-click menus on terminal links and **Files** | [1.6.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.6.0) |
+| Updating Claude Code and Codex from Codeshi, with a daily check for newer versions | [1.7.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.7.0) |
+| **Run on device** in the sidebar and one workspace switcher above every sidebar panel | [1.7.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.7.0) |
+| A test command for each folder, offered on the Plan when one is missing ([#89](https://github.com/AhmedNavaz/codeshi/issues/89)) | [1.7.0](https://github.com/AhmedNavaz/codeshi/releases/tag/v1.7.0) |

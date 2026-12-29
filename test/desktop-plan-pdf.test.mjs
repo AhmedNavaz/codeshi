@@ -61,9 +61,10 @@ test('the PDF’s file name has no characters a folder can’t hold, and only th
   assert.equal(pdfName('Plan · a/b:c*?"<>|'), 'Plan · a-b-c------.pdf');
   assert.equal(pdfName(''), 'Codeshi Plan.pdf');
   assert.equal(pdfName('Plan.PDF'), 'Plan.pdf');
-  const pages = new Set(['/tmp/codeshi-plan-1.html']);
-  assert.equal(allowed('file:///tmp/codeshi-plan-1.html', pages), true);
-  assert.equal(allowed('file:///tmp/codeshi-plan-2.html', pages), false);
+  // Built from this system's own paths: a file URL without a drive letter isn't a path on Windows.
+  const page = path.resolve(os.tmpdir(), 'codeshi-plan-1.html'), pages = new Set([page]);
+  assert.equal(allowed(pathToFileURL(page).href, pages), true);
+  assert.equal(allowed(pathToFileURL(page.replace('plan-1', 'plan-2')).href, pages), false);
   assert.equal(allowed('data:text/plain,hi', pages), true);
   assert.equal(allowed('https://codeshi.dev', pages), false);
   assert.equal(allowed('file://%zz', pages), false);

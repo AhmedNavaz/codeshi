@@ -164,11 +164,13 @@
   }
 
   // Check with tests (#12) uses the command marked for it in Run, so the panel says which one, or that none is marked.
+  // Each folder can mark its own (#89); a run is then tested with those of the folders it changed.
+  const markedTest = commands => { const marked = (commands || []).filter(command => command.test); return marked.length > 1 ? 'the test command of each folder it changed' : marked[0]?.command || null; };
   async function loadTestCommand() {
     const projectId = api.getState().projectId;
     if (!projectId) { testCommand = undefined; testScope = null; return; }
     testScope = projectId;
-    try { const value = await api.api('/api/commands', {}, projectId); if (testScope === projectId) testCommand = value.commands?.find?.(command => command.test)?.command || null; }
+    try { const value = await api.api('/api/commands', {}, projectId); if (testScope === projectId) testCommand = markedTest(value.commands); }
     catch { if (testScope === projectId) testCommand = undefined; }
     render();
   }
@@ -255,7 +257,7 @@
   $('routing-check').addEventListener('change', () => { const current = routing(); if (current) choose({ mode: current.mode, allowApi: current.allowApi === true, check: $('routing-check').checked }); });
   $('routing-check-set').addEventListener('click', () => window.relayCommands?.open({ test: true }));
   // A test command chosen in Run shows here at once.
-  window.addEventListener('relay-commands', event => { if (event.detail?.projectId === api.getState().projectId) { testCommand = event.detail.commands?.find?.(command => command.test)?.command || null; render(); } });
+  window.addEventListener('relay-commands', event => { if (event.detail?.projectId === api.getState().projectId) { testCommand = markedTest(event.detail.commands); render(); } });
   $('handoff-threshold').addEventListener('change', () => savePreferences({ threshold: Number($('handoff-threshold').value) }));
   $('handoff-automatic').addEventListener('change', () => savePreferences({ automatic: $('handoff-automatic').checked }));
   // Turned on from the offer at a usage limit.

@@ -394,7 +394,7 @@
   const stop = (command, scope = projectId) => perform(async id => { const session = states.get(id)?.sessions?.[command.id]; if (session) await api.post('/api/commands/stop', { id: command.id, sessionId: session.id }, id); }, scope);
   // A suggestion from the folder is added in one click and selected, ready to start.
   const add = (suggestion, folderId) => perform(async (scope, still) => {
-    const saved = await api.post('/api/commands/save', { name: suggestion.name, command: suggestion.command, folderId, directory: '', test: Boolean(suggestion.test) && !states.get(scope)?.commands.some(command => command.test) }, scope);
+    const saved = await api.post('/api/commands/save', { name: suggestion.name, command: suggestion.command, folderId, directory: '', test: Boolean(suggestion.test) && !states.get(scope)?.commands.some(command => command.test && command.folderId === folderId) }, scope);
     if (still()) { selected.set(scope, saved.id); await refresh(scope); openOutput(saved, scope); }
   });
 
@@ -440,7 +440,7 @@
         $('command-detection').hidden = Boolean(items.length) || !$('command-detection').textContent;
         chips($('command-suggestions'), items, suggestion => {
           $('command-name').value = suggestion.name; $('command-text').value = suggestion.command; nameEdited = false;
-          if (suggestion.test && !state().commands.some(command => command.test && command.id !== form?.id)) $('command-test').checked = true;
+          if (suggestion.test && !state().commands.some(command => command.test && command.folderId === folderId && command.id !== form?.id)) $('command-test').checked = true;
           syncSuggestionSelection();
           $('command-text').focus();
         });
@@ -504,10 +504,27 @@
     if (!panel.hidden || [...outputs.values()].some(item => item.scope === projectId) || tick % 3 === 0) refresh();
     if (tick % 3 === 0) for (const scope of new Set([...outputs.values()].map(item => item.scope))) if (scope !== projectId) refresh(scope);
   }, 1500);
+  // The command that tests a folder: the one marked there, or null.
+  const testFor = folderId => state().commands.find(command => command.test && command.folderId === folderId) || null;
+  // Marks a folder's own test script for its checks, saving it first when it isn't in the list. Nothing runs from here.
+  async function useTest(folderId, suggestion) {
+    const scope = projectId, commands = state(scope).commands, taken = name => commands.some(command => command.name.toLowerCase() === name.toLowerCase());
+    const saved = commands.find(command => command.folderId === folderId && !command.directory && command.command === suggestion.command);
+    let name = saved?.name || suggestion.name.slice(0, 40);
+    if (!saved && taken(name)) name = `${suggestion.name.slice(0, 12)} ${folderName(folderId, scope)}`.trim().slice(0, 36);
+    if (!saved) for (let base = name, n = 2; taken(name); n++) name = `${base} ${n}`;
+    await api.post('/api/commands/save', { ...(saved ? { id: saved.id } : {}), name, command: suggestion.command, folderId, directory: '', test: true }, scope);
+    await refresh(scope);
+    // A poll already under way when it was saved can answer with the list as it was.
+    if (scope === projectId && !testFor(folderId)) await refresh(scope);
+  }
   window.relayCommands = {
     // Opens Run; for Check with tests, straight into choosing a test command when none is marked.
     open: ({ test = false } = {}) => { if (window.relaySidebar) window.relaySidebar.show('run'); else window.relayPanel?.show('run'); if (test && !state().commands.some(command => command.test)) openForm(null, { test: true }); },
     refresh,
+    // For the Plan: whether the list has been read, a folder's test command, the one its files suggest, and using that one.
+    loaded: () => states.has(projectId), testFor, useTest,
+    suggestTest: async folderId => (await detect(folderId)).suggestions.find(suggestion => suggestion.test) || null,
     // The local address of a running command, for opening the app in the preview.
     localURL: () => Object.values(state().sessions).filter(active).flatMap(session => session.urls || []).map(localAddress).find(Boolean) || null,
   };

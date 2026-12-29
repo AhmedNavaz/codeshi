@@ -555,7 +555,7 @@
     if (open) { window.relayReviews?.closePanel(); window.relayAgents?.close(); window.relayBrief?.close(); loadGit(); }
     window.dispatchEvent(new CustomEvent('relay-side-panel'));
   }
-  $('open-git').addEventListener('click', () => setGitPanel(window.relaySidebar && !sheetedGit() ? window.relaySidebar.active?.() !== 'git' : $('git-panel').hidden));
+  $('open-git').addEventListener('click', () => setGitPanel(window.relaySidebar && !sheetedGit() ? (window.relaySidebar.active?.() !== 'git' || Boolean($('app-shell')?.classList.contains('sidebar-collapsed'))) : $('git-panel').hidden));
   // One side panel shows at a time, and docked layouts reopen the one last chosen (Agents at first). Narrow layouts
   // overlay it, so it starts closed there. Flow and the Plan have no side panel and show an open one as a sheet, so a
   // workspace opened in either reopens nothing.

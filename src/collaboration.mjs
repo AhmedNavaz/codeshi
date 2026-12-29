@@ -230,15 +230,17 @@ export class CollaborationService {
   // panel, never anything from the friend's package, and it runs as that command's usual session: it shows in Run and
   // Stop works there or here. Nothing runs until the person confirms the exact command, and a failure undoes nothing;
   // the recovery checkpoint stays for them to use.
-  testCommand(projectId) {
-    let command;try{command=this.registry.testCommand?.(projectId)||null;}catch{return null;}
+  // With a command in several folders (#89), it is the one for a folder the patch changed.
+  testCommand(projectId,folderIds=[]) {
+    let command=null;try{for(const id of folderIds)if(command=this.registry.testCommand?.(projectId,id)||null)break;command||=this.registry.testCommand?.(projectId)||null;}catch{return null;}
     if(!command?.command)return null;
     const folder=this.registry.get(projectId).folders?.find(entry=>entry.id===command.folderId);
     return {id:command.id,name:command.name,command:command.command,folderId:command.folderId,directory:command.directory||'',folder:folder?.displayName||folder?.name||null,folderPath:folder?.path||null};
   }
   testPlan(projectId,solutionId) {
     const record=this.getSolution(projectId,solutionId),handoff=this.getHandoff(projectId,record.handoffId),workspace=this.workspace(projectId,handoff);
-    const saved=this.testCommand(projectId),running=this.testing.get(solutionId);
+    const touched=new Set();for(const file of record.solution.patch.files)try{touched.add(resolveWorkspaceFile(workspace,file.path).folder.id);}catch{}
+    const saved=this.testCommand(projectId,[...touched].filter(Boolean)),running=this.testing.get(solutionId);
     const applied=record.status==='applied'&&this.patches.getApplication(projectId,solutionId)?.status==='applied';
     const files=[],elsewhere=new Set();let root=null,inside=0;
     try{root=saved?.folderPath?fs.realpathSync(saved.folderPath):null;}catch{root=saved?.folderPath||null;}
@@ -265,7 +267,7 @@ export class CollaborationService {
     if(plan.status==='no-command')throw invalid('Mark a command for Check with tests in the Run panel first.',404);
     if(['id','command','folderId','directory'].some(key=>command[key]!==plan.command[key]))throw invalid('The Test command changed since you reviewed it. Check it again before running it.',409);
     if(typeof this.registry.runTest!=='function')throw invalid('Tests cannot run here.',503);
-    const session=this.registry.runTest(projectId),started=Date.now(),entry={startedAt:new Date(started).toISOString(),session};
+    const session=this.registry.runTest(projectId,plan.command.id),started=Date.now(),entry={startedAt:new Date(started).toISOString(),session};
     this.testing.set(solutionId,entry);
     const record=this.getSolution(projectId,solutionId);
     entry.finished=Promise.resolve(session.done).then(()=>{

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { isAntigravityACP } from './antigravity.mjs';
 import { captureReview, listReviewChanges, reviewLimits } from './agent-review.mjs';
 import { providerUsage } from './providers.mjs';
@@ -10,6 +11,7 @@ import '../public/routing.js';
 // Checking routed runs with the workspace's own tests (#12, stage 2; #128). With Check with tests on, a routed run that
 // changed files is followed by the workspace's test command, the one marked for checks in the Run panel, never a
 // command from the agent or the repository. It runs as the usual Test session, so it shows in that panel and Stop works.
+// Each folder can have its own (#89): with several marked, the ones in the folders the run changed run in turn.
 //
 // When the tests fail, routing tries once more one step up: the same agent, so it keeps its session, with a stronger
 // model or more effort, told what failed. Smart and Ultra retry on their own while that agent is under the mode's
@@ -52,14 +54,36 @@ export class RunChecks {
     }
   }
 
-  // The command marked for checks when a finished run should be checked: a complete routed run (not a planning run), with Check with tests on,
+  // The commands marked for checks when a finished run should be checked: a complete routed run (not a planning run), with Check with tests on,
   // that changed files. A retry is always checked, so its result is known even if it changed nothing.
   wanted(c, run, status) {
     if (!this.broker.execution.allows(c, run.execution, { action: 'check', sequence: Boolean(run.automaticReview) }) || this.closed || !this.tests || status !== 'complete' || run.review || run.orchestrate || run.local || !run.routing || c.routing?.check !== true) return null;
-    let command = null;
-    try { command = this.tests.saved(); } catch { return null; }
-    if (!command?.command) return null;
-    return run.retryOf || this.changed(c, run) ? command : null;
+    let marked = [];
+    try { marked = (this.tests.marked?.() ?? [this.tests.saved()]).filter(command => command?.command); } catch { return null; }
+    if (!marked.length || !(run.retryOf || this.changed(c, run))) return null;
+    if (marked.length === 1) return marked;
+    // A retry answers for what the run it retries changed too. A change in a folder with no command of its own is tested
+    // with the first one marked, as a workspace with a single command is.
+    const touched = this.changedFolders(c, [run, c.runs.find(item => item.id === run.retryOf)].filter(Boolean)), own = marked.filter(command => touched.has(command.folderId));
+    const name = id => this.broker.workspaceFolders?.find(folder => folder.id === id)?.name;
+    return (own.length ? own : marked.slice(0, 1)).map(command => ({ ...command, directory: [name(command.folderId), command.directory].filter(Boolean).join('/') }));
+  }
+
+  // The folders whose files these runs changed, from their steps and from each folder's Git state since they began.
+  changedFolders(c, runs) {
+    const folders = this.broker.workspaceFolders || [], touched = new Set(), ids = new Set(runs.map(run => run.id));
+    const holds = (folder, file) => { const inside = path.relative(folder.path, file); return Boolean(inside) && inside !== '..' && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside); };
+    for (const file of runSteps(c.messages.filter(message => ids.has(message.runId))).files) {
+      const folder = folders.filter(item => holds(item, path.resolve(this.broker.workspace, file))).sort((a, b) => b.path.length - a.path.length)[0];
+      if (folder) touched.add(folder.id);
+    }
+    let now = [];
+    try { now = workspaceBaseline(this.broker.workspace, folders).folders; } catch { /* The steps still say. */ }
+    for (const run of runs) for (const before of run.baseline?.folders || []) {
+      const after = now.find(folder => folder.id === before.id);
+      if (before.git && after?.git && (before.head !== after.head || before.statusHash !== after.statusHash)) touched.add(before.id);
+    }
+    return touched;
   }
 
   changed(c, run) {
@@ -71,26 +95,39 @@ export class RunChecks {
 
   // Called once a run has ended. True when a check started, which then decides when queued prompts continue.
   runEnded(c, run, status) {
-    const command = this.wanted(c, run, status);
-    if (!command) return false;
+    const commands = this.wanted(c, run, status), label = commands && this.label(commands);
+    if (!commands) return false;
     // This is only the routine post-run loop. A deliberately selected review workflow or a test repair still checks.
     // The native agent receives the same cadence and handles explicit test/finalization requests before publication.
     if (run.verification?.cadence === 'review-first' && !run.retryOf && !run.automaticReview) {
-      this.broker.record(c, { type: 'check', runId: run.id, check: { status: 'deferred', command: command.command, reason: 'review-first' } });
-      this.broker.record(c, { type: 'message', message: { id: randomUUID(), role: 'activity', text: `Tests deferred: ${command.command}\nReview first is on. Codeshi did not run its automatic test command or start a test-repair loop. The agent follows your explicit test and finalization requests; no Codeshi-managed test result is available for this run.`, provider: run.provider, runId: run.id, status: 'complete', createdAt: new Date().toISOString() } });
+      this.broker.record(c, { type: 'check', runId: run.id, check: { status: 'deferred', command: label, reason: 'review-first' } });
+      this.broker.record(c, { type: 'message', message: { id: randomUUID(), role: 'activity', text: `Tests deferred: ${label}\nReview first is on. Codeshi did not run its automatic test command or start a test-repair loop. The agent follows your explicit test and finalization requests; no Codeshi-managed test result is available for this run.`, provider: run.provider, runId: run.id, status: 'complete', createdAt: new Date().toISOString() } });
       return false;
     }
-    const task = this.check(c, run, command).catch(error => { console.error('Codeshi could not check the run:', error.message); this.hold(c, `Checking the run failed: ${error.message}`); });
+    const task = this.check(c, run, commands).catch(error => { console.error('Codeshi could not check the run:', error.message); this.hold(c, `Checking the run failed: ${error.message}`); });
     this.pending.add(task); task.finally(() => this.pending.delete(task));
     return true;
   }
 
-  async check(c, run, command) {
-    const started = Date.now(), messageId = randomUUID(), check = { status: 'running', command: command.command, messageId, startedAt: new Date(started).toISOString() };
-    this.broker.record(c, { type: 'message', message: { id: messageId, role: 'activity', text: `Tests running: ${command.command}`, provider: run.provider, runId: run.id, status: 'running', createdAt: check.startedAt } });
+  // How the commands read on the timeline: the command alone, or each with the folder it tests.
+  label(commands) { return commands.length === 1 ? commands[0].command : commands.map(command => `${command.command} (${command.directory})`).join(', '); }
+
+  async check(c, run, commands) {
+    const started = Date.now(), messageId = randomUUID(), check = { status: 'running', command: this.label(commands), messageId, startedAt: new Date(started).toISOString() };
+    this.broker.record(c, { type: 'message', message: { id: messageId, role: 'activity', text: `Tests running: ${check.command}`, provider: run.provider, runId: run.id, status: 'running', createdAt: check.startedAt } });
     this.broker.record(c, { type: 'check', runId: run.id, check });
-    const result = await this.execute();
-    if (this.closed) return;
+    // One after another, stopping at the first that doesn't pass, which is then the one reported.
+    let command, result, output = '';
+    for (command of commands) {
+      result = await this.execute(command);
+      if (this.closed) return;
+      if (result.status !== 'passed') break;
+      if (commands.length > 1) output += `${output ? '\n\n' : ''}${command.command} (${command.directory})\n${result.output.trim()}`;
+    }
+    if (commands.length > 1) {
+      if (result.status === 'passed') result = { ...result, output: output.slice(-OUTPUT_TAIL) };
+      else check.command = `${command.command} (${command.directory})`;
+    }
     this.finish(c, run.id, check, result, Date.now() - started);
     if (!this.broker.execution.allows(c, run.execution, { action: 'manual' })) return;
     if (run.automaticReview) {
@@ -127,39 +164,64 @@ export class RunChecks {
     let snapshot;
     try { snapshot = captureReview(folders, selections); } catch { return false; }
 
-    const candidates = [], taskId = run.taskId || run.id;
-    const outcomes = globalThis.relayRouting.measuredOutcomes?.(c?.runs) || null;
+    const candidates = [], taskId = run.taskId || run.id, routing = globalThis.relayRouting;
+    const outcomes = routing.measuredOutcomes?.(c?.runs) || null;
+    const mode = routing.normalizeMode(run.routing?.mode) || 'ultra';
+    const threshold = routing.handoffThresholds[mode] ?? 95;
+    const registry = this.broker.handoff?.accounts;
     for (const provider of this.broker.availableProviders().filter(value => value !== run.provider)) {
-      const options = this.broker.usageOptions(provider);
-      if (provider === 'gemini' && isAntigravityACP(options.bin)) continue;
-      let account, usage, models;
-      try {
-        // The account a run on this agent would use (#186): its sign-in, usage and models are read as one.
-        account = await this.broker.handoff.account(provider, { ...options, workspace: this.broker.workspace });
-        if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.billingSource !== 'subscription') continue;
-        usage = await this.usage(provider, options);
-        this.broker.observeQuota(c, provider, usage, options.account);
-        models = await this.broker.handoff.modelRows(provider, 5000, options.account);
-      } catch { continue; }
-      const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'review', provider, model }) && !this.broker.budget.refusal(c, { task: { id: taskId, relation: 'review' }, provider, model, previousProvider: run.provider });
-      const allowedModels = models.map(row => row.id || row.model || row.value).filter(id => id && allowed(id));
-      if (models.length ? !allowedModels.length : !allowed(null)) continue;
-      const usualSpend = usualWindowSpend(c, provider, options.account);
-      const activeTasks = this.broker.handoff?.activeTasksOn?.(provider, run.id, options.account?.accountId || null) || 0;
-      candidates.push({ provider, models, billingSource: 'subscription', usage, eligible: true, ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}) });
+      if (provider === 'gemini' && isAntigravityACP(this.broker.usageOptions(provider).bin)) continue;
+      const entries = this.broker.handoff?.accountOrder?.(provider) || [null];
+      const read = async descriptor => {
+        const options = this.broker.usageOptions(provider, descriptor);
+        if (provider === 'gemini' && isAntigravityACP(options.bin)) return null;
+        let account, usage, models;
+        try {
+          // Each account's sign-in, plan, usage and models are read as one (#186).
+          account = await this.broker.handoff.account(provider, { ...options, workspace: this.broker.workspace });
+          if (!account?.installed || account.authenticated === false || account.isolation === 'failed' || account.isolation === 'unsupported' || account.billingSource !== 'subscription') return null;
+          usage = await this.usage(provider, options);
+          this.broker.observeQuota(c, provider, usage, options.account);
+          models = await this.broker.handoff.modelRows(provider, 5000, options.account);
+        } catch { return null; }
+        const allowed = model => this.broker.execution.allows(c, run.execution, { action: 'review', provider, model }) && !this.broker.budget.refusal(c, { task: { id: taskId, relation: 'review' }, provider, model, previousProvider: run.provider });
+        const allowedModels = models.map(row => row.id || row.model || row.value).filter(id => id && allowed(id));
+        if (models.length ? !allowedModels.length : !allowed(null)) return null;
+        const accountId = options.account?.accountId || null;
+        const usualSpend = usualWindowSpend(c, provider, options.account);
+        const activeTasks = this.broker.handoff?.activeTasksOn?.(provider, run.id, accountId) || 0;
+        const quota = routing.assessQuota(usage, null, { threshold });
+        const room = quota.state === 'ok' ? routing.bindingWindow(quota)?.spendability ?? Math.max(0, 100 - (quota.usedPercent ?? 100)) : -1;
+        return { provider, descriptor: options.account || null, account, ...(account.planType ? { plan: account.planType } : {}), models, billingSource: 'subscription', usage, eligible: true, ...(models.length ? { allowedModels } : {}), ...(usualSpend ? { usualSpend } : {}), ...(activeTasks ? { activeTasks } : {}), ...(outcomes ? { outcomes } : {}), room };
+      };
+      const rows = [];
+      for (const entry of entries) {
+        const descriptor = entry && registry ? registry.descriptor(provider, entry.id) : null;
+        const row = await read(descriptor);
+        if (row) rows.push(row);
+      }
+      const defaultId = registry?.defaultId?.(provider) || 'existing';
+      const pick = rows.find(row => row.room >= 0 && (row.descriptor?.accountId || 'existing') === defaultId)
+        || rows.reduce((best, row) => !best || row.room > best.room ? row : best, null);
+      if (pick) {
+        const accounts = rows.length > 1 ? rows.map(item => ({ accountId: item.descriptor?.accountId || 'existing', usage: item.usage, billingSource: 'subscription', eligible: true })) : null;
+        candidates.push(accounts ? { ...pick, accounts } : pick);
+      }
     }
     if (!candidates.length || this.closed || this.broker.running || c.lastRun?.id !== run.id) return false;
     const goal = (c.messages.find(message => message.role === 'user' && message.runId === (run.retryOf || run.id))?.text || run.prompt || c.context?.goal || 'Review the finished changes').slice(0, 4000);
     // The task's own mode and rating (#12). A reviewer is extra work on another agent, so like a handoff destination it
     // needs room under the mode's line for a usual run; an agent past it is never asked to review.
-    const mode = globalThis.relayRouting.normalizeMode(run.routing?.mode) || 'ultra', assessment = run.routing?.assessment?.tier ? run.routing.assessment : null;
-    const choice = globalThis.relayRouting.route({ text: goal, assessment, mode, candidates, habits: this.broker.usageHabits?.() || null });
+    const assessment = run.routing?.assessment?.tier ? run.routing.assessment : null;
+    const choice = routing.route({ text: goal, assessment, mode, candidates: candidates.map(({ descriptor, room, ...row }) => row), habits: this.broker.usageHabits?.() || null });
     if (choice.error || choice.quota.state !== 'ok' || !choice.handoffLine?.fits) return false;
+    const chosenAccount = candidates.find(row => row.provider === choice.provider)?.descriptor?.accountId || null;
     const review = { snapshot, goal, builder: run.provider, provider: choice.provider, model: choice.model || null };
     try {
       this.broker.start(c, {
         text: `Review selected changes: ${goal}`,
         provider: choice.provider,
+        ...(chosenAccount ? { account: chosenAccount } : {}),
         model: choice.model || null,
         effort: choice.effort || null,
         mode: 'read',
@@ -176,10 +238,10 @@ export class RunChecks {
     } catch { return false; }
   }
 
-  // Runs the test command and waits for it, stopping it at the time limit.
-  async execute() {
+  // Runs a test command and waits for it, stopping it at the time limit.
+  async execute(command) {
     let session;
-    try { session = this.tests.run(); }
+    try { session = this.tests.run(command.id); }
     catch (error) { return error.status === 409 ? { status: 'skipped', exitCode: null, output: error.message } : { status: 'failed', exitCode: null, output: error.message }; }
     let timer, timedOut = false;
     const limit = new Promise(resolve => { timer = setTimeout(() => { timedOut = true; resolve(); }, this.limitMs); timer.unref?.(); });
@@ -193,10 +255,11 @@ export class RunChecks {
 
   // The result goes on the run's timeline and into its history.
   finish(c, runId, check, result, durationMs) {
-    const word = { passed: 'passed', failed: 'failed', 'timed-out': 'timed out', stopped: 'stopped', skipped: 'skipped', interrupted: 'interrupted' }[result.status];
-    const line = { passed: `Passed in ${seconds(durationMs)}.`, failed: `Exit code ${result.exitCode ?? 'none'} after ${seconds(durationMs)}.`,
-      'timed-out': 'Still running after 10 minutes, so it was stopped. A test command that watches for changes never finishes; mark one that exits.',
-      stopped: 'Stopped before it finished.', skipped: 'The test command was already running, so this run wasn’t checked.', interrupted: 'Codeshi closed while the tests were running.' }[result.status];
+    const word = result.status === 'timed-out' ? 'timed out' : result.status;
+    const line = result.status === 'passed' ? `Passed in ${seconds(durationMs)}.`
+      : result.status === 'failed' ? `Failed in ${seconds(durationMs)}${result.exitCode === null ? '' : ` (exit code ${result.exitCode})`}.`
+      : result.status === 'timed-out' ? 'Stopped after 10 minutes. If your Test command stays running, mark one that exits.'
+      : result.status === 'stopped' ? 'Stopped.' : result.status === 'interrupted' ? 'Interrupted when Codeshi closed.' : result.output;
     const output = result.status === 'skipped' || !result.output.trim() ? '' : `\n\n${result.output.trim()}`;
     this.broker.record(c, { type: 'message_update', id: check.messageId, update: { text: `Tests ${word}: ${check.command}\n${line}${output}`, status: 'complete' } });
     this.broker.record(c, { type: 'check', runId, check: { ...check, status: result.status, exitCode: result.exitCode, durationMs } });
@@ -230,7 +293,7 @@ export class RunChecks {
     const account = step.provider === run.provider ? run.account || null : null;
     try { usage = await this.usage(step.provider, this.broker.usageOptions(step.provider, account)); } catch { return `${names[step.provider]}'s allowance could not be checked`; }
     const routing = globalThis.relayRouting, mode = routing.normalizeMode(run.routing.mode);
-    const fit = routing.handoffFit(usage, step.model, { mode, current: step.provider === run.provider, tier: step.tier || run.routing.tier || null, usual: usualWindowSpend(c, step.provider, account), activeTasks: this.broker.handoff?.activeTasksOn?.(step.provider, run.id) || 0 });
+    const fit = routing.handoffFit(usage, step.model, { mode, current: step.provider === run.provider, tier: step.tier || run.routing.tier || null, usual: usualWindowSpend(c, step.provider, account), activeTasks: this.broker.handoff?.activeTasksOn?.(step.provider, run.id, account?.accountId || null) || 0 });
     if (fit.fits) return null;
     const quota = fit.quota;
     if (quota.state === 'unknown' || quota.state === 'stale') return `${names[step.provider]}'s allowance is ${quota.state}`;

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { scriptCLIs } from './platform.mjs';
+import { AccountRegistry } from '../src/account-registry.mjs';
 import { Broker } from '../src/broker.mjs';
 import { CHECK_PAUSE, RunChecks, retryPrompt } from '../src/run-checks.mjs';
 import { createRelayServer } from '../src/server.mjs';
@@ -86,7 +87,7 @@ test('Review first defers the routine check and repair loop, preserves queues an
 test('Review first never skips explicitly selected workflow checks or test repair', async () => {
   const checks = new RunChecks({ record() { assert.fail('A required check must not be deferred.'); } });
   let started = 0;
-  checks.wanted = () => ({ command: 'npm test' });
+  checks.wanted = () => [{ command: 'npm test' }];
   checks.check = async () => { started++; };
   for (const workflow of [{ retryOf: 'failed-run' }, { automaticReview: { enabled: true } }]) assert.equal(checks.runEnded({}, { verification: { cadence: 'review-first' }, ...workflow }, 'complete'), true);
   await Promise.all(checks.pending);
@@ -248,7 +249,7 @@ test('the retry prompt names the command and keeps only the end of the output', 
   const text = retryPrompt({ command: 'pnpm test', directory: 'web' }, { exitCode: 1, output: 'FAIL src/cart.test.js' });
   assert.match(text, /Test command: pnpm test \(in web\)\nExit code: 1/);
   assert.match(text, /Don't skip, delete or weaken tests/);
-  assert.match(text, /```\nFAIL src\/cart.test.js\n```/);
+  assert.match(text, /```\nFAIL src\/cart\.test\.js\n```/);
 });
 
 test('in Ultra, a retry step past what the plan can sustain is offered with its cost instead of started', { skip: scriptCLIs }, async t => {
@@ -294,6 +295,32 @@ test('an automatic retry follows the mode’s handoff line at the 80, 90 and 95%
   })();
 });
 
+test('with a test command in several folders, a run is tested with those of the folders it changed (#89)', { skip: scriptCLIs }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'throughline-checks-folders-'))), web = path.join(root, 'web'), api = path.join(root, 'api'), docs = path.join(root, 'docs');
+  for (const folder of [web, api, docs]) fs.mkdirSync(folder);
+  const edit = (...files) => ({ changes: files.map(file => ({ path: file, kind: 'modify' })) });
+  fs.writeFileSync(path.join(web, '.mock-scenarios.json'), JSON.stringify({ 'Only the API': edit(path.join(api, 'route.js')), 'Both sides': edit('page.js', '../api/route.js'), 'Only the docs': edit(path.join(docs, 'a.md')), 'Break both': edit('page.js', '../api/route.js') }));
+  const bin = path.join(root, 'codex-mock.mjs');
+  fs.writeFileSync(bin, `#!${process.execPath}\nimport ${JSON.stringify(pathToFileURL(fixture).href)};\n`, { mode: 0o700 });
+  const marked = [{ id: 'w', command: 'npm test', folderId: 'web', directory: '' }, { id: 'a', command: 'make test', folderId: 'api', directory: 'server' }], ran = [], ends = {};
+  const tests = { saved: () => marked[0], marked: () => marked, run: id => { ran.push(id); const view = ends[id] || { status: 'exited', exitCode: 0, output: `${id} passing` }; return { done: Promise.resolve(), view: () => view, stop: async () => {} }; } };
+  const broker = new Broker({ workspace: web, workspaces: [web, api, docs], workspaceFolders: [web, api, docs].map(folder => ({ id: path.basename(folder), name: path.basename(folder), path: folder })), dataDir: path.join(root, 'data'), bins: { codex: bin }, tests, verificationCadence: () => 'as-needed' });
+  t.after(async () => { await broker.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  broker.checks.usage = async () => ({ available: true, checkedAt: new Date().toISOString(), windows: [{ usedPercent: 10 }] });
+  connectMock(broker);
+  const c = broker.get(broker.create().id); broker.setRouting(c, { mode: 'saver', check: true });
+  const send = async text => { const count = c.runs.filter(run => run.check).length; ran.length = 0; broker.start(c, { text, ...routed('saver') }); await settled(broker, c, count + 1); return c.runs.findLast(run => run.check).check; };
+  assert.equal((await send('Only the API')).command, 'make test', 'One command reads as it did before.');
+  assert.deepEqual(ran, ['a'], 'The first folder’s tests say nothing about a change in the second.');
+  assert.equal((await send('Both sides')).command, 'npm test (web), make test (api/server)');
+  assert.deepEqual(ran, ['w', 'a']); assert.match(c.messages.findLast(message => message.text?.startsWith('Tests passed')).text, /npm test \(web\)\nw passing\n\nmake test \(api\/server\)\na passing/);
+  await send('Only the docs'); assert.deepEqual(ran, ['w'], 'A folder without its own uses the first one marked.');
+  ends.a = { status: 'failed', exitCode: 2, output: 'route broke' };
+  const failed = await send('Break both');
+  assert.deepEqual([failed.status, failed.command, failed.exitCode, ran.join()], ['failed', 'make test (api/server)', 2, 'w,a'], 'The one that failed is the one reported.');
+  assert.match(retryPrompt(c.retryOffer, c.retryOffer), /Test command: make test \(in api\/server\)/);
+});
+
 test('through the app, the Test command saved in Project commands checks a routed run, and the retry route answers', { skip: scriptCLIs }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'throughline-checks-app-')), workspace = path.join(root, 'workspace');
   fs.mkdirSync(workspace);
@@ -318,4 +345,32 @@ test('through the app, the Test command saved in Project commands checks a route
   assert.equal(app.commands.state(project.id).sessions.tests.status, 'exited', 'The check ran as the session the panel shows.');
   assert.equal((await post(`/api/conversations/${id}/retry`, { offerId: 'none', accept: true })).status, 409);
   assert.equal((await post(`/api/conversations/${id}/retry`, { offerId: 'none', accept: false })).status, 200);
+});
+
+test('Ultra reviewer sizes effort to account.planType and falls back to a secondary subscription account with room (#12)', { skip: scriptCLIs }, async t => {
+  const { broker, c } = ultraBuild(t, 96);
+  await until(() => c.runs[0]?.check?.status === 'passed' && !broker.running);
+  const acctDir = fs.mkdtempSync(path.join(os.tmpdir(), 'throughline-checks-accts-'));
+  t.after(() => fs.rmSync(acctDir, { recursive: true, force: true }));
+  broker.accounts = new AccountRegistry({ dataRoot: acctDir });
+  const secondary = broker.accounts.add('claude', { label: 'Backup' });
+  broker.handoff.account = async provider => ({
+    installed: true,
+    authenticated: true,
+    billingSource: 'subscription',
+    planType: provider === 'claude' ? 'Pro' : null,
+  });
+  broker.checks.usage = async (provider, opts) => ({
+    available: true,
+    checkedAt: new Date().toISOString(),
+    windows: [{ id: '5h', label: '5-hour', usedPercent: provider === 'claude' && opts?.account?.accountId === secondary.id ? 10 : 96 }],
+  });
+  const started = await broker.checks.reviewUltra(c, { ...c.runs[0], routing: { mode: 'ultra', tier: 'deep', assessment: { tier: 'deep', reason: 'Complex change' } } });
+  assert.equal(started, true);
+  await until(() => !broker.running && !broker.backgroundReview);
+  const reviewRun = c.runs.findLast(run => run.review);
+  assert.equal(reviewRun.provider, 'claude');
+  assert.equal(reviewRun.account, secondary.id, 'Secondary enabled account reviews when the default account is past Ultra’s 95% line.');
+  assert.equal(c.lastRun.accountId, secondary.id);
+  assert.equal(reviewRun.effort, 'high', 'Pro plan sizes Opus review effort to high instead of max.');
 });

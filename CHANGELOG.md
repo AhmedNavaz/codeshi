@@ -2,6 +2,25 @@
 
 Notable changes to Codeshi, called Throughline until 0.23; earlier entries use the name each version shipped under. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [1.7.0] - 2026-12-29
+
+### Added
+- **Update Claude Code and Codex from Codeshi.** Codeshi lists only the models your installed agent reports, so an old one hides newer models. When a newer version is out, **Settings › Agents & accounts** and the model menu say so, and **Update** runs the agent’s own `update` command, only when you choose it and not while that agent is working. Once a day the latest version numbers are read from the npm registry; turn this off in the same place.
+- **Run on device in the sidebar.** For a workspace with a Flutter, Expo, React Native, Capacitor, Xcode or Gradle app, **Run** has a target device and a Run button, with the command shown and editable. The **Devices** tab is now about the device itself: its screen, controls and pictures.
+- **A test command offered on the Plan** ([#89](https://github.com/AhmedNavaz/codeshi/issues/89)). When cards are about to run in a folder without a test command, **Run Ready…** and the card say they will finish as **Not tested** and offer the folder's own test script, or a field to type one. A finished card that wasn't tested has the same offer and can then be checked again, even after you accepted it.
+
+### Changed
+- **A new workspace switcher.** One switcher above every sidebar panel searches workspaces, opens one in its own window and starts a new one. The sidebar’s first tab is **Tasks**.
+- **Newer models, Sol first.** Auto knows GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol, and the newer Claude model ids. It chooses the newest Sol ahead of Terra even when Codex lists Terra as its default, and the model menu lists them in that order (routing policy 12).
+- **One test command per folder.** Each folder in a workspace can mark its own command **Use for Check with tests**. Plan cards and task merges are tested only with their own folder's command; before, the workspace's single command ran in whichever folder the card was in. After a routed run, **Check with tests** runs the commands of the folders the run changed.
+
+### Fixed
+- An accepted Plan card that is checked again now shows the new test result.
+- Automatic handoffs and Ultra’s reviewer now count each account’s plan and every connected account, not only the default one.
+- The local model offered at a usage limit now has to fit the task’s images, context and skills.
+
 ## [1.6.0] - 2026-12-16
 
 ### Added
